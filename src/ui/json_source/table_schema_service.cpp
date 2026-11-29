@@ -248,16 +248,33 @@ RefCleanupStats cleanRemovedColumnRefs(JsonTableTable *table, const QStringList 
   }
   table->enums = enums;
 
-  QStringList globalEnums;
-  for (const auto &name : table->globalEnumCols) {
-    if (removedKeys.contains(name.toLower())) {
-      ++stats.globalEnumCols;
-      stats.details << QStringLiteral("全局枚举列 %1").arg(name);
-    } else {
-      globalEnums << name;
+  // 全局枚举绑定：新格式 globalEnumRefs 为准；仅旧格式时按「列名=枚举名」迁移
+  QVector<JsonTableGlobalEnumRef> geRefs = table->globalEnumRefs;
+  if (geRefs.isEmpty()) {
+    for (const QString &name : table->globalEnumCols) {
+      JsonTableGlobalEnumRef ref;
+      ref.column = name;
+      ref.enumName = name;
+      geRefs.append(ref);
     }
   }
-  table->globalEnumCols = globalEnums;
+  QVector<JsonTableGlobalEnumRef> keptRefs;
+  for (const auto &ref : geRefs) {
+    if (removedKeys.contains(ref.column.toLower())) {
+      ++stats.globalEnumCols;
+      stats.details << QStringLiteral("全局枚举列 %1").arg(ref.column);
+    } else {
+      keptRefs << ref;
+    }
+  }
+  table->globalEnumRefs = keptRefs;
+  table->globalEnumCols.clear();
+  for (const auto &ref : keptRefs) {
+    if (!ref.column.isEmpty() && ref.column == ref.enumName &&
+        !table->globalEnumCols.contains(ref.column)) {
+      table->globalEnumCols.append(ref.column);
+    }
+  }
 
   QList<JsonTableI18nField> i18nFields;
   for (const auto &f : table->i18n.fields) {
@@ -471,15 +488,31 @@ bool validateCrossRefs(const JsonTableTable &table, const JsonTableConfig &confi
     enumCols.insert(e.column);
   }
 
-  // ── 全局枚举列：列名=枚举名，须在字段列表中；与表内枚举二选一 ──
+  // ── 全局枚举绑定：字段列须存在，与表内枚举二选一，同一列只能绑定一次 ──
   // （.jsonglobalenum 文件中枚举是否存在由生成期校验，设计器无文件上下文）
-  for (const QString &ge : table.globalEnumCols) {
-    if (!colNames.contains(ge))
-      return fail(QStringLiteral("全局枚举列 '%1' 不在字段列表中（列名须与 .jsonglobalenum "
-                                 "枚举名一致）")
-                      .arg(ge));
-    if (enumCols.contains(ge))
-      return fail(QStringLiteral("列 '%1' 同时配置了表内枚举与全局枚举（二选一）").arg(ge));
+  QSet<QString> globalEnumByCol;
+  const auto checkGlobalEnumRef = [&](const QString &column, const QString &enumName) -> bool {
+    if (column.isEmpty()) return fail(QStringLiteral("存在未填写字段列的全局枚举绑定"));
+    if (!colNames.contains(column))
+      return fail(QStringLiteral("全局枚举列 '%1' 不在字段列表中").arg(column));
+    if (enumName.isEmpty())
+      return fail(QStringLiteral("全局枚举列 '%1' 未选择全局枚举").arg(column));
+    if (enumCols.contains(column))
+      return fail(QStringLiteral("列 '%1' 同时配置了表内枚举与全局枚举（二选一）").arg(column));
+    if (globalEnumByCol.contains(column))
+      return fail(QStringLiteral("列 '%1' 重复配置全局枚举").arg(column));
+    globalEnumByCol.insert(column);
+    return true;
+  };
+  if (!table.globalEnumRefs.isEmpty()) {
+    for (const auto &ref : table.globalEnumRefs) {
+      if (!checkGlobalEnumRef(ref.column, ref.enumName)) return false;
+    }
+  } else {
+    // 旧格式兼容：globalEnumCols 的列名即枚举名
+    for (const QString &ge : table.globalEnumCols) {
+      if (!checkGlobalEnumRef(ge, ge)) return false;
+    }
   }
 
   // ── 联表查询声明（joinTables 新格式）：表/类型/ON 两列/输出列可解析 ──

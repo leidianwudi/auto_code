@@ -239,6 +239,22 @@
         'cols',
       ],
     },
+    GlobalEnumRef: {
+      properties: {
+        column: {
+          description: '本表字段列名（可空列由业务自行校验；生成端按列注释定位）',
+          type: 'string',
+        },
+        enumName: {
+          description: '.jsonglobalenum 中的枚举 name（如 is_enable；代码生成时枚举名 = Enum + 帕斯卡(enumName)）',
+          type: 'string',
+        },
+      },
+      required: [
+        'column',
+        'enumName',
+      ],
+    },
     EnumConfig: {
       properties: {
         column: {
@@ -358,11 +374,13 @@
           type: 'array',
         },
         globalEnumCols: {
-          description: '引用全局枚举的列名列表（如 [
-            "is_enable"
-          ]）：列名需与 .jsonglobalenum 中的枚举 name 一致；命中后该列在 {model
-          }_enum.go 生成对应 Go const 块（同一全局枚举跨表只生成一份）',
+          description: '【旧格式】引用全局枚举的列名列表（列名需与 .jsonglobalenum 中的枚举 name 一致）；新配置优先使用 globalEnumRefs',
           items: 'string',
+          type: 'array',
+        },
+        globalEnumRefs: {
+          description: '全局枚举绑定列表：把本表字段列绑定到 .jsonglobalenum 的枚举 name（列名与枚举名可以不同）；命中后该列在 {model}_enum.go 生成对应 Go const 块（同一全局枚举跨表只生成一份）',
+          items: 'GlobalEnumRef',
           type: 'array',
         },
         indexes: {

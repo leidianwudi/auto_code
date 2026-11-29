@@ -405,6 +405,20 @@ bool JsonTableEnum::operator==(const JsonTableEnum &other) const {
   return column == other.column && comment == other.comment && options == other.options;
 }
 
+QJsonObject JsonTableGlobalEnumRef::toJsonObject() const {
+  QJsonObject obj;
+  obj[QString::fromLatin1(JsonTableKey::kColumn)] = column;
+  obj[QString::fromLatin1(JsonTableKey::kEnumName)] = enumName;
+  return obj;
+}
+
+JsonTableGlobalEnumRef JsonTableGlobalEnumRef::fromJsonObject(const QJsonObject &obj) {
+  JsonTableGlobalEnumRef ref;
+  ref.column = obj.value(QString::fromLatin1(JsonTableKey::kColumn)).toString();
+  ref.enumName = obj.value(QString::fromLatin1(JsonTableKey::kEnumName)).toString();
+  return ref;
+}
+
 QJsonObject JsonTableI18n::toJsonObject() const {
   QJsonObject obj;
   obj[QString::fromLatin1(JsonTableKey::kI18nTable)] = table;
@@ -517,7 +531,20 @@ QJsonObject JsonTableTable::toJsonObject() const {
   writeQueryCols(selColsEq, JsonTableKey::kSelColsEq);
   writeQueryCols(selColsGap, JsonTableKey::kSelColsGap);
   writeQueryCols(selColsLike, JsonTableKey::kSelColsLike);
-  writeStringList(globalEnumCols, JsonTableKey::kGlobalEnumCols);
+  if (!globalEnumRefs.isEmpty()) {
+    // 新格式：列名 ↔ 枚举名可不同；同时为同名绑定写一份旧格式 globalEnumCols，
+    // 保证尚未升级的生成链（如 Nest）仍能识别同名绑定。
+    QJsonArray refArr;
+    QStringList legacyCols;
+    for (const auto &ref : globalEnumRefs) {
+      refArr.append(ref.toJsonObject());
+      if (!ref.column.isEmpty() && ref.column == ref.enumName) legacyCols.append(ref.column);
+    }
+    obj[QString::fromLatin1(JsonTableKey::kGlobalEnumRefs)] = refArr;
+    writeStringList(legacyCols, JsonTableKey::kGlobalEnumCols);
+  } else {
+    writeStringList(globalEnumCols, JsonTableKey::kGlobalEnumCols);
+  }
 
   if (!joinTable.isEmpty()) {
     QJsonArray joinArr;
@@ -606,6 +633,7 @@ JsonTableTable JsonTableTable::fromJsonObject(const QJsonObject &obj) {
   t.extra.remove(QString::fromLatin1(JsonTableKey::kEditCols));
   t.extra.remove(QString::fromLatin1(JsonTableKey::kEnums));
   t.extra.remove(QString::fromLatin1(JsonTableKey::kGlobalEnumCols));
+  t.extra.remove(QString::fromLatin1(JsonTableKey::kGlobalEnumRefs));
   t.extra.remove(QString::fromLatin1(JsonTableKey::kI18n));
 
   t.tableName = obj.value(QString::fromLatin1(JsonTableKey::kTableName)).toString();
@@ -670,6 +698,31 @@ JsonTableTable JsonTableTable::fromJsonObject(const QJsonObject &obj) {
   t.selColsGap = readQueryCols(JsonTableKey::kSelColsGap);
   t.selColsLike = readQueryCols(JsonTableKey::kSelColsLike);
   t.globalEnumCols = readStringList(JsonTableKey::kGlobalEnumCols);
+  // 全局枚举绑定：新格式 globalEnumRefs 优先；缺失时由旧格式 globalEnumCols
+  // 迁移（列名 = 枚举名）。globalEnumCols 同步为同名绑定的派生列表，
+  // 让尚未升级的消费方仍能读取到兼容数据。
+  const QJsonArray geRefArr = obj.value(QString::fromLatin1(JsonTableKey::kGlobalEnumRefs)).toArray();
+  for (const auto &v : geRefArr) {
+    if (v.isObject()) {
+      const JsonTableGlobalEnumRef ref = JsonTableGlobalEnumRef::fromJsonObject(v.toObject());
+      if (!ref.column.isEmpty() && !ref.enumName.isEmpty()) t.globalEnumRefs.append(ref);
+    }
+  }
+  if (t.globalEnumRefs.isEmpty()) {
+    for (const QString &name : t.globalEnumCols) {
+      JsonTableGlobalEnumRef ref;
+      ref.column = name;
+      ref.enumName = name;
+      t.globalEnumRefs.append(ref);
+    }
+  }
+  t.globalEnumCols.clear();
+  for (const auto &ref : t.globalEnumRefs) {
+    if (!ref.column.isEmpty() && ref.column == ref.enumName &&
+        !t.globalEnumCols.contains(ref.column)) {
+      t.globalEnumCols.append(ref.column);
+    }
+  }
   t.selColsEq = readQueryCols(JsonTableKey::kSelColsEq);
   // 编辑视图 editCols[]（{ref,label,visible,widget,required}；显式列出=进表单）
   const QJsonArray editArr = obj.value(QString::fromLatin1(JsonTableKey::kEditCols)).toArray();
@@ -743,8 +796,8 @@ bool JsonTableTable::operator==(const JsonTableTable &other) const {
          selColsEq == other.selColsEq && selColsGap == other.selColsGap &&
          selColsLike == other.selColsLike && editCols == other.editCols &&
          selColsSort == other.selColsSort && enums == other.enums &&
-         globalEnumCols == other.globalEnumCols && i18n == other.i18n &&
-         buttons == other.buttons && extra == other.extra;
+         globalEnumCols == other.globalEnumCols && globalEnumRefs == other.globalEnumRefs &&
+         i18n == other.i18n && buttons == other.buttons && extra == other.extra;
 }
 
 // ════════════════════════════════════════════════════════════

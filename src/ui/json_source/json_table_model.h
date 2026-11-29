@@ -165,7 +165,10 @@ inline constexpr const char *kDomainSourceId = "domainSourceId";  ///< enum/stat
 inline constexpr const char *kDomainUrl = "domainUrl";  ///< remote 手动数据源 URL
 inline constexpr const char *kTitle = "title";  ///< 列级显示标题（字段呈现标题列；空=回退列注释）
 inline constexpr const char *kEnums = "enums";                  ///< 表内枚举
-inline constexpr const char *kGlobalEnumCols = "globalEnumCols";  ///< 引用全局枚举的列名
+inline constexpr const char *kGlobalEnumCols = "globalEnumCols";  ///< 引用全局枚举的列名（旧格式）
+inline constexpr const char *kGlobalEnumRefs =
+    "globalEnumRefs";  ///< 全局枚举绑定（列名 ↔ 枚举名，支持不同名）
+inline constexpr const char *kEnumName = "enumName";  ///< 全局枚举名（.jsonglobalenum 的 name）
 inline constexpr const char *kViewOrder =
     "viewOrder";  ///< 字段呈现行序（ref 数组；设计器专属，生成端不消费）
 inline constexpr const char *kI18n = "i18n";                    ///< 多语言翻译表配置
@@ -402,6 +405,24 @@ struct JsonTableEnum {
   bool operator==(const JsonTableEnum &other) const;
 };
 
+/**
+ * @struct JsonTableGlobalEnumRef
+ * @brief 全局枚举绑定：本表字段列 ↔ .jsonglobalenum 中的枚举名
+ *
+ * 与旧格式 globalEnumCols（列名必须等于枚举名）不同，本结构允许列名与枚举名
+ * 不同；serialize 时仍会为同名绑定同步写一份 globalEnumCols，兼容旧生成链。
+ */
+struct JsonTableGlobalEnumRef {
+  QString column;    ///< 本表字段列名
+  QString enumName;  ///< .jsonglobalenum 中的枚举 name（生成端按 name 查定义）
+
+  QJsonObject toJsonObject() const;
+  static JsonTableGlobalEnumRef fromJsonObject(const QJsonObject &obj);
+  bool operator==(const JsonTableGlobalEnumRef &other) const {
+    return column == other.column && enumName == other.enumName;
+  }
+};
+
 /// 多语言翻译字段：列名 + 可自定义显示标题（label 空 = 回退链取标题）
 struct JsonTableI18nField {
   QString name;   ///< 翻译表列名（如 name、intro）
@@ -476,8 +497,9 @@ struct JsonTableTable {
   QVector<JsonTableQueryCol> selColsLike; ///< 查询视图：模糊（LIKE %x%）
   QVector<JsonTableEditCol> editCols;  ///< 编辑视图（显式列出=进表单；空=全列按类型推导）
   QVector<QPair<QString, QString>> selColsSort;  ///< 默认排序（列名+ASC/DESC，首项为默认排序）
-  QVector<JsonTableEnum> enums;    ///< 表内枚举（与 globalEnumCols 二选一配置来源）
-  QStringList globalEnumCols;      ///< 引用全局枚举的列名（列名 = .jsonglobalenum 枚举 name）
+  QVector<JsonTableEnum> enums;    ///< 表内枚举（与全局枚举绑定二选一配置来源）
+  QStringList globalEnumCols;      ///< 引用全局枚举的列名（旧格式：列名=枚举名）
+  QVector<JsonTableGlobalEnumRef> globalEnumRefs;  ///< 全局枚举绑定（新格式，列名可≠枚举名）
   JsonTableI18n i18n;              ///< 多语言翻译表配置（table 空 = 未启用）
   QVector<ButtonConfig> buttons;   ///< 操作按钮（键名与 .jsonvue 完全一致）
   QJsonObject extra;               ///< 未知键保真（未结构化节点/未来扩展键原样写回）

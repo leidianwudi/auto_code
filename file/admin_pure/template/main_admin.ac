@@ -248,9 +248,9 @@ export function buildJsonvueColumn(rawCol: Object, enumDef: Object, editCol: Obj
 /// @brief .jsontable 表 → jsonvue 形状对象（标准页合成，殊途同归进 buildAdminTplData）
 /// @param table .jsontable 表对象（tableName/modelName/tableComment/columns[]/
 ///              joinTable[]/selCols[]/selColsEq/selColsGap/selColsLike/selColsSort/
-///              enums[]/globalEnumCols）
-/// @param globalEnumNames 全局枚举名集合（name → true，供 globalEnumCols 引用校验；
-///              null/缺省 = 全局枚举链未启用，globalEnumCols 按未命中处理）
+///              enums[]/globalEnumRefs（新）/globalEnumCols（旧））
+/// @param globalEnumIdByName 全局枚举 name → 数据源 id（供 globalEnumRefs 引用校验；
+///              null/缺省 = 全局枚举链未启用，绑定按未命中处理）
 /// @param joinContext 联表上下文（引用名 → {tableName, comments: 列名→注释,
 ///              types: 列名→mysqlType}，由主流程按 joinTable 预构造；
 ///              null/缺省 = 无联表，联表 ref 查询字段按文本输入合成）
@@ -265,7 +265,7 @@ export function buildJsonvueColumn(rawCol: Object, enumDef: Object, editCol: Obj
 ///   - 查询字段：selColsEq（精确，时间→日期选择）/ selColsGap（范围 range）/
 ///     selColsLike（文本）→ queryFields；联表 ref 的查询参数名 = 别名 pro_col，
 ///     与后端 SelectParams/返回键对齐
-///   - globalEnumCols 命中列 → 全局枚举取值域（domainType=enum，三处共享）
+///   - 全局枚举绑定命中列 → 全局枚举取值域（domainType=enum，三处共享；列名可≠枚举名）
 /// @brief 查询字段参数名（联表 ref pro.col → 别名 pro_col，与后端返回键对齐）
 export function qfNameOf(ref: String): String {
   if (ref.indexOf(".") > 0) {
@@ -412,7 +412,7 @@ export function labelColOfTarget(types: Object): String {
   return "name";
 }
 
-export function buildJsonvueFromTable(table: Object, globalEnumNames: Object, joinContext: Object,
+export function buildJsonvueFromTable(table: Object, globalEnumIdByName: Object, joinContext: Object,
                                aliasMeta: Object, i18nMeta: Object): Object {
   let modelName: String = table["modelName"];
   if (modelName == null || modelName == "") {
@@ -504,13 +504,22 @@ export function buildJsonvueFromTable(table: Object, globalEnumNames: Object, jo
       }
     }
   }
-  // ── 全局枚举列集合（查询自动 select：域继承走列的 enum 取值域）──
+  // ── 全局枚举绑定列集合（查询自动 select：域继承走列的 enum 取值域）──
+  //    新格式 globalEnumRefs（列名可≠枚举名）优先，旧格式 globalEnumCols 回退
   let geSet: Object = {};
-  let geRaw: String[] = [];
-  if (table["globalEnumCols"] != null) {
-    geRaw = table["globalEnumCols"];
+  if (table["globalEnumRefs"] != null && table["globalEnumRefs"].length > 0) {
+    let geRefs0: Object[] = table["globalEnumRefs"];
+    for (gr0 in geRefs0) {
+      let c0: String = gr0["column"];
+      if (c0 != null && c0 != "") { geSet[c0] = true; }
+    }
+  } else {
+    let geRaw: String[] = [];
+    if (table["globalEnumCols"] != null) {
+      geRaw = table["globalEnumCols"];
+    }
+    for (g0 in geRaw) { geSet[g0] = true; }
   }
-  for (g0 in geRaw) { geSet[g0] = true; }
   let manualUpdate: Bool = (table["manualUpdateTime"] == true);
 
   let cols: Object[] = [];
@@ -873,7 +882,7 @@ export function buildJsonvueFromTable(table: Object, globalEnumNames: Object, jo
   // ── 查询字段合成（ref 通用流程；联表 ref 参数名=别名，与后端对齐）──────
   //  精确 selColsEq：本表时间列 → 日期选择；范围 selColsGap → relation=range；
   //  模糊 selColsLike → 文本。控件自动推导：
-  //    - globalEnumCols 命中列 / 联表 ref / 本表外键列 → select（域继承或远程）
+  //    - 全局枚举绑定列 / 联表 ref / 本表外键列 → select（域继承或远程）
   //    - visible=false 的条件只生成后端，前端不渲染（此处 continue）
   // i18n 平铺字段查询拦截（第一版不支持翻译文本跨表查询，误配置时提示跳过）
   let i18nQBlock: Object = {};
@@ -921,41 +930,61 @@ export function buildJsonvueFromTable(table: Object, globalEnumNames: Object, jo
                                     fkMap, false, "", aliasMeta));
   }
 
-  // globalEnumCols 命中列 → 全局枚举取值域（domainType=enum，列渲染/编辑/查询三处共享）。
-  // 引用键固定基名 global_enum.jsonsource + 枚举名（与 .jsonvue 高级页同构，路径无关）。
-  // 列级取值域已声明（方案 B 中心化）时 globalEnumCols 仅作回退，不覆盖
-  let geCols: String[] = [];
-  if (table["globalEnumCols"] != null) {
-    geCols = table["globalEnumCols"];
+  // 全局枚举绑定命中列 → 全局枚举取值域（domainType=enum，列渲染/编辑/查询三处共享）。
+  // 新格式 globalEnumRefs 支持列名 ≠ 枚举名；旧格式 globalEnumCols 按同名回退。
+  // 引用键固定基名 global_enum.jsonsource + 枚举数据源 id（按枚举 name 反查，路径无关）。
+  // 列级取值域已声明（方案 B 中心化）时绑定仅作回退，不覆盖
+  let geRefList: Object[] = [];
+  if (table["globalEnumRefs"] != null && table["globalEnumRefs"].length > 0) {
+    let geRefsRaw2: Object[] = table["globalEnumRefs"];
+    for (gr2 in geRefsRaw2) {
+      let c2: String = gr2["column"];
+      let e2: String = gr2["enumName"];
+      if (c2 != null && e2 != null && c2 != "" && e2 != "") {
+        geRefList.append({ column: c2, enumName: e2 });
+      }
+    }
+  } else {
+    let geColsOld: String[] = [];
+    if (table["globalEnumCols"] != null) {
+      geColsOld = table["globalEnumCols"];
+    }
+    for (gco in geColsOld) {
+      geRefList.append({ column: gco, enumName: gco });
+    }
   }
-  let geLen = geCols.length;
-  for (let gi = 0; gi < geLen; gi = gi + 1) {
-    let geName: String = geCols[gi];
+  for (gref in geRefList) {
+    let colName: String = gref["column"];
+    let enumName: String = gref["enumName"];
     let matched: Bool = false;
     let cLen = cols.length;
     for (let ci = 0; ci < cLen; ci = ci + 1) {
-      if (cols[ci]["dataName"] == geName) {
+      if (cols[ci]["dataName"] == colName) {
         matched = true;
         if (cols[ci]["domainType"] != null && cols[ci]["domainType"] != "") {
           break;  // 列级域声明优先
         }
-        if (globalEnumNames != null && globalEnumNames[geName] == true) {
+        let enumId: String = null;
+        if (globalEnumIdByName != null) {
+          enumId = globalEnumIdByName[enumName];
+        }
+        if (enumId != null && enumId != "") {
           // AC 不支持链式下标赋值（cols[ci]["k"]=v）→ 局部变量中转；
           // AcJsonValue 值拷贝 + 写时分离，改完必须显式写回数组元素
           let hitCol: Object = cols[ci];
           hitCol["domainType"] = "enum";
           hitCol["domainSourceFile"] = "global_enum.jsonsource";
-          hitCol["domainSourceId"] = geName;
+          hitCol["domainSourceId"] = enumId;
           cols[ci] = hitCol;
         } else {
-          printLog("提示：列 '" + geName +
-                   "' 引用的全局枚举未找到（globalEnumCols 需与 .jsonglobalenum 的枚举 name 一致），标准页按无取值域生成");
+          printLog("提示：列 '" + colName + "' 引用的全局枚举 '" + enumName +
+                   "' 未找到（.jsonglobalenum 未定义或 genGlobalEnum=false），标准页按无取值域生成");
         }
         break;
       }
     }
     if (matched == false) {
-      printLog("提示：globalEnumCols 中的 '" + geName + "' 不在本表字段中，已忽略");
+      printLog("提示：全局枚举绑定中的列 '" + colName + "' 不在本表字段中，已忽略");
     }
   }
 
@@ -1581,12 +1610,16 @@ export function generateAdminMain(params: Object): Void {
     printLog("genGlobalEnum=false，跳过全局枚举数据源同步");
   }
 
-  // ── 5.1 全局枚举名集合（供标准页合成 globalEnumCols 引用校验）────────
-  let globalEnumNames: Object = {};
+  // ── 5.1 全局枚举 name → 数据源 id（供标准页合成 globalEnumRefs 引用校验）────────
+  let globalEnumIdByName: Object = {};
   if (globalEnumSources != null) {
     let gesLen = globalEnumSources.length;
     for (let gn = 0; gn < gesLen; gn = gn + 1) {
-      globalEnumNames[globalEnumSources[gn]["id"]] = true;
+      let geSrcName: String = globalEnumSources[gn]["url"];
+      let geSrcId: String = globalEnumSources[gn]["id"];
+      if (geSrcName != null && geSrcId != null) {
+        globalEnumIdByName[geSrcName] = geSrcId;
+      }
     }
   }
 
@@ -1759,7 +1792,7 @@ export function generateAdminMain(params: Object): Void {
       if (table["_generate"] == true) { printLog("高级页（.jsonvue 双轨）：" + vuePath); }
     } else {
       // 双轨·标准页：从 .jsontable 读模型合成 jsonvue 形状（零额外配置）
-      pageJson = buildJsonvueFromTable(table, globalEnumNames, joinContext, aliasMeta, i18nMeta);
+      pageJson = buildJsonvueFromTable(table, globalEnumIdByName, joinContext, aliasMeta, i18nMeta);
       filePath = basePath + "/src/views/" + modelName + "/" + modelName + "/" + modelName + ".jsonvue";
       if (table["_generate"] == true) { printLog("标准页（.jsontable 合成）：" + modelName); }
     }

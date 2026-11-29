@@ -684,6 +684,12 @@ static void testJsonTableSingleFileRoundTrip() {
   t.buttons.append(btn);
   t.frontend = false;  // 纯 API 模块（仅 false 落键）
 
+  // 全局枚举绑定：列名与枚举名可以不同（新格式）
+  JsonTableGlobalEnumRef ge;
+  ge.column = QStringLiteral("enable_flag");
+  ge.enumName = QStringLiteral("is_enable");
+  t.globalEnumRefs.append(ge);
+
   // ── 2. 文件往返（operator== 全字段含 extra）──
   const QString dir =
       QDir::cleanPath(QStringLiteral(PROJECT_SOURCE_DIR) + QStringLiteral("/file/__test_single__"));
@@ -710,10 +716,25 @@ static void testJsonTableSingleFileRoundTrip() {
   CHECK(back.selColsSort == t.selColsSort);
   CHECK(back.enums == t.enums);
   CHECK(back.globalEnumCols == t.globalEnumCols);
+  CHECK(back.globalEnumRefs == t.globalEnumRefs);
+  CHECK(back.globalEnumRefs.size() == 1);
+  CHECK(back.globalEnumRefs.first().column == QStringLiteral("enable_flag"));
+  CHECK(back.globalEnumRefs.first().enumName == QStringLiteral("is_enable"));
   CHECK(back.i18n == t.i18n);
   CHECK(back.buttons == t.buttons);
   CHECK(back.extra == t.extra);
   CHECK(back == t);
+
+  // 旧格式兼容：仅 globalEnumCols 时读取迁移为 globalEnumRefs（列名=枚举名）
+  {
+    JsonTableTable legacy;
+    legacy.globalEnumCols.append(QStringLiteral("is_enable"));
+    const JsonTableTable migrated = JsonTableTable::fromJsonObject(legacy.toJsonObject());
+    CHECK(migrated.globalEnumRefs.size() == 1);
+    CHECK(migrated.globalEnumRefs.first().column == QStringLiteral("is_enable"));
+    CHECK(migrated.globalEnumRefs.first().enumName == QStringLiteral("is_enable"));
+    CHECK(migrated.globalEnumCols.size() == 1);
+  }
 
   // 文本解析入口（可视化同步用）：紧凑单行 JSON 不依赖文件路径
   {

@@ -679,29 +679,52 @@ export function readGoModuleName(goBasePath: String): String {
 export function buildTableEnums(table: Object, param: Param, globalEnumDefs: Object, emitted: Object, pkgName: String): Object[] {
   let enums: Object[] = [];
 
-  // ── 1. 全局枚举列：globalEnumCols 命中 .jsonglobalenum ──────────
+  // ── 1. 全局枚举绑定：globalEnumRefs（列名可 ≠ 枚举名）优先，globalEnumCols 旧格式回退 ──
   //      命中列在 {model}_enum.go 生成 Go const 块 + Map；
   //      同一全局枚举在同一包内只生成一份（Go 同包不允许重复 const 定义）
-  let geCols: String[] = table["globalEnumCols"];
-  if (geCols != null) {
-    for (gcol in geCols) {
-      let gDef: Object = globalEnumDefs[gcol];
-      if (gDef == null) {
-        printError("警告：表 " + table.tableName + " 的 globalEnumCols 引用的全局枚举 '" +
-                   gcol + "' 不存在（.jsonglobalenum 未定义），该列不生成枚举");
-        continue;
+  let geRefList: Object[] = [];
+  let geRefsRaw: Object[] = table["globalEnumRefs"];
+  if (geRefsRaw != null && geRefsRaw.length > 0) {
+    for (gr0 in geRefsRaw) {
+      let c0: String = gr0["column"];
+      let e0: String = gr0["enumName"];
+      if (c0 != null && e0 != null && c0 != "" && e0 != "") {
+        geRefList.append({ column: c0, enumName: e0 });
       }
-      let geName: String = gDef["enumName"];
-      let dedupKey: String = pkgName + "/" + geName;
-      if (emitted[dedupKey] == true) {
-        printLog("全局枚举 " + geName + " 已在包 " + pkgName + " 生成过 const，跳过重复生成（表 " + table.tableName + "）");
-        continue;
-      }
-      emitted[dedupKey] = true;
-      // 注册名用枚举名本身：全局枚举可能被多表引用，按表名注册会因
-      // 「同包只生成一份」而只留下首个表名，其它表查不到
-      enums.append(buildEnumEntry(geName, gcol, gDef["remark"], gDef["options"], geName));
     }
+  } else {
+    // 旧格式：数组元素即列名，列名 = 枚举名
+    let geColsOld: String[] = table["globalEnumCols"];
+    if (geColsOld != null) {
+      for (gcolOld in geColsOld) {
+        geRefList.append({ column: gcolOld, enumName: gcolOld });
+      }
+    }
+  }
+  for (gr in geRefList) {
+    let gcol: String = gr["column"];
+    let enumKey: String = gr["enumName"];
+    let gDef: Object = globalEnumDefs[enumKey];
+    if (gDef == null) {
+      printError("警告：表 " + table.tableName + " 的全局枚举绑定 '" + gcol +
+                 " → " + enumKey + "' 引用的枚举不存在（.jsonglobalenum 未定义），该列不生成枚举");
+      continue;
+    }
+    let geName: String = "Enum" + snakeToPascal(enumKey);
+    let dedupKey: String = pkgName + "/" + geName;
+    if (emitted[dedupKey] == true) {
+      printLog("全局枚举 " + geName + " 已在包 " + pkgName + " 生成过 const，跳过重复生成（表 " +
+               table.tableName + "）");
+      continue;
+    }
+    emitted[dedupKey] = true;
+    let geComment: String = "";
+    if (gDef["remark"] != null) {
+      geComment = "" + gDef["remark"];
+    }
+    // 注册名用枚举名本身：全局枚举可能被多表/多列引用，按表名注册会因
+    // 「同包只生成一份」而只留下首个表名，其它表查不到
+    enums.append(buildEnumEntry(geName, gcol, geComment, gDef["options"], geName));
   }
 
   // ── 2. 表级枚举：tables[].enums 节点（配置事实源，生成期不连库）──

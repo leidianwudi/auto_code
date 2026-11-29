@@ -23,8 +23,8 @@ using namespace TableSchema;
 #include <QCheckBox>
 #include <QColor>
 #include <QComboBox>
-#include <QCompleter>
 #include <QDialog>
+#include <QFile>
 #include <QFileInfo>
 #include <QFormLayout>
 #include <QFrame>
@@ -42,7 +42,6 @@ using namespace TableSchema;
 #include <QPushButton>
 #include <QSet>
 #include <QSplitter>
-#include <QStringListModel>
 #include <QStyleOptionHeader>
 #include <QStyledItemDelegate>
 #include <QTableWidget>
@@ -53,6 +52,8 @@ using namespace TableSchema;
 #include <QWidget>
 
 #include "src/engine/ac_language.h"
+#include "json_source_finder.h"
+#include "src/ui/json_global_enum/json_global_enum_model.h"
 #include "src/ui/json_vue/button_config_dialog.h"
 #include "src/ui/json_vue/json_vue_model.h"
 #include "src/util/ui/component/aui_button.h"
@@ -156,37 +157,6 @@ enum IndexCols {
   IndexColCols,      ///< 列（逗号分隔文本）
   IndexColUnique,    ///< unique 复选框
   IndexColCount
-};
-
-/// 逗号分隔多值补全器：按最后一个逗号后的片段匹配，选中后拼回前缀
-/// （全局枚举列 / 多语言字段等 "a,b,c" 形态输入框共用）
-class CsvCompleter : public QCompleter {
-public:
-  explicit CsvCompleter(QLineEdit *edit) : QCompleter(edit), m_model(new QStringListModel(this)) {
-    setModel(m_model);
-  }
-
-  /// 更新候选列表
-  void setCandidates(const QStringList &items) { m_model->setStringList(items); }
-
-  /// 匹配片段 = 最后一个逗号之后的文本（去空格）
-  QStringList splitPath(const QString &path) const override {
-    return QStringList{path.mid(path.lastIndexOf(QLatin1Char(',')) + 1).trimmed()};
-  }
-
-  /// 选中候选后拼回逗号前缀（"a,b," + 候选）
-  QString pathFromIndex(const QModelIndex &index) const override {
-    const QString tail = index.data(Qt::EditRole).toString();
-    QString prefix;
-    if (auto *edit = qobject_cast<QLineEdit *>(widget())) {
-      const int pos = edit->text().lastIndexOf(QLatin1Char(','));
-      if (pos >= 0) prefix = edit->text().left(pos + 1) + QStringLiteral(" ");
-    }
-    return prefix + tail;
-  }
-
-private:
-  QStringListModel *m_model;  ///< 候选模型（父对象为本补全器，随构造销毁）
 };
 
 /// 复选框列条目（无可编辑文本，点击勾选框直接切换）
@@ -795,23 +765,48 @@ void JsonTableDesigner::setupUI() {
     tw->verticalHeader()->setDefaultSectionSize(30);
   }
 
-  // ── 全局枚举列 ──
-  auto *geRow = new QHBoxLayout;
-  geRow->setSpacing(6);
-  geRow->addWidget(new QLabel(QStringLiteral("全局枚举列:"), this));
-  m_globalEnumEdit = new QLineEdit(this);
-  m_globalEnumEdit->setPlaceholderText(
-      QStringLiteral("逗号分隔，如 is_enable（列名 = .jsonglobalenum 中的枚举名）"));
-  m_globalEnumEdit->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);  // 窄面板可压缩
-  m_globalEnumEdit->setToolTip(QStringLiteral(
-      "命中列在 Go 侧生成对应 const 块，前端标准页合成全局枚举取值域；与表内枚举二选一"));
-  geRow->addWidget(m_globalEnumEdit, 1);
-  enumTab->addLayout(geRow);
-  // 全局枚举列补全：候选 = 字段列名（约定列名 = .jsonglobalenum 枚举名）
-  m_globalEnumCompleter = new CsvCompleter(m_globalEnumEdit);
-  m_globalEnumCompleter->setCaseSensitivity(Qt::CaseInsensitive);
-  m_globalEnumCompleter->setFilterMode(Qt::MatchContains);
-  m_globalEnumEdit->setCompleter(m_globalEnumCompleter);
+  // ── 全局枚举绑定（字段列 ↔ .jsonglobalenum 枚举，列名与枚举名可不同）──
+  auto *geHeader = new QHBoxLayout;
+  geHeader->setSpacing(6);
+  geHeader->addWidget(new QLabel(QStringLiteral("全局枚举绑定:"), this));
+  geHeader->addStretch();
+  auto *geRefreshBtn = makeCompactButton(QStringLiteral("刷新"), this);
+  geRefreshBtn->setToolTip(QStringLiteral("重新扫描 .jsonglobalenum（外部修改枚举文件后使用）"));
+  auto *geAutoBtn = makeCompactButton(QStringLiteral("按列名匹配"), this);
+  geAutoBtn->setToolTip(QStringLiteral("把名称相同且尚未绑定的字段列与全局枚举自动配对"));
+  auto *geAddBtn = makeCompactButton(QStringLiteral("+ 加绑定"), this);
+  auto *geDelBtn = makeCompactButton(QStringLiteral("- 删绑定"), this);
+  geHeader->addWidget(geRefreshBtn);
+  geHeader->addWidget(geAutoBtn);
+  geHeader->addWidget(geAddBtn);
+  geHeader->addWidget(geDelBtn);
+  enumTab->addLayout(geHeader);
+
+  m_globalEnumTable = makeConfigTable(
+      {{QStringLiteral("字段列"), QHeaderView::Interactive, 150},
+       {QStringLiteral("全局枚举"), QHeaderView::Interactive, 180},
+       {QStringLiteral("选项预览"), QHeaderView::Stretch, 0}},
+      this, 90, 180, QAbstractItemView::SelectRows);
+  m_globalEnumTable->setToolTip(
+      QStringLiteral("字段列：本表物理列；全局枚举：.jsonglobalenum 中的枚举 name。\n"
+                     "两者可以不同名；选项预览显示实际取值，未定义时提示。"));
+  m_globalEnumTable->verticalHeader()->setDefaultSectionSize(30);
+  enumTab->addWidget(m_globalEnumTable);
+
+  connect(geAddBtn, &QPushButton::clicked, this, [this]() {
+    appendGlobalEnumRow(JsonTableGlobalEnumRef());
+    m_globalEnumTable->selectRow(m_globalEnumTable->rowCount() - 1);
+  });
+  connect(geDelBtn, &QPushButton::clicked, this, [this]() {
+    const int row = m_globalEnumTable->currentRow();
+    if (row < 0) return;
+    m_globalEnumTable->removeRow(row);
+  });
+  connect(geAutoBtn, &QPushButton::clicked, this, [this]() { autoMatchGlobalEnums(); });
+  connect(geRefreshBtn, &QPushButton::clicked, this, [this]() {
+    refreshGlobalEnumCandidates();
+    updateValidateStatus();
+  });
 
   // ── 多语言翻译表配置（多语言页）──
   m_i18nCheck =
@@ -1082,7 +1077,8 @@ void JsonTableDesigner::refill() {
   m_enums = m_table.enums;
   rebuildEnumMaster();
   if (m_enumTable->rowCount() > 0) m_enumTable->selectRow(0);
-  m_globalEnumEdit->setText(joinCsv(m_table.globalEnumCols));
+  refreshGlobalEnumCandidates();
+  rebuildGlobalEnumTable();
   m_i18nCheck->setChecked(m_table.i18n.isEnabled());
   m_i18nTableEdit->setText(m_table.i18n.table);
   m_i18nExtEdit->setText(m_table.i18n.extKey);
@@ -3441,6 +3437,173 @@ QVector<JsonTableEnum> JsonTableDesigner::collectEnums() const {
 }
 
 // ════════════════════════════════════════════════════════════
+//  全局枚举绑定（字段列 ↔ .jsonglobalenum 枚举名）
+// ════════════════════════════════════════════════════════════
+
+void JsonTableDesigner::refreshGlobalEnumCandidates() {
+  // 仅刷新候选/预览，不改变配置：屏蔽表格模型信号，避免误标「已修改」
+  QSignalBlocker blocker(m_globalEnumTable->model());
+  m_globalEnumNames.clear();
+  m_globalEnumPreviews.clear();
+  const QString root = m_filePath.isEmpty() ? QStringLiteral(PROJECT_SOURCE_DIR)
+                                            : QFileInfo(m_filePath).absolutePath();
+  const QStringList files = findGlobalEnumFiles(root);
+  QSet<QString> seen;
+  for (const QString &file : files) {
+    QFile f(file);
+    if (!f.open(QIODevice::ReadOnly | QIODevice::Text)) continue;
+    const JsonGlobalEnumConfig cfg =
+        JsonGlobalEnumConfig::fromJsonString(QString::fromUtf8(f.readAll()));
+    for (const auto &e : cfg.enums) {
+      if (e.name.isEmpty() || seen.contains(e.name)) continue;
+      seen.insert(e.name);
+      m_globalEnumNames.append(e.name);
+      QString preview = e.remark.isEmpty() ? QStringLiteral("(无说明)") : e.remark;
+      QStringList opts;
+      for (const auto &o : e.options) {
+        opts.append(QStringLiteral("%1=%2").arg(o.label, o.value));
+      }
+      if (!opts.isEmpty()) preview += QStringLiteral(" | ") + opts.join(QStringLiteral(" / "));
+      m_globalEnumPreviews.insert(e.name, preview);
+    }
+  }
+  for (int r = 0; r < m_globalEnumTable->rowCount(); ++r) {
+    if (auto *combo = dynamic_cast<AuiCellEditCombo *>(m_globalEnumTable->cellWidget(r, 1)))
+      combo->setPresets(m_globalEnumNames);
+    updateGlobalEnumRow(r);
+  }
+}
+
+void JsonTableDesigner::rebuildGlobalEnumTable() {
+  m_globalEnumTable->setRowCount(0);
+  QVector<JsonTableGlobalEnumRef> refs = m_table.globalEnumRefs;
+  // 旧格式（仅有 globalEnumCols）按「列名=枚举名」回填，避免程序化构造的表丢失配置
+  if (refs.isEmpty()) {
+    for (const QString &name : m_table.globalEnumCols) {
+      JsonTableGlobalEnumRef ref;
+      ref.column = name;
+      ref.enumName = name;
+      refs.append(ref);
+    }
+  }
+  for (const auto &ref : refs) appendGlobalEnumRow(ref);
+}
+
+void JsonTableDesigner::appendGlobalEnumRow(const JsonTableGlobalEnumRef &ref) {
+  QStringList columns;
+  for (int r = 0; r < m_colsTable->rowCount(); ++r) {
+    const QString name = cellText(r, ColColName);
+    if (!name.isEmpty()) columns.append(name);
+  }
+  const int row = m_globalEnumTable->rowCount();
+  m_globalEnumTable->insertRow(row);
+
+  auto *colCombo = new AuiCellEditCombo(m_globalEnumTable, 0, columns, this);
+  colCombo->setText(ref.column);
+  colCombo->valueCommitted = [this] {
+    if (!m_loading) emit configChanged();
+  };
+  connect(colCombo->lineEdit(), &QLineEdit::textEdited, this, [this](const QString &) {
+    if (!m_loading) emit configChanged();
+  });
+  m_globalEnumTable->setCellWidget(row, 0, colCombo);
+
+  auto *enumCombo = new AuiCellEditCombo(m_globalEnumTable, 1, m_globalEnumNames, this);
+  enumCombo->setText(ref.enumName);
+  // 行号动态查找：删除上方行后捕获的 row 会失效
+  auto rowOfEnum = [this, enumCombo]() {
+    for (int r = 0; r < m_globalEnumTable->rowCount(); ++r) {
+      if (m_globalEnumTable->cellWidget(r, 1) == enumCombo) return r;
+    }
+    return -1;
+  };
+  enumCombo->valueCommitted = [this, colCombo, enumCombo, rowOfEnum] {
+    // 字段列留空且存在同名列时自动补上（常见的同名绑定）
+    if (colCombo->text().trimmed().isEmpty()) {
+      const QString enumName = enumCombo->text().trimmed();
+      for (int r = 0; r < m_colsTable->rowCount(); ++r) {
+        if (cellText(r, ColColName) == enumName) {
+          colCombo->setText(enumName);
+          break;
+        }
+      }
+    }
+    updateGlobalEnumRow(rowOfEnum());
+    if (!m_loading) emit configChanged();
+  };
+  connect(enumCombo->lineEdit(), &QLineEdit::textEdited, this,
+          [this, rowOfEnum](const QString &) {
+            updateGlobalEnumRow(rowOfEnum());
+            if (!m_loading) emit configChanged();
+          });
+  m_globalEnumTable->setCellWidget(row, 1, enumCombo);
+  m_globalEnumTable->setItem(row, 2, new QTableWidgetItem);
+  updateGlobalEnumRow(row);
+}
+
+QVector<JsonTableGlobalEnumRef> JsonTableDesigner::collectGlobalEnumRefs() const {
+  QVector<JsonTableGlobalEnumRef> refs;
+  for (int r = 0; r < m_globalEnumTable->rowCount(); ++r) {
+    const QString column = cellWidgetText(m_globalEnumTable, r, 0);
+    const QString enumName = cellWidgetText(m_globalEnumTable, r, 1);
+    if (column.isEmpty() && enumName.isEmpty()) continue;
+    JsonTableGlobalEnumRef ref;
+    ref.column = column;
+    ref.enumName = enumName;
+    refs.append(ref);
+  }
+  return refs;
+}
+
+void JsonTableDesigner::updateGlobalEnumRow(int row) {
+  if (row < 0 || row >= m_globalEnumTable->rowCount()) return;
+  auto *item = m_globalEnumTable->item(row, 2);
+  if (!item) {
+    item = new QTableWidgetItem;
+    m_globalEnumTable->setItem(row, 2, item);
+  }
+  const QString enumName = cellWidgetText(m_globalEnumTable, row, 1);
+  if (enumName.isEmpty()) {
+    item->setText(QStringLiteral("—"));
+    item->setToolTip(QString());
+    item->setForeground(AuiStyle::mutedTextColor());
+  } else if (m_globalEnumPreviews.contains(enumName)) {
+    const QString preview = m_globalEnumPreviews.value(enumName);
+    item->setText(preview);
+    item->setToolTip(preview);
+    item->setForeground(AuiStyle::textColor());
+  } else {
+    item->setText(QStringLiteral("未定义（.jsonglobalenum 中没有 %1）").arg(enumName));
+    item->setToolTip(QStringLiteral("请检查全局枚举文件名 / 枚举 name，或点击“刷新”重新扫描"));
+    item->setForeground(AuiStyle::warningColor());
+  }
+}
+
+void JsonTableDesigner::autoMatchGlobalEnums() {
+  QSet<QString> bound;
+  for (const auto &ref : collectGlobalEnumRefs()) {
+    if (!ref.column.isEmpty()) bound.insert(ref.column);
+  }
+  QSet<QString> localEnums;
+  for (int r = 0; r < m_enumTable->rowCount(); ++r) {
+    const QString col = cellWidgetText(m_enumTable, r, 0);
+    if (!col.isEmpty()) localEnums.insert(col);
+  }
+  for (int r = 0; r < m_colsTable->rowCount(); ++r) {
+    const QString name = cellText(r, ColColName);
+    if (name.isEmpty() || bound.contains(name) || localEnums.contains(name) ||
+        !m_globalEnumNames.contains(name)) {
+      continue;
+    }
+    JsonTableGlobalEnumRef ref;
+    ref.column = name;
+    ref.enumName = name;
+    appendGlobalEnumRow(ref);
+    bound.insert(name);
+  }
+}
+
+// ════════════════════════════════════════════════════════════
 //  DDL 生成 / 预览 / 执行
 // ════════════════════════════════════════════════════════════
 
@@ -3494,17 +3657,19 @@ void JsonTableDesigner::refreshColumnCandidates() {
       break;
     }
   }
-  // 枚举列 / 联表 ON 候选走常驻下拉控件（遍历行设置预设）
+  // 枚举列 / 全局枚举绑定字段列候选走常驻下拉控件（遍历行设置预设）
   for (int r = 0; r < m_enumTable->rowCount(); ++r) {
     if (auto *c = dynamic_cast<AuiCellEditCombo *>(m_enumTable->cellWidget(r, 0)))
+      c->setPresets(names);
+  }
+  for (int r = 0; r < m_globalEnumTable->rowCount(); ++r) {
+    if (auto *c = dynamic_cast<AuiCellEditCombo *>(m_globalEnumTable->cellWidget(r, 0)))
       c->setPresets(names);
   }
   refreshJoinCandidates();
   // 字段呈现「字段引用」列 = 行身份标识（纯文本只读，见 appendRow），无候选；
   // 排序候选也不含 i18n 字段——翻译文本跨表排序第一版不支持
   setSortOptions(refCands);
-  if (m_globalEnumCompleter)
-    static_cast<CsvCompleter *>(m_globalEnumCompleter)->setCandidates(names);
 }
 
 void JsonTableDesigner::refreshI18nFieldCandidates() {
@@ -3881,7 +4046,16 @@ JsonTableTable JsonTableDesigner::collectTable() const {
   }
   t.selColsSort = collectSort();
   t.enums = collectEnums();
-  t.globalEnumCols = splitCsv(m_globalEnumEdit->text());
+  t.globalEnumRefs = collectGlobalEnumRefs();
+  // 旧格式 globalEnumCols 仅保留同名绑定（列名=枚举名），兼容 Nest 等旧生成链；
+  // Go / admin_pure 优先消费 globalEnumRefs，支持列名与枚举名不同。
+  t.globalEnumCols.clear();
+  for (const auto &ref : t.globalEnumRefs) {
+    if (!ref.column.isEmpty() && ref.column == ref.enumName &&
+        !t.globalEnumCols.contains(ref.column)) {
+      t.globalEnumCols.append(ref.column);
+    }
+  }
   if (m_i18nCheck->isChecked()) {
     t.i18n.table = m_i18nTableEdit->text().trimmed();
     t.i18n.extKey = m_i18nExtEdit->text().trimmed();

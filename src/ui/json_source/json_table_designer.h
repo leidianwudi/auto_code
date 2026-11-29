@@ -6,8 +6,8 @@
  * DDL）。字段页含表信息与字段表格（列名/MySQL类型/unsigned/可空/主键/自增/
  * 默认值/注释/列表/搜索/表单角色/必填，select/upload 角色带标准页降级标记）；
  * 其余页承载表级进阶键（索引、范围/模糊列与默认排序、表内枚举主从表、
- * 全局枚举列、多语言翻译表配置）与 DDL。确定时做交叉引用校验（枚举列/
- * 全局枚举列/查询排序索引列存在性、表名重复、i18n 引用完整性）。
+ * 全局枚举绑定表、多语言翻译表配置）与 DDL。确定时做交叉引用校验（枚举列/
+ * 全局枚举绑定/查询排序索引列存在性、表名重复、i18n 引用完整性）。
  * 支持从数据库刷新表结构（差异预览 + 逐列勾选 + 排除列 + 索引同步 +
  * 删除列后的前端引用清理），DDL 预览与执行建表。
  * 通过构造传入待编辑表，resultTable() 取回编辑结果（getter 模式，无信号回写）。
@@ -25,7 +25,6 @@ class AdminPageWidget;
 
 class QCheckBox;
 class QComboBox;
-class QCompleter;
 class QEvent;
 class QHeaderView;
 class QLineEdit;
@@ -192,6 +191,19 @@ private:
   QVector<JsonTableEnumOption> collectEnumOptions() const;
   /// 收集全部枚举（当前行选项表格内容先并入）
   QVector<JsonTableEnum> collectEnums() const;
+  // ── 全局枚举绑定（列名 ↔ .jsonglobalenum 枚举名）──
+  /// 扫描 .jsonglobalenum，刷新可选枚举与选项预览
+  void refreshGlobalEnumCandidates();
+  /// 用 m_table.globalEnumRefs 全量重建绑定表
+  void rebuildGlobalEnumTable();
+  /// 追加一行绑定（字段列 / 全局枚举 / 选项预览）
+  void appendGlobalEnumRow(const JsonTableGlobalEnumRef &ref);
+  /// 从绑定表收集非空行
+  QVector<JsonTableGlobalEnumRef> collectGlobalEnumRefs() const;
+  /// 刷新某行选项预览与未定义提示
+  void updateGlobalEnumRow(int row);
+  /// 按列名自动匹配尚未绑定的全局枚举
+  void autoMatchGlobalEnums();
   // ── 工具 ──
   /// 逗号分隔文本 → 列表（去空格去空项）
   static QStringList splitCsv(const QString &text);
@@ -200,13 +212,12 @@ private:
   // ── DDL / 数据库 ──
   /// DDL 生成前校验（表名/列名非空），不通过时 err 返回原因
   bool validateForDdl(QString *err) const;
-  /// 确定前交叉校验（对齐生成期规则）：枚举列/全局枚举列/查询排序索引列存在性、
+  /// 确定前交叉校验（对齐生成期规则）：枚举列/全局枚举绑定列/查询排序索引列存在性、
   /// 联表声明（joinFk/joinEnClass/joinPk/ref 可解析、引用名去重、别名不撞列名）、
   /// 表名重复、i18n 翻译表引用完整性；不通过时 err 返回原因
   bool validateCrossRefs(QString *err) const;
-  /// 刷新列引用候选：枚举列下拉与全局枚举列补全（候选=字段列名）、
-  /// 列表列/查询条件/排序的 ref 候选（字段列名 + 联表 别名.列）、
-  /// 联表外键列下拉（候选=字段列名）
+  /// 刷新列引用候选：枚举列下拉/全局枚举绑定表字段列/列表列/查询条件/排序的 ref 候选
+  /// （字段列名 + 联表 别名.列）、联表外键列下拉（候选=字段列名）
   void refreshColumnCandidates();
   /// 刷新「C端出参」按钮文案/提示/可用状态（空=完整实体，非空显示列数）
   void updateAppOutBtn();
@@ -270,7 +281,9 @@ private:
   QHash<int, QString> m_headerTips;           ///< 功能列表头问号提示（列索引 → 文案，问号并入标题）
   QTableWidget *m_enumTable = nullptr;        ///< 表内枚举主表（枚举列 + 说明）
   QTableWidget *m_enumOptTable = nullptr;     ///< 选中枚举的选项表格（key/label/value/valueType）
-  QLineEdit *m_globalEnumEdit = nullptr;      ///< 全局枚举列（逗号分隔）
+  QTableWidget *m_globalEnumTable = nullptr;  ///< 全局枚举绑定表（字段列 / 全局枚举 / 选项预览）
+  QStringList m_globalEnumNames;              ///< 可选全局枚举名（就近优先去重）
+  QHash<QString, QString> m_globalEnumPreviews;  ///< 枚举名 → 说明 + 选项预览
   QCheckBox *m_i18nCheck = nullptr;           ///< 启用多语言
   QLineEdit *m_i18nTableEdit = nullptr;       ///< 翻译表名
   QLineEdit *m_i18nExtEdit = nullptr;         ///< 翻译表外键列
@@ -281,7 +294,6 @@ private:
   QPushButton *m_i18nFieldAddBtn = nullptr;   ///< + 加字段
   QPushButton *m_i18nFieldDelBtn = nullptr;   ///< - 删字段
   // ── 列名候选联动（补全器实例在 cpp 内具体类型，成员存基类指针）──
-  QCompleter *m_globalEnumCompleter = nullptr;    ///< 全局枚举列补全（候选=字段列名）
   QStringList m_i18nFieldOptions;                 ///< 多语言字段候选（翻译表列名，随翻译表名切换）
   QStringList m_viewBaselineOrder;    ///< 回填时的字段呈现行序（判断用户是否移动过行）
   QHash<QString, QString> m_aliasComments;  ///< 联表输出别名 → 目标列注释（fillViewTable

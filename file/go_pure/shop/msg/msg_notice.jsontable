@@ -1,267 +1,271 @@
 {
-  "table": {
-    "tableName": "msg_notice",
-    "modelName": "msg_notice",
-    "tableComment": "站内业务通知",
-    "columns": [
+  table: {
+    adminQueryMode: 'empty',
+    columns: [
       {
-        "name": "id",
-        "mysqlType": "bigint",
-        "comment": "站内业务通知记录主键",
-        "title": "通知ID",
-        "nullable": false,
-        "unsigned": false,
-        "isPrimary": true,
-        "isAutoInc": true
+        comment: '站内业务通知记录主键',
+        isAutoInc: true,
+        isPrimary: true,
+        mysqlType: 'bigint',
+        name: 'id',
+        nullable: false,
+        title: '通知ID',
+        unsigned: false,
       },
       {
-        "name": "subject_type",
-        "mysqlType": "varchar(16)",
-        "comment": "user/admin接收主体",
-        "title": "主体类型",
-        "nullable": false,
-        "unsigned": false,
-        "isPrimary": false,
-        "isAutoInc": false,
-        "default": ""
+        comment: 'user/admin接收主体',
+        isAutoInc: false,
+        isPrimary: false,
+        mysqlType: 'varchar(16)',
+        name: 'subject_type',
+        nullable: false,
+        title: '主体类型',
+        unsigned: false,
       },
       {
-        "name": "subject_id",
-        "mysqlType": "bigint",
-        "comment": "接收主体ID",
-        "title": "主体ID",
-        "nullable": false,
-        "unsigned": false,
-        "isPrimary": false,
-        "isAutoInc": false,
-        "default": "0"
+        comment: '接收主体ID',
+        default: '0',
+        isAutoInc: false,
+        isPrimary: false,
+        mysqlType: 'bigint',
+        name: 'subject_id',
+        nullable: false,
+        title: '主体ID',
+        unsigned: false,
       },
       {
-        "name": "request_key",
-        "mysqlType": "varchar(128)",
-        "comment": "通知事件唯一号",
-        "title": "幂等编号",
-        "nullable": false,
-        "unsigned": false,
-        "isPrimary": false,
-        "isAutoInc": false,
-        "default": ""
+        comment: '通知事件唯一号',
+        isAutoInc: false,
+        isPrimary: false,
+        mysqlType: 'varchar(128)',
+        name: 'request_key',
+        nullable: false,
+        title: '幂等编号',
+        unsigned: false,
       },
       {
-        "name": "template",
-        "mysqlType": "varchar(64)",
-        "comment": "本地化通知模板编码",
-        "title": "模板编码",
-        "nullable": false,
-        "unsigned": false,
-        "isPrimary": false,
-        "isAutoInc": false,
-        "default": ""
+        comment: '本地化通知模板编码',
+        isAutoInc: false,
+        isPrimary: false,
+        mysqlType: 'varchar(64)',
+        name: 'template',
+        nullable: false,
+        title: '模板编码',
+        unsigned: false,
       },
       {
-        "name": "params",
-        "mysqlType": "json",
-        "comment": "结构化模板参数，不含秘密",
-        "title": "模板参数",
-        "nullable": true,
-        "unsigned": false,
-        "isPrimary": false,
-        "isAutoInc": false
+        comment: '结构化模板参数，不含秘密',
+        isAutoInc: false,
+        isPrimary: false,
+        mysqlType: 'json',
+        name: 'params',
+        nullable: true,
+        title: '模板参数',
+        unsigned: false,
       },
       {
-        "name": "business_type",
-        "mysqlType": "varchar(32)",
-        "comment": "关联业务类型",
-        "title": "业务类型",
-        "nullable": false,
-        "unsigned": false,
-        "isPrimary": false,
-        "isAutoInc": false,
-        "default": ""
+        comment: '关联业务类型',
+        isAutoInc: false,
+        isPrimary: false,
+        mysqlType: 'varchar(32)',
+        name: 'business_type',
+        nullable: false,
+        title: '业务类型',
+        unsigned: false,
       },
       {
-        "name": "business_id",
-        "mysqlType": "bigint",
-        "comment": "业务ID",
-        "nullable": false,
-        "unsigned": false,
-        "isPrimary": false,
-        "isAutoInc": false,
-        "default": "0"
+        comment: '业务ID',
+        default: '0',
+        isAutoInc: false,
+        isPrimary: false,
+        mysqlType: 'bigint',
+        name: 'business_id',
+        nullable: false,
+        unsigned: false,
       },
       {
-        "name": "is_read",
-        "mysqlType": "bigint",
-        "comment": "已读标志",
-        "title": "是否已读",
-        "nullable": false,
-        "unsigned": false,
-        "isPrimary": false,
-        "isAutoInc": false,
-        "default": "0"
+        comment: '已读标志',
+        default: '0',
+        isAutoInc: false,
+        isPrimary: false,
+        mysqlType: 'bigint',
+        name: 'is_read',
+        nullable: false,
+        title: '是否已读',
+        unsigned: false,
       },
       {
-        "name": "created_at",
-        "mysqlType": "datetime",
-        "comment": "记录创建时间",
-        "title": "创建时间",
-        "nullable": false,
-        "unsigned": false,
-        "isPrimary": false,
-        "isAutoInc": false,
-        "default": "CURRENT_TIMESTAMP"
+        comment: '记录创建时间',
+        default: 'CURRENT_TIMESTAMP',
+        isAutoInc: false,
+        isPrimary: false,
+        mysqlType: 'datetime',
+        name: 'created_at',
+        nullable: false,
+        title: '创建时间',
+        unsigned: false,
       },
       {
-        "name": "updated_at",
-        "mysqlType": "datetime",
-        "comment": "记录最后更新时间",
-        "title": "更新时间",
-        "nullable": false,
-        "unsigned": false,
-        "isPrimary": false,
-        "isAutoInc": false,
-        "default": "CURRENT_TIMESTAMP"
-      }
+        comment: '记录最后更新时间',
+        default: 'CURRENT_TIMESTAMP',
+        isAutoInc: false,
+        isPrimary: false,
+        mysqlType: 'datetime',
+        name: 'updated_at',
+        nullable: false,
+        title: '更新时间',
+        unsigned: false,
+      },
     ],
-    "indexes": [
+    editCols: [
       {
-        "name": "uk_subject_type_subject_id_request_key",
-        "cols": [
-          "subject_type",
-          "subject_id",
-          "request_key"
+        editEditable: false,
+        label: '通知ID',
+        ref: 'id',
+        writable: false,
+      },
+      {
+        editEditable: false,
+        label: '主体类型',
+        ref: 'subject_type',
+        writable: false,
+      },
+      {
+        editEditable: false,
+        label: '主体ID',
+        ref: 'subject_id',
+        writable: false,
+      },
+      {
+        editEditable: false,
+        label: '幂等编号',
+        ref: 'request_key',
+        writable: false,
+      },
+      {
+        editEditable: false,
+        label: '模板编码',
+        ref: 'template',
+        writable: false,
+      },
+      {
+        editEditable: false,
+        label: '业务类型',
+        ref: 'business_type',
+        writable: false,
+      },
+      {
+        editEditable: false,
+        label: '业务ID',
+        ref: 'business_id',
+        writable: false,
+      },
+      {
+        editEditable: false,
+        label: '是否已读',
+        ref: 'is_read',
+        writable: false,
+      },
+      {
+        editEditable: false,
+        label: '创建时间',
+        ref: 'created_at',
+        writable: false,
+      },
+      {
+        editEditable: false,
+        label: '模板参数',
+        ref: 'params',
+        writable: false,
+      },
+      {
+        editEditable: false,
+        label: '更新时间',
+        ref: 'updated_at',
+        writable: false,
+      },
+    ],
+    frontend: false,
+    genAdd: false,
+    genDelete: false,
+    genDetail: false,
+    genEdit: false,
+    indexes: [
+      {
+        cols: [
+          'subject_type',
+          'subject_id',
+          'request_key',
         ],
-        "unique": true
+        name: 'uk_subject_type_subject_id_request_key',
+        unique: true,
       },
       {
-        "name": "idx_subject_type_subject_id_is_read_id",
-        "cols": [
-          "subject_type",
-          "subject_id",
-          "is_read",
-          "id"
+        cols: [
+          'subject_type',
+          'subject_id',
+          'is_read',
+          'id',
         ],
-        "unique": false
-      }
+        name: 'idx_subject_type_subject_id_is_read_id',
+        unique: false,
+      },
     ],
-    "frontend": false,
-    "adminQueryMode": "empty",
-    "appQuery": false,
-    "manualUpdateTime": false,
-    "selCols": [
+    manualUpdateTime: false,
+    modelName: 'msg_notice',
+    selCols: [
       {
-        "ref": "id"
+        label: '通知ID',
+        ref: 'id',
       },
       {
-        "ref": "subject_type"
+        label: '主体类型',
+        ref: 'subject_type',
       },
       {
-        "ref": "subject_id"
+        label: '主体ID',
+        ref: 'subject_id',
       },
       {
-        "ref": "request_key"
+        label: '幂等编号',
+        ref: 'request_key',
       },
       {
-        "ref": "template"
+        label: '模板编码',
+        ref: 'template',
       },
       {
-        "ref": "business_type"
+        label: '业务类型',
+        ref: 'business_type',
       },
       {
-        "ref": "business_id"
+        label: '业务ID',
+        ref: 'business_id',
       },
       {
-        "ref": "is_read"
+        label: '是否已读',
+        ref: 'is_read',
       },
       {
-        "ref": "created_at"
-      }
+        label: '创建时间',
+        ref: 'created_at',
+      },
     ],
-    "selColsEq": [
+    selColsEq: [
       {
-        "ref": "subject_id"
+        ref: 'subject_id',
       },
       {
-        "ref": "business_id"
-      }
+        ref: 'business_id',
+      },
     ],
-    "selColsSort": [
+    selColsSort: [
       [
-        "id",
-        "DESC"
-      ]
+        'id',
+        'DESC',
+      ],
     ],
-    "editCols": [
-      {
-        "ref": "id",
-        "label": "通知ID",
-        "writable": false,
-        "editEditable": false
-      },
-      {
-        "ref": "subject_type",
-        "label": "主体类型",
-        "writable": false,
-        "editEditable": false
-      },
-      {
-        "ref": "subject_id",
-        "label": "主体ID",
-        "writable": false,
-        "editEditable": false
-      },
-      {
-        "ref": "request_key",
-        "label": "幂等编号",
-        "writable": false,
-        "editEditable": false
-      },
-      {
-        "ref": "template",
-        "label": "模板编码",
-        "writable": false,
-        "editEditable": false
-      },
-      {
-        "ref": "params",
-        "label": "模板参数",
-        "writable": false,
-        "editEditable": false
-      },
-      {
-        "ref": "business_type",
-        "label": "业务类型",
-        "writable": false,
-        "editEditable": false
-      },
-      {
-        "ref": "business_id",
-        "label": "业务ID",
-        "writable": false,
-        "editEditable": false
-      },
-      {
-        "ref": "is_read",
-        "label": "是否已读",
-        "writable": false,
-        "editEditable": false
-      },
-      {
-        "ref": "created_at",
-        "label": "创建时间",
-        "writable": false,
-        "editEditable": false
-      },
-      {
-        "ref": "updated_at",
-        "label": "更新时间",
-        "writable": false,
-        "editEditable": false
-      }
-    ],
-    "genAdd": false,
-    "genEdit": false,
-    "genDelete": false,
-    "genDetail": false
-  }
+    tableComment: '站内业务通知',
+    tableName: 'msg_notice',
+  },
 }

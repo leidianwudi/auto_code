@@ -401,6 +401,51 @@ void testJoinAliasValidation() {
   CHECK(TableSchema::validateCrossRefs(bTable, cfg, cfg.tables, bTable.tableName, &err));
 }
 
+/// 全局枚举绑定：列名可与枚举名不同；列不存在 / 与表内枚举冲突 / 未选枚举均拦截。
+void testGlobalEnumRefValidation() {
+  JsonTableTable t;
+  t.tableName = QStringLiteral("demo");
+  t.modelName = QStringLiteral("demo");
+  t.tableComment = QStringLiteral("演示");
+  JsonTableColumn col;
+  col.name = QStringLiteral("enable_flag");
+  col.mysqlType = QStringLiteral("tinyint(1)");
+  col.comment = QStringLiteral("是否启用");
+  t.columns.append(col);
+  JsonTableGlobalEnumRef ref;
+  ref.column = QStringLiteral("enable_flag");
+  ref.enumName = QStringLiteral("is_enable");
+  t.globalEnumRefs.append(ref);
+
+  JsonTableConfig cfg;
+  cfg.tables.append(t);
+  QString err;
+  CHECK(TableSchema::validateCrossRefs(t, cfg, cfg.tables, t.tableName, &err));
+
+  JsonTableTable missing = t;
+  missing.globalEnumRefs[0].column = QStringLiteral("missing_col");
+  CHECK(!TableSchema::validateCrossRefs(missing, cfg, cfg.tables, missing.tableName, &err));
+  CHECK(err.contains(QStringLiteral("不在字段列表")));
+
+  JsonTableTable conflict = t;
+  JsonTableEnum local;
+  local.column = QStringLiteral("enable_flag");
+  JsonTableEnumOption opt;
+  opt.key = QStringLiteral("yes");
+  opt.label = QStringLiteral("启用");
+  opt.value = QStringLiteral("1");
+  opt.valueType = QStringLiteral("number");
+  local.options.append(opt);
+  conflict.enums.append(local);
+  CHECK(!TableSchema::validateCrossRefs(conflict, cfg, cfg.tables, conflict.tableName, &err));
+  CHECK(err.contains(QStringLiteral("二选一")));
+
+  JsonTableTable noEnum = t;
+  noEnum.globalEnumRefs[0].enumName.clear();
+  CHECK(!TableSchema::validateCrossRefs(noEnum, cfg, cfg.tables, noEnum.tableName, &err));
+  CHECK(err.contains(QStringLiteral("未选择全局枚举")));
+}
+
 /// 图标选择器本地图标集：四套 shop 图标可用，旧 vi- 前缀继续兼容。
 void testLocalIconSets() {
   IconLoader &loader = IconLoader::instance();
@@ -559,6 +604,7 @@ int main(int argc, char **argv) {
   testViewFieldWidthRoundTrip();
   testJoinAliasEnumFlag();
   testJoinAliasValidation();
+  testGlobalEnumRefValidation();
   testLocalIconSets();
   testPhysicalColumnMetadata();
   for (const QString &suffix :
