@@ -4,6 +4,7 @@
 #include "admin_page_widget.h"
 #include <QCheckBox>
 #include <QComboBox>
+#include <QFont>
 #include <QFormLayout>
 #include <QJsonArray>
 #include <QLabel>
@@ -23,9 +24,12 @@ AdminPageWidget::AdminPageWidget(QWidget *parent) : QWidget(parent) {
   hint->setWordWrap(true);
   layout->addWidget(hint);
   auto *tabs = new AuiTabWidget(this);
+  tabs->setPaneBorder(true);  // 嵌套页签：卡片式内容区，与父页面区分
   layout->addWidget(tabs, 1);
   auto *basic = new QWidget(tabs);
   auto *form = new QFormLayout(basic);
+  form->setContentsMargins(12, 10, 12, 10);
+  form->setVerticalSpacing(8);
   // 页面标题不在页面设置中维护：生成端统一取“字段”页的表注释。
   m_customSave = new QCheckBox(QStringLiteral("使用自定义保存接口"), basic);
   m_customSave->setObjectName("adminPage_customSave");
@@ -54,10 +58,19 @@ AdminPageWidget::AdminPageWidget(QWidget *parent) : QWidget(parent) {
   tabs->addTab(basic, QStringLiteral("接口绑定"));
   auto *notice = new QWidget(tabs);
   auto *noticeForm = new QFormLayout(notice);
+  noticeForm->setContentsMargins(12, 10, 12, 10);
+  noticeForm->setVerticalSpacing(8);
   m_notice = new QPlainTextEdit(notice);
   m_notice->setObjectName("adminPage_notice");
   m_notice->setPlaceholderText(QStringLiteral("页尾纯文本说明，显示在列表和分页下方，留空不显示"));
   noticeForm->addRow(QStringLiteral("页面说明"), m_notice);
+  // 「显示设置」小组：把提示类型 / 允许关闭与页面说明正文分开，
+  // 避免底部控件看起来像页面级设置而不是本页签的内容。
+  auto *displayTitle = new QLabel(QStringLiteral("显示设置"), notice);
+  QFont displayFont = displayTitle->font();
+  displayFont.setBold(true);
+  displayTitle->setFont(displayFont);
+  noticeForm->addRow(displayTitle);
   m_noticeType = new QComboBox(notice);
   m_noticeType->addItems({"info", "warning", "success", "error"});
   noticeForm->addRow(QStringLiteral("提示类型"), m_noticeType);

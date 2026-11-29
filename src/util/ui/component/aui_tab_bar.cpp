@@ -16,7 +16,8 @@
 
 AuiTabBar::Style AuiTabBar::currentStyle() {
   Style st;
-  st.stripBg = AuiStyle::tabUnselectedBackground();     // tab 栏背景
+  st.stripBg = AuiStyle::background();            // tab 栏空白区（窗口背景色）
+  st.tabBg = AuiStyle::tabUnselectedBackground();      // 未选中 tab 背景
   st.selectedBg = AuiStyle::editorBackground();         // 选中 tab 与内容区同色
   st.hoverBg = AuiStyle::tabHoverBackground();          // hover 背景
   st.activeText = AuiStyle::activeTabTextColor();       // 选中亮色文字
@@ -61,9 +62,9 @@ void AuiTabBar::paintTabBackground(QPainter &p, const QRect &r, bool selected, b
     if (activePanel) {
       p.fillRect(QRect(r.left(), r.top(), r.width(), 2), st.accent);
     }
-  } else if (hovered) {
-    // 未选中 hover 时背景加深
-    p.fillRect(r, st.hoverBg);
+  } else {
+    // 未选中：保留浅灰 tab 背景（与更浅的标签栏空白区区分），hover 时加深
+    p.fillRect(r, hovered ? st.hoverBg : st.tabBg);
   }
 }
 

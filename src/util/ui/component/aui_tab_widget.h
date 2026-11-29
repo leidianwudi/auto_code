@@ -24,10 +24,14 @@ public:
   /// 主题变化后重建内容区背景色（控件级样式表不会随窗口级 QSS 自动更新）
   void reloadStyle();
 
+  /// 内容区是否绘制 1px 边框 + 圆角（嵌套页签需要与父页面区分时开启）
+  void setPaneBorder(bool bordered);
+
 protected:
   /// 供子类注入自定义标签栏（如编辑器 DraggableTabBar）；标签栏所有权归本控件。
   AuiTabWidget(QWidget *parent, AuiCodeTabBar *bar, int tabHeight, bool stylePane);
 
 private:
   bool m_stylePane = true;
+  bool m_paneBorder = false;
 };

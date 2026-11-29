@@ -33,7 +33,8 @@ class AuiTabBar {
 public:
   /// 标签栏主题色（随主题即时读取，深色模式下保证对比度）
   struct Style {
-    QColor stripBg;         ///< 整条 tab 栏背景
+    QColor stripBg;         ///< 整条 tab 栏背景（标签右侧空白区）
+    QColor tabBg;           ///< 未选中 tab 背景
     QColor selectedBg;      ///< 选中 tab 背景（与内容区同色，融入正文）
     QColor hoverBg;         ///< hover 背景
     QColor activeText;      ///< 选中 tab 亮色文字
