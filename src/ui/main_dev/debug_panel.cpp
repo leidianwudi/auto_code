@@ -16,7 +16,6 @@
 #include <QPixmap>
 #include <QSettings>
 #include <QStandardPaths>
-#include <QTabWidget>
 #include <QTimer>
 #include <QTreeWidget>
 #include <QVBoxLayout>
@@ -25,6 +24,7 @@
 #include "src/util/common/code_constants.h"
 #include "src/util/ui/component/aui_button.h"
 #include "src/util/ui/component/aui_style.h"
+#include "src/util/ui/component/aui_tab_widget.h"
 #include "src/util/ui/component/aui_tree.h"
 
 /// @brief 调试面板 UI 状态存储文件（记录各列表列宽）
@@ -64,12 +64,10 @@ DebugPanel::DebugPanel(QWidget *parent) : QWidget(parent) {
 
   root->addLayout(controlBar);
 
-  // ── 调用栈 / 变量 双 tab ──
-  m_tabs = new QTabWidget;
+  // ── 调用栈 / 变量 / 断点页签（项目通用 VSCode 风格自绘标签栏）──
+  auto *auiTabs = new AuiTabWidget(nullptr, 26);  // 侧边栏内更紧凑
+  m_tabs = auiTabs;
   QTabWidget *tabs = m_tabs;
-  tabs->setDocumentMode(true);
-  // 指定 tab 头四边空白（左/右 6px，上/下 3px），并保留文字颜色（未选中灰 / 选中深）
-  AuiStyle::applyTabBarPadding(tabs->tabBar(), 10, 5, 10, 5);
 
   m_stackTree = AuiTree::createListTree();
   m_stackTree->setColumnCount(2);
@@ -342,35 +340,8 @@ void DebugPanel::setStatus(const QString &text) { m_statusLabel->setText(text); 
 
 void DebugPanel::refreshStyle() {
   // ── 页签栏（调用栈 / 变量 / 断点）──
-  // VSCode 风格：简洁无边框，选中 tab 顶部蓝色指示条 + 文字高亮，
-  // 未选中 tab 灰色文字，hover 时文字微亮。颜色随主题即时重建。
-  if (m_tabs) {
-    m_tabs->setStyleSheet(
-        QStringLiteral(
-            // 面板区域：无额外边框，背景用面板色
-            "QTabWidget::pane { border: none; background: %1; }"
-            // tab 栏背景
-            "QTabBar { background: %1; }"
-            // 未选中 tab：灰色文字，上下留白，顶部 2px 透明边框（占位，避免选中时高度跳动）
-            "QTabBar::tab {"
-            "  color: %2; padding: 6px 14px;"
-            "  border-top: 2px solid transparent;"
-            "  border-bottom: 1px solid %4;"
-            "  background: transparent;"
-            "}"
-            // hover：文字微亮（用次要文字色）
-            "QTabBar::tab:hover { color: %5; }"
-            // 选中 tab：正文色 + 顶部蓝色指示条
-            "QTabBar::tab:selected {"
-            "  color: %3; border-top: 2px solid %6;"
-            "}")
-            .arg(AuiStyle::panelBackground().name(),     // %1 面板背景
-                 AuiStyle::inactiveTabColor().name(),    // %2 未选中灰
-                 AuiStyle::textColor().name(),           // %3 选中正文色
-                 AuiStyle::borderColor().name(),         // %4 底部分隔线
-                 AuiStyle::secondaryTextColor().name(),  // %5 hover 文字
-                 QStringLiteral("#0e7afe")));            // %6 蓝色指示条
-  }
+  // 标签栏自绘时直接读取主题色，只需重建内容区背景色。
+  if (auto *tabs = qobject_cast<AuiTabWidget *>(m_tabs)) tabs->reloadStyle();
 
   // ── 三个列表（调用栈 / 变量 / 断点）── 重新生成带当前主题色的列表样式
   for (QTreeWidget *tree : {m_stackTree, m_varTree, m_breakTree}) {

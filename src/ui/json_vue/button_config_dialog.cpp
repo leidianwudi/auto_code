@@ -13,7 +13,6 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QPushButton>
-#include <QTabWidget>
 #include <QTableWidget>
 #include <QTableWidgetItem>
 #include <QVBoxLayout>
@@ -26,6 +25,7 @@
 #include "src/util/ui/component/aui_combo_box.h"
 #include "src/util/ui/component/aui_config_dialog.h"
 #include "src/util/ui/component/aui_style.h"
+#include "src/util/ui/component/aui_tab_widget.h"
 
 namespace {
 
@@ -727,7 +727,7 @@ void ButtonConfigDialog::setupUI(int stateCount) {
   m_contentLayout->setSpacing(0);
   mainLayout->addWidget(m_contentHost, 1);
 
-  m_tabs = new QTabWidget;
+  m_tabs = new AuiTabWidget;
   auto *firstForm = new ButtonConfigForm;
   m_forms.append(firstForm);
   connect(firstForm, &ButtonConfigForm::identityChanged, this,

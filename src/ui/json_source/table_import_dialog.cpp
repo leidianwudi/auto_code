@@ -25,7 +25,6 @@
 #include <QStringListModel>
 #include <QStyleOptionHeader>
 #include <QStyledItemDelegate>
-#include <QTabWidget>
 #include <QTableWidget>
 #include <QTableWidgetItem>
 #include <QTimer>

@@ -182,9 +182,11 @@ if (fs) {
 
 或使用 `AuiStyle::ensureFusionTabBar(bar)`。
 
-### 4.2 Tab 样式表
+### 4.2 Tab 容器
 
-使用 `AuiStyle::tabBarStyleSheet()` 获取统一 tab 样式。
+内容区页签统一使用 `AuiTabWidget`（内置 `AuiCodeTabBar` 自绘标签栏，无关闭按钮、内容区与选中页同色）。
+编辑器面板、左侧面板、底部面板等特殊容器通过 `AuiTabWidget` 的受保护构造函数注入自定义标签栏
+（如 `DraggableTabBar`），不要直接实例化原生 `QTabWidget`，也不要再设置 `QTabBar::tab` 样式表。
 
 ## 5. 图标选择器规范
 
@@ -224,7 +226,7 @@ QString style = "QPushButton { background: #e8e8e8; border: 1px solid #b0b0b0; }
 
 - 主窗口：`AuiStyle::mainStyleSheet()`
 - 对话框：`AuiStyle::dialogStyleSheet()`
-- Tab 标签：`AuiStyle::tabBarStyleSheet()`
+- Tab 容器：`AuiTabWidget`
 - 弹出列表：`AuiStyle::popupListStyleSheet()`
 
 ## 7. 模态对话框规范

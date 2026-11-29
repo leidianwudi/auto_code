@@ -27,7 +27,6 @@
 #include <QMenu>
 #include <QPushButton>
 #include <QSplitter>
-#include <QTabWidget>
 #include <QTableWidget>
 #include <QTableWidgetItem>
 #include <QVBoxLayout>
@@ -41,6 +40,7 @@
 #include "src/util/ui/component/aui_combo_box.h"
 #include "src/util/ui/component/aui_config_dialog.h"
 #include "src/util/ui/component/aui_style.h"
+#include "src/util/ui/component/aui_tab_widget.h"
 
 // ════════════════════════════════════════════════════════════
 //  构造
@@ -69,7 +69,7 @@ void JsonVueEditor::setupUI() {
   // 页签（对齐成熟低代码平台）。接口与列合并为一个页签：
   // 接口是页面数据的来源，列从接口响应推导，两者是同一条工作流
   // （填 URL → 探测生成列 → 配置列），拆开反而要来回切换
-  auto *tabs = new QTabWidget(this);
+  auto *tabs = new AuiTabWidget(this);
   auto *dataTab = new QWidget(this);
   auto *dataLay = new QVBoxLayout(dataTab);
   dataLay->setContentsMargins(0, 0, 0, 0);
@@ -401,6 +401,8 @@ void JsonVueEditor::applyStyle() {
                     .arg(fontPx, text, border, bg, alt, headerBg,
                          AuiStyle::mutedTextColor().name());
   setStyleSheet(qss);
+  // AuiTabWidget 的内容区背景固化在控件级样式表中，主题切换时需同步重建
+  for (AuiTabWidget *tabs : findChildren<AuiTabWidget *>()) tabs->reloadStyle();
 }
 
 /// 主题/颜色变化后重新应用样式表

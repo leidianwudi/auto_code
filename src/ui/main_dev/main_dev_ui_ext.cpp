@@ -211,12 +211,11 @@ void DraggableTabBar::dropEvent(QDropEvent *event) {
 //  DimmableTabWidget 实现
 // ════════════════════════════════════════════════════════════
 
-DimmableTabWidget::DimmableTabWidget(QWidget *parent) : QTabWidget(parent) {
+DimmableTabWidget::DimmableTabWidget(QWidget *parent)
+    : AuiTabWidget(parent, new DraggableTabBar, CodeConstants::Editor::kEditorTabHeight, false) {
   setAcceptDrops(true);  // 内容区也接受拖放
 
-  // 用 DraggableTabBar 替换默认标签栏
-  auto *bar = new DraggableTabBar;
-  setTabBar(bar);
+  auto *bar = static_cast<DraggableTabBar *>(tabBar());
 
   // 拆分高亮覆盖层（子控件，覆盖在标签栏 + 内容区之上）
   m_splitOverlay = new SplitOverlay(this);
@@ -233,9 +232,6 @@ DimmableTabWidget::DimmableTabWidget(QWidget *parent) : QTabWidget(parent) {
   // tab 样式：指定编辑框 tab 头四边空白
   // 文字颜色由 paintEvent 直接自绘，不依赖 setTabTextColor 或代理样式
   AuiStyle::applyTabBarPadding(bar, 4, 4, 0, 4);
-
-  // 代码编辑框 tab 头高度（常量可调）
-  bar->setTabHeight(CodeConstants::Editor::kEditorTabHeight);
 
   // 标签拖到 tab 头左/右边缘 → 转发为面板的拆分请求信号
   connect(bar, &DraggableTabBar::tabSplitDropped, this, &DimmableTabWidget::splitDropped);

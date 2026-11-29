@@ -209,6 +209,8 @@ add_library(ac_ui STATIC
     src/util/ui/component/aui_tab_bar.cpp
     src/util/ui/component/aui_code_tab_bar.h
     src/util/ui/component/aui_code_tab_bar.cpp
+    src/util/ui/component/aui_tab_widget.h
+    src/util/ui/component/aui_tab_widget.cpp
     src/util/ui/component/aui_button.h
     src/util/ui/component/aui_button.cpp
     src/util/ui/component/aui_icon.h
@@ -410,10 +412,12 @@ qt_add_resources(auto_code_ui_tests "icon_resources"
 )
 add_dependencies(auto_code_ui_tests auto_code)
 # windeployqt 默认仅部署 Windows 平台插件；无窗口回归测试需要 offscreen 插件。
+# Debug 构建部署的是 Qt debug 库，必须配套 qoffscreend.dll（release 插件依赖
+# 不存在的 release Qt6Core.dll，会加载失败并报「no Qt platform plugin」）。
 add_custom_command(TARGET auto_code_ui_tests POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:auto_code_ui_tests>/platforms"
     COMMAND ${CMAKE_COMMAND} -E copy_if_different
-        "${Qt6_DIR}/../../../plugins/platforms/qoffscreen.dll"
+        "$<IF:$<CONFIG:Debug>,${Qt6_DIR}/../../../plugins/platforms/qoffscreend.dll,${Qt6_DIR}/../../../plugins/platforms/qoffscreen.dll>"
         "$<TARGET_FILE_DIR:auto_code_ui_tests>/platforms"
 )
 

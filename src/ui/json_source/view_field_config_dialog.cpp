@@ -24,7 +24,7 @@
 #include "json_source_finder.h"
 #include "json_upload_model.h"
 #include "src/ui/common/domain_source_service.h"
-#include "src/util/ui/component/aui_code_tab_bar.h"
+#include "src/util/ui/component/aui_tab_widget.h"
 #include "src/ui/json_vue/combobox_config_dialog.h"
 #include "src/ui/json_vue/json_vue_model.h"
 #include "src/util/ui/component/aui_button.h"
@@ -127,19 +127,6 @@ QString listModeLabel(const QString &mode) {
   return QStringLiteral("自动");
 }
 
-/// 字段设置专用 Tab 容器：QTabWidget::setTabBar 是 protected，
-/// 通过子类注入项目通用 AuiCodeTabBar（VSCode 风格自绘，与编辑器/底部面板同款）。
-class FieldTabWidget : public QTabWidget {
-public:
-  explicit FieldTabWidget(QWidget *parent = nullptr) : QTabWidget(parent) {
-    auto *bar = new AuiCodeTabBar(this);
-    bar->setObjectName(QStringLiteral("field_tabBar"));
-    bar->setShowCloseButton(false);
-    bar->setTabHeight(28);
-    setTabBar(bar);
-  }
-};
-
 QToolButton *makeAdvancedButton(QWidget *parent) {
   auto *btn = new QToolButton(parent);
   btn->setCheckable(true);
@@ -187,16 +174,10 @@ void ViewFieldConfigDialog::setupUI() {
   header->addStretch();
   frame.contentLayout->addLayout(header);
 
-  // 复用项目通用 VSCode 风格标签栏：与编辑器/底部面板同一套主题色与选中指示条，
+  // 复用项目通用 VSCode 风格标签页容器：与编辑器/底部面板同一套主题色与选中指示条，
   // 不依赖 Windows 原生 QTabBar 绘制（原生风格会忽略文字颜色/主题）。
-  m_tabs = new FieldTabWidget(this);
+  m_tabs = new AuiTabWidget(this);
   m_tabs->setObjectName(QStringLiteral("field_tabs"));
-  m_tabs->setDocumentMode(true);
-  // 内容区与 AuiCodeTabBar 选中页同色（editor.background），避免选中 tab
-  // 与对话框 panel 背景出现一块色差；同时去掉设计器 QSS 可能继承来的 pane 边框。
-  m_tabs->setStyleSheet(
-      QStringLiteral("QTabWidget::pane { border: none; background: %1; }")
-          .arg(AuiStyle::editorBackground().name()));
   frame.contentLayout->addWidget(m_tabs, 1);
 
   buildListTab();

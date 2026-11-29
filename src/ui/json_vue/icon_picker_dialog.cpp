@@ -16,7 +16,6 @@
 #include <QPainter>
 #include <QPushButton>
 #include <QStyledItemDelegate>
-#include <QTabWidget>
 #include <QTableWidget>
 #include <QTableWidgetItem>
 #include <QVBoxLayout>
@@ -25,7 +24,7 @@
 #include "src/util/common/code_constants.h"
 #include "src/util/ui/aui_window.h"
 #include "src/util/ui/component/aui_button.h"
-#include "src/util/ui/component/aui_style.h"
+#include "src/util/ui/component/aui_tab_widget.h"
 
 // ════════════════════════════════════════════════════════════
 //  图标居中绘制委托
@@ -123,37 +122,16 @@ void IconPickerDialog::setupUI() {
     fillPage();
   });
 
-  // ── 标签切换 ──
-  m_tabWidget = new QTabWidget;
-  m_tabWidget->setDocumentMode(true);
+  // ── 标签切换（项目通用 VSCode 风格自绘标签栏）──
+  auto *auiTabs = new AuiTabWidget(nullptr, 30);
+  m_tabWidget = auiTabs;
   m_tabWidget->addTab(new QWidget, QStringLiteral("Element Plus"));
   m_tabWidget->addTab(new QWidget, QStringLiteral("Remix"));
   m_tabWidget->addTab(new QWidget, QStringLiteral("Ant Design"));
   m_tabWidget->addTab(new QWidget, QStringLiteral("Material"));
   // 仅显示 tab 栏，隐藏空白内容区
-  m_tabWidget->tabBar()->setFixedHeight(30);
   m_tabWidget->setFixedHeight(32);
   m_tabWidget->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
-  m_tabWidget->setStyleSheet(
-      QStringLiteral("QTabWidget::pane { border: none; padding: 0px; }"
-                     "QTabBar::tab {"
-                     "  padding: 8px 20px;"
-                     "  border: none;"
-                     "  border-radius: 4px;"
-                     "  background: transparent;"
-                     "  color: %1;"
-                     "}"
-                     "QTabBar::tab:selected {"
-                     "  background: %2;"
-                     "  color: %3;"
-                     "}"
-                     "QTabBar::tab:hover:!selected {"
-                     "  background: %4;"
-                     "  color: %5;"
-                     "}")
-          .arg(AuiStyle::inactiveTabColor().name(), AuiStyle::tabHoverBackground().name(),
-               AuiStyle::textColor().name(), AuiStyle::hoverBackground().name(),
-               AuiStyle::secondaryTextColor().name()));
   mainLayout->addWidget(m_tabWidget);
 
   connect(m_tabWidget, &QTabWidget::currentChanged, this, &IconPickerDialog::switchTab);

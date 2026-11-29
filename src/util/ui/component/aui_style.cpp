@@ -356,14 +356,6 @@ void AuiStyle::applyMenuStyle(QMenu *menu) {
   menu->setPalette(p);
 }
 
-QString AuiStyle::tabBarStyleSheet() {
-  // 简洁版 tab 样式：仅区分文字颜色（未选中灰 / 选中深），不加背景与边框
-  return QStringLiteral(
-             "QTabBar::tab { color: %1; }"
-             "QTabBar::tab:selected { color: %2; }")
-      .arg(inactiveTabColor().name(), textColor().name());
-}
-
 /// 覆盖 tab 上下左右空白的内边距代理样式
 /// 通过像素度量控制 tab 整体尺寸，并重写文本矩形实现四边不对称空白
 class TabBarPaddingProxyStyle : public QProxyStyle {
@@ -393,37 +385,6 @@ private:
   QMargins m_m;
 };
 
-// 可聚焦标签栏代理：继承空白代理，额外按「面板聚焦状态」直接修改绘制选项的调色板。
-// 不依赖 setTabTextColor（它在某些样式/代理组合下不生效），而是在 CE_TabBarTab
-// 层面修改 QStyleOptionTab 的调色板，Fusion 内部绘制标签文字时会读到修改后的颜色。
-class TabBarFocusProxyStyle : public TabBarPaddingProxyStyle {
-public:
-  explicit TabBarFocusProxyStyle(const QMargins &m, QStyle *base)
-      : TabBarPaddingProxyStyle(m, base) {}
-
-  void drawControl(ControlElement element, const QStyleOption *opt, QPainter *painter,
-                   const QWidget *widget) const override {
-    if (element == CE_TabBarTab) {
-      const auto *tabOpt = static_cast<const QStyleOptionTab *>(opt);
-      QStyleOptionTab o = *tabOpt;
-      const QTabBar *bar = qobject_cast<const QTabBar *>(widget);
-      const bool active = bar ? bar->property(kFocusTabProperty).toBool() : true;
-      const bool selected = (o.state & QStyle::State_Selected);
-      // 聚焦面板的当前标签用醒目的正文色，其余（含非聚焦面板）一律灰色
-      const QColor c =
-          (active && selected) ? AuiStyle::activeTabTextColor() : AuiStyle::inactiveTabColor();
-      // 覆盖调色板中所有可能用于绘制标签文字的颜色角色
-      o.palette.setColor(QPalette::Text, c);
-      o.palette.setColor(QPalette::WindowText, c);
-      o.palette.setColor(QPalette::ButtonText, c);
-      o.palette.setColor(QPalette::HighlightedText, c);
-      QProxyStyle::drawControl(element, &o, painter, widget);
-      return;
-    }
-    QProxyStyle::drawControl(element, opt, painter, widget);
-  }
-};
-
 void AuiStyle::applyTabBarPadding(QTabBar *bar, int left, int top, int right, int bottom) {
   ensureFusionTabBar(bar);  // 先确保基于 Fusion（便于统一渲染；文字颜色由 setTabTextColor 控制）
   QStyle *base = bar->style();
@@ -433,17 +394,7 @@ void AuiStyle::applyTabBarPadding(QTabBar *bar, int left, int top, int right, in
   // 标记该 tab bar 已基于 Fusion（含自定义空白），供 ensureFusionTabBar 跳过覆盖
   bar->setProperty(kFusionTabProperty, true);
   // 注意：不要在此设置样式表，否则 Qt 会用 QStyleSheetStyle 包裹代理样式，
-  // 使上面对 SE_TabBarTabText 的覆盖失效。文字颜色由 applyTabDimming 的 setTabTextColor 负责。
-}
-
-void AuiStyle::applyFocusTabBar(QTabBar *bar, int left, int top, int right, int bottom) {
-  ensureFusionTabBar(bar);
-  QStyle *base = bar->style();
-  auto *proxy = new TabBarFocusProxyStyle(QMargins(left, top, right, bottom), base);
-  proxy->setParent(bar);
-  bar->setStyle(proxy);
-  bar->setProperty(kFusionTabProperty, true);
-  bar->setProperty(kFocusTabProperty, true);
+  // 使上面对 SE_TabBarTabText 的覆盖失效。
 }
 
 void AuiStyle::setTabFocusState(QTabBar *bar, bool active) {

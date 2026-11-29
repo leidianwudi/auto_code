@@ -32,7 +32,6 @@
 #include <QSizeGrip>
 #include <QStandardPaths>
 #include <QStyle>
-#include <QTabBar>
 #include <QTextBlock>
 #include <QTextCursor>
 #include <QTextStream>
@@ -393,10 +392,6 @@ QTabWidget *MainDevUi::createEditorPanel() {
   auto *tabs = new DimmableTabWidget;
   tabs->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
   tabs->setContentsMargins(0, 0, 0, 0);
-  // 用 documentMode 去掉内容区外框，避免给 QTabWidget 设置样式表
-  // （一旦设置样式表，QTabBar 会被 QStyleSheetStyle 渲染，导致 setTabTextColor 失效，
-  //   聚焦/非聚焦面板就无法从 tab 头文字颜色区分）
-  tabs->setDocumentMode(true);
   return tabs;
 }
 

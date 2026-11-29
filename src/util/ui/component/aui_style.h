@@ -467,15 +467,9 @@ public:
   /// 确保 QTabBar 使用 Fusion 风格（Windows 原生风格忽略 setTabTextColor）
   static void ensureFusionTabBar(QTabBar *bar);
 
-  /// QTabBar 样式表（简洁版：仅区分文字颜色，未选中灰 / 选中深）
-  static QString tabBarStyleSheet();
-
   /// 设置 tab 头上下左右空白（像素）：用代理样式覆盖 PM_TabBarTabHSpace/VSpace
   /// 注：HSpace 取 left+right、VSpace 取 top+bottom（Qt 按每边 HSpace/2 计算）
   static void applyTabBarPadding(QTabBar *bar, int left, int top, int right, int bottom);
-
-  /// 编辑器标签页：安装「可聚焦」代理样式（四边空白 + 按聚焦状态自绘文字颜色）
-  static void applyFocusTabBar(QTabBar *bar, int left, int top, int right, int bottom);
 
   /// 设置标签栏聚焦状态并刷新：active=true 时当前标签用文字色、其余灰；
   /// active=false 时整体压暗为灰色（用于拆分面板区分聚焦/非聚焦）

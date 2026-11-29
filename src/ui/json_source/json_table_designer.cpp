@@ -45,7 +45,6 @@ using namespace TableSchema;
 #include <QStringListModel>
 #include <QStyleOptionHeader>
 #include <QStyledItemDelegate>
-#include <QTabWidget>
 #include <QTableWidget>
 #include <QTableWidgetItem>
 #include <QTimer>
@@ -66,6 +65,7 @@ using namespace TableSchema;
 #include "src/util/ui/component/aui_message_box.h"
 #include "src/util/ui/component/aui_splitter.h"
 #include "src/util/ui/component/aui_style.h"
+#include "src/util/ui/component/aui_tab_widget.h"
 #include "view_field_config_dialog.h"
 
 // ════════════════════════════════════════════════════════════
@@ -296,7 +296,7 @@ void JsonTableDesigner::setupUI() {
   //    字段(物理) / 字段呈现(生成设置+三视图合一+排序) / 联表 / 枚举 / 多语言 /
   //    索引 / DDL。索引是物理结构（决定 DDL 预览与执行建表内容），独立成页放
   //    DDL 前：配索引 → 预览 DDL → 执行建表一条线；联表是查询声明，与索引领域分离
-  auto *tabs = new QTabWidget(this);
+  auto *tabs = new AuiTabWidget(this);
   auto makeTab = [tabs](const QString &title) {
     auto *w = new QWidget(tabs);
     auto *lay = new QVBoxLayout(w);
@@ -1340,13 +1340,6 @@ void JsonTableDesigner::applyStyle() {
                     // 禁用态降为弱色：控件级样式表优先于全局样式表，
                     // 全局的 QCheckBox:disabled 在此被覆盖，必须本地补
                     "QCheckBox:disabled { color: %7; }"
-                    "QTabWidget::pane { border: 1px solid %3; border-radius: 4px;"
-                    "  background: %4; top: -1px; }"
-                    "QTabBar::tab { font-size: %1px; color: %2; padding: 4px 10px;"
-                    "  border: 1px solid %3; border-bottom: none;"
-                    "  background: transparent; border-top-left-radius: 4px;"
-                    "  border-top-right-radius: 4px; }"
-                    "QTabBar::tab:selected { background: %4; color: %2; }"
                     "QTableWidget { font-size: %1px; background: %4; color: %2;"
                     "  gridline-color: %3; alternate-background-color: %5; }"
                     "QTableWidget::item { color: %2; }"
@@ -1365,6 +1358,9 @@ void JsonTableDesigner::applyStyle() {
                     .arg(fontPx, text, border, bg, alt, headerBg,
                          AuiStyle::mutedTextColor().name());
   setStyleSheet(qss);
+  // AuiTabWidget 的内容区背景固化在控件级样式表中，主题切换时需同步重建
+  // （含嵌套的「页面与接口」页签）。
+  for (AuiTabWidget *tabs : findChildren<AuiTabWidget *>()) tabs->reloadStyle();
 }
 
 // ════════════════════════════════════════════════════════════

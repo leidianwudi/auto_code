@@ -12,8 +12,9 @@
 #include <QRegularExpression>
 #include <QSet>
 #include <QStringList>
-#include <QTabWidget>
 #include <QVBoxLayout>
+
+#include "src/util/ui/component/aui_tab_widget.h"
 
 AdminPageWidget::AdminPageWidget(QWidget *parent) : QWidget(parent) {
   setObjectName("adminPageWidget");
@@ -21,7 +22,7 @@ AdminPageWidget::AdminPageWidget(QWidget *parent) : QWidget(parent) {
   auto *hint = new QLabel(QStringLiteral("列表、列标题、列宽、查询、表单及开关都在“字段呈现”配置。页面标题统一取“字段”页的表注释。自定义保存接口只提交下方白名单字段，由后端负责业务校验及审计。"), this);
   hint->setWordWrap(true);
   layout->addWidget(hint);
-  auto *tabs = new QTabWidget(this);
+  auto *tabs = new AuiTabWidget(this);
   layout->addWidget(tabs, 1);
   auto *basic = new QWidget(tabs);
   auto *form = new QFormLayout(basic);

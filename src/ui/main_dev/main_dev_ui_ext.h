@@ -9,10 +9,9 @@
 
 #pragma once
 
-#include <QTabWidget>
-
 #include "src/util/ui/component/aui_code_tab_bar.h"
 #include "src/util/ui/component/aui_style.h"
+#include "src/util/ui/component/aui_tab_widget.h"
 
 class QDragEnterEvent;
 class QDragLeaveEvent;
@@ -94,41 +93,30 @@ private:
 
 // ════════════════════════════════════════════════════════════
 //  BottomTabWidget — 底部面板 tab 容器（输出 / 问题）
-//  复用 AuiCodeTabBar 的自绘样式（选中蓝色指示条/主题背景/文字），
+//  继承通用 AuiTabWidget（内置 AuiCodeTabBar 自绘标签栏），
 //  纯标签页不显示关闭按钮；底部面板不参与编辑器面板聚焦切换，始终高亮选中标签。
 // ════════════════════════════════════════════════════════════
 
-class BottomTabWidget : public QTabWidget {
+class BottomTabWidget : public AuiTabWidget {
 public:
-  explicit BottomTabWidget(QWidget *parent = nullptr) : QTabWidget(parent) {
-    setDocumentMode(true);
-    auto *bar = new AuiCodeTabBar;
-    bar->setShowCloseButton(false);
-    bar->setProperty("aui_focus_tab", true);
-    bar->setTabHeight(22);  // 比代码标签栏更紧凑（默认约 30px）
+  explicit BottomTabWidget(QWidget *parent = nullptr) : AuiTabWidget(parent, 22, false) {
+    tabBar()->setProperty("aui_focus_tab", true);
     // 与代码标签栏一致：Fusion 风格 + 四边空白，保证未选中标签文字完整显示
-    AuiStyle::applyTabBarPadding(bar, 12, 4, 12, 2);
-    setTabBar(bar);
+    AuiStyle::applyTabBarPadding(tabBar(), 12, 4, 12, 2);
   }
 };
 
 // ════════════════════════════════════════════════════════════
 //  LeftPanelTabWidget — 左侧面板 tab 容器（文件 / 调试）
-//  复用 AuiCodeTabBar 的自绘样式，纯标签页不显示关闭按钮；
-//  padding 与代码编辑 tab 完全一致（4,4,0,4），仅高度压缩为 24px，
-//  选中态跟随 currentIndex 正常交互。
+//  继承通用 AuiTabWidget（内置 AuiCodeTabBar 自绘标签栏），
+//  仅高度压缩为 26px，四边空白与主界面布局匹配，选中态正常交互。
 // ════════════════════════════════════════════════════════════
 
-class LeftPanelTabWidget : public QTabWidget {
+class LeftPanelTabWidget : public AuiTabWidget {
 public:
-  explicit LeftPanelTabWidget(QWidget *parent = nullptr) : QTabWidget(parent) {
-    setDocumentMode(true);
-    auto *bar = new AuiCodeTabBar;
-    bar->setShowCloseButton(false);
-    bar->setTabHeight(26);  // 比代码标签栏（约 30px）紧凑
+  explicit LeftPanelTabWidget(QWidget *parent = nullptr) : AuiTabWidget(parent, 26, false) {
     // 与代码编辑 tab 一致：Fusion 风格 + 同一四边空白，保证视觉统一
-    AuiStyle::applyTabBarPadding(bar, 14, 4, 14, 4);
-    setTabBar(bar);
+    AuiStyle::applyTabBarPadding(tabBar(), 14, 4, 14, 4);
   }
 };
 
@@ -136,7 +124,7 @@ public:
 //  DimmableTabWidget  — 内置 DraggableTabBar 的标签页容器
 // ════════════════════════════════════════════════════════════
 
-class DimmableTabWidget : public QTabWidget {
+class DimmableTabWidget : public AuiTabWidget {
   Q_OBJECT
 
 public:
