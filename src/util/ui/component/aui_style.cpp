@@ -10,6 +10,7 @@
 
 #include <QApplication>
 #include <QFontDatabase>
+#include <QKeySequenceEdit>
 #include <QLabel>
 #include <QMenu>
 #include <QPainter>
@@ -258,6 +259,16 @@ QString AuiStyle::readBoxStyleSheet(const QString &selector) {
                         "  padding: 0px 2px;"
                         "}")
       .arg(selector, textColor().name());
+}
+
+void AuiStyle::applyTableKeySequenceStyle(QKeySequenceEdit *edit) {
+  if (!edit) return;
+  // QKeySequenceEdit 内部是 QLineEdit，用作表格 cellWidget 时会继承对话框的全局
+  // 输入框边框，与表格网格线叠成双层灰框；这里只去掉内部输入框的边框和背景，
+  // 保留表格单元格本身和清除按钮的外观。
+  edit->setStyleSheet(QStringLiteral(
+      "QKeySequenceEdit { background: transparent; }"
+      "QKeySequenceEdit QLineEdit { background: transparent; border: none; padding: 0 6px; }"));
 }
 
 QString AuiStyle::menuButtonStyleSheet() {

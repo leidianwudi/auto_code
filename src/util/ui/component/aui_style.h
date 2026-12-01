@@ -21,6 +21,7 @@
 #include "src/util/ui/setting_store.h"
 
 class QLabel;
+class QKeySequenceEdit;
 class QPainter;
 class QStyle;
 class QTabBar;
@@ -443,6 +444,11 @@ public:
   /// 无边框透明贴合（行背景/选中高亮透出，与下拉框列「整格蓝」一致），聚焦时
   /// 背景变选中强调色——只读文本的选中反馈与可编辑输入框一致
   static QString readBoxStyleSheet(const QString &selector);
+
+  /// @brief 将 QKeySequenceEdit 作为表格 cellWidget 时调用的样式。
+  /// 去掉内部 QLineEdit 继承的全局边框和背景，避免与表格网格线叠加成双层灰框；
+  /// 独立对话框中的快捷键输入框不要调用，保留正常输入框边框。
+  static void applyTableKeySequenceStyle(QKeySequenceEdit *edit);
 
   /// @brief 标题栏菜单按钮（QToolButton）专用样式表，直接设到按钮上
   static QString menuButtonStyleSheet();
