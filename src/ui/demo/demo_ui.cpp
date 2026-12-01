@@ -18,6 +18,8 @@
 #include "src/util/ui/aui_window.h"
 #include "src/util/ui/code/code_editor.h"
 #include "src/util/ui/component/aui_button.h"
+#include "src/util/ui/component/aui_menu.h"
+#include "src/util/ui/component/aui_tool_button.h"
 #include "src/util/ui/component/aui_splitter.h"
 #include "src/util/ui/component/aui_style.h"
 
@@ -43,19 +45,20 @@ void DemoUi::setupUI() {
   auto *titleLayout = qobject_cast<QHBoxLayout *>(tb.titleBar->layout());
 
   // ── 文件菜单 ──
-  auto *fileMenu = new QMenu(m_titleBar);
-  m_loadTemplateAction = fileMenu->addAction(QStringLiteral("加载模板(&T)..."));
+  auto *fileMenu = new AuiMenu(m_titleBar);
+  m_loadTemplateAction = fileMenu->addAction(QStringLiteral("加载模板(&T)..."), "template");
   m_loadTemplateAction->setShortcut(QKeySequence(QStringLiteral("Ctrl+T")));
 
-  m_loadDataAction = fileMenu->addAction(QStringLiteral("加载数据(&D)..."));
+  m_loadDataAction = fileMenu->addAction(QStringLiteral("加载数据(&D)..."), "table");
   m_loadDataAction->setShortcut(QKeySequence(QStringLiteral("Ctrl+D")));
 
   fileMenu->addSeparator();
 
-  m_saveOutputAction = fileMenu->addAction(QStringLiteral("保存结果(&S)..."));
+  m_saveOutputAction = fileMenu->addAction(QStringLiteral("保存结果(&S)..."), "save");
   m_saveOutputAction->setShortcut(QKeySequence::Save);
 
-  auto *fileBtn = new QToolButton;
+  auto *fileBtn = new AuiToolButton;
+  fileBtn->setObjectName("AuiDemoFileMenuButton");
   fileBtn->setText(QStringLiteral("文件(&F)"));
   fileBtn->setPopupMode(QToolButton::InstantPopup);
   fileBtn->setMenu(fileMenu);

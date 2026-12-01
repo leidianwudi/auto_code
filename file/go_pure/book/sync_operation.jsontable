@@ -1,0 +1,104 @@
+{
+  "table": {
+    "tableName": "sync_operation",
+    "tableComment": "同步请求幂等结果",
+    "columns": [
+      {
+        "name": "id",
+        "mysqlType": "bigint",
+        "comment": "记录主键",
+        "title": "记录主键",
+        "nullable": false,
+        "unsigned": false,
+        "isPrimary": true,
+        "isAutoInc": true
+      },
+      {
+        "name": "user_id",
+        "mysqlType": "bigint",
+        "comment": "账户ID，关联user_account.id",
+        "title": "账户ID，关联user_account.id",
+        "nullable": false,
+        "unsigned": false,
+        "isPrimary": false,
+        "isAutoInc": false
+      },
+      {
+        "name": "operation_id",
+        "mysqlType": "varchar(64)",
+        "comment": "客户端稳定操作UUID",
+        "title": "客户端稳定操作UUID",
+        "nullable": false,
+        "unsigned": false,
+        "isPrimary": false,
+        "isAutoInc": false
+      },
+      {
+        "name": "fingerprint",
+        "mysqlType": "varchar(64)",
+        "comment": "操作内容SHA256，防止同ID提交不同内容",
+        "title": "操作内容SHA256，防止同ID提交不同内容",
+        "nullable": false,
+        "unsigned": false,
+        "isPrimary": false,
+        "isAutoInc": false
+      },
+      {
+        "name": "result",
+        "mysqlType": "longtext",
+        "comment": "首次提交的JSON响应，重试原样返回",
+        "title": "首次提交的JSON响应，重试原样返回",
+        "nullable": false,
+        "unsigned": false,
+        "isPrimary": false,
+        "isAutoInc": false
+      }
+    ],
+    "moduleDir": "sync/sync_operation",
+    "indexes": [
+      {
+        "name": "uk_sync_operation_0",
+        "cols": [
+          "user_id",
+          "operation_id"
+        ],
+        "unique": true
+      }
+    ],
+    "adminQueryMode": "empty",
+    "appQuery": false,
+    "frontend": false,
+    "selColsEq": [
+      {
+        "ref": "id"
+      },
+      {
+        "ref": "user_id"
+      },
+      {
+        "ref": "operation_id"
+      },
+      {
+        "ref": "fingerprint"
+      }
+    ],
+    "selCols": [
+      {
+        "ref": "id"
+      },
+      {
+        "ref": "user_id"
+      },
+      {
+        "ref": "operation_id"
+      },
+      {
+        "ref": "fingerprint"
+      },
+      {
+        "ref": "result"
+      }
+    ],
+    "editCols": []
+  }
+}

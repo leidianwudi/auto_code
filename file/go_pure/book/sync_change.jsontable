@@ -1,0 +1,168 @@
+{
+  "table": {
+    "tableName": "sync_change",
+    "tableComment": "不可变的账户增量变更记录",
+    "columns": [
+      {
+        "name": "id",
+        "mysqlType": "bigint",
+        "comment": "记录主键",
+        "title": "记录主键",
+        "nullable": false,
+        "unsigned": false,
+        "isPrimary": true,
+        "isAutoInc": true
+      },
+      {
+        "name": "user_id",
+        "mysqlType": "bigint",
+        "comment": "账户ID，关联user_account.id",
+        "title": "账户ID，关联user_account.id",
+        "nullable": false,
+        "unsigned": false,
+        "isPrimary": false,
+        "isAutoInc": false
+      },
+      {
+        "name": "seq",
+        "mysqlType": "bigint",
+        "comment": "账户内已提交变更序号",
+        "title": "账户内已提交变更序号",
+        "nullable": false,
+        "unsigned": false,
+        "isPrimary": false,
+        "isAutoInc": false
+      },
+      {
+        "name": "sync_id",
+        "mysqlType": "varchar(64)",
+        "comment": "变更对象的sync_item.sync_id",
+        "title": "变更对象的sync_item.sync_id",
+        "nullable": false,
+        "unsigned": false,
+        "isPrimary": false,
+        "isAutoInc": false
+      },
+      {
+        "name": "kind",
+        "mysqlType": "varchar(24)",
+        "comment": "变更对象类型，与sync_item.kind一致",
+        "title": "变更对象类型，与sync_item.kind一致",
+        "nullable": false,
+        "unsigned": false,
+        "isPrimary": false,
+        "isAutoInc": false
+      },
+      {
+        "name": "version",
+        "mysqlType": "bigint",
+        "comment": "本次提交后的实体版本",
+        "title": "本次提交后的实体版本",
+        "nullable": false,
+        "unsigned": false,
+        "isPrimary": false,
+        "isAutoInc": false
+      },
+      {
+        "name": "deleted",
+        "mysqlType": "bigint",
+        "comment": "删除状态：0正常，1回收站，2永久删除",
+        "title": "删除状态：0正常，1回收站，2永久删除",
+        "nullable": false,
+        "unsigned": false,
+        "isPrimary": false,
+        "isAutoInc": false
+      },
+      {
+        "name": "payload",
+        "mysqlType": "longtext",
+        "comment": "本次提交的完整JSON快照",
+        "title": "本次提交的完整JSON快照",
+        "nullable": false,
+        "unsigned": false,
+        "isPrimary": false,
+        "isAutoInc": false
+      },
+      {
+        "name": "update_ms",
+        "mysqlType": "bigint",
+        "comment": "提交时间，UTC毫秒",
+        "title": "提交时间，UTC毫秒",
+        "nullable": false,
+        "unsigned": false,
+        "isPrimary": false,
+        "isAutoInc": false
+      }
+    ],
+    "moduleDir": "sync/sync_change",
+    "indexes": [
+      {
+        "name": "uk_sync_change_0",
+        "cols": [
+          "user_id",
+          "seq"
+        ],
+        "unique": true
+      }
+    ],
+    "adminQueryMode": "empty",
+    "appQuery": false,
+    "frontend": false,
+    "selColsEq": [
+      {
+        "ref": "id"
+      },
+      {
+        "ref": "user_id"
+      },
+      {
+        "ref": "seq"
+      },
+      {
+        "ref": "sync_id"
+      },
+      {
+        "ref": "kind"
+      },
+      {
+        "ref": "version"
+      },
+      {
+        "ref": "deleted"
+      },
+      {
+        "ref": "update_ms"
+      }
+    ],
+    "selCols": [
+      {
+        "ref": "id"
+      },
+      {
+        "ref": "user_id"
+      },
+      {
+        "ref": "seq"
+      },
+      {
+        "ref": "sync_id"
+      },
+      {
+        "ref": "kind"
+      },
+      {
+        "ref": "version"
+      },
+      {
+        "ref": "deleted"
+      },
+      {
+        "ref": "payload"
+      },
+      {
+        "ref": "update_ms"
+      }
+    ],
+    "editCols": []
+  }
+}

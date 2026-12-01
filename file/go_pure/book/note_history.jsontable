@@ -1,0 +1,121 @@
+{
+  "table": {
+    "tableName": "note_history",
+    "tableComment": "笔记修改前的可恢复历史",
+    "columns": [
+      {
+        "name": "id",
+        "mysqlType": "bigint",
+        "comment": "记录主键",
+        "title": "记录主键",
+        "nullable": false,
+        "unsigned": false,
+        "isPrimary": true,
+        "isAutoInc": true
+      },
+      {
+        "name": "user_id",
+        "mysqlType": "bigint",
+        "comment": "账户ID，关联user_account.id",
+        "title": "账户ID，关联user_account.id",
+        "nullable": false,
+        "unsigned": false,
+        "isPrimary": false,
+        "isAutoInc": false
+      },
+      {
+        "name": "sync_id",
+        "mysqlType": "varchar(64)",
+        "comment": "笔记sync_item.sync_id",
+        "title": "笔记sync_item.sync_id",
+        "nullable": false,
+        "unsigned": false,
+        "isPrimary": false,
+        "isAutoInc": false
+      },
+      {
+        "name": "version",
+        "mysqlType": "bigint",
+        "comment": "被保存的笔记版本",
+        "title": "被保存的笔记版本",
+        "nullable": false,
+        "unsigned": false,
+        "isPrimary": false,
+        "isAutoInc": false
+      },
+      {
+        "name": "payload",
+        "mysqlType": "longtext",
+        "comment": "该版本的完整笔记JSON快照",
+        "title": "该版本的完整笔记JSON快照",
+        "nullable": false,
+        "unsigned": false,
+        "isPrimary": false,
+        "isAutoInc": false
+      },
+      {
+        "name": "create_ms",
+        "mysqlType": "bigint",
+        "comment": "历史保存时间，UTC毫秒",
+        "title": "历史保存时间，UTC毫秒",
+        "nullable": false,
+        "unsigned": false,
+        "isPrimary": false,
+        "isAutoInc": false
+      }
+    ],
+    "moduleDir": "note/note_history",
+    "indexes": [
+      {
+        "name": "uk_note_history_0",
+        "cols": [
+          "user_id",
+          "sync_id",
+          "version"
+        ],
+        "unique": true
+      }
+    ],
+    "adminQueryMode": "empty",
+    "appQuery": false,
+    "frontend": false,
+    "selColsEq": [
+      {
+        "ref": "id"
+      },
+      {
+        "ref": "user_id"
+      },
+      {
+        "ref": "sync_id"
+      },
+      {
+        "ref": "version"
+      },
+      {
+        "ref": "create_ms"
+      }
+    ],
+    "selCols": [
+      {
+        "ref": "id"
+      },
+      {
+        "ref": "user_id"
+      },
+      {
+        "ref": "sync_id"
+      },
+      {
+        "ref": "version"
+      },
+      {
+        "ref": "payload"
+      },
+      {
+        "ref": "create_ms"
+      }
+    ],
+    "editCols": []
+  }
+}

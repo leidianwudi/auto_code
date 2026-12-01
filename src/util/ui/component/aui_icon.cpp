@@ -5,6 +5,7 @@
 
 #include "aui_icon.h"
 
+#include <QAction>
 #include <QFont>
 #include <QPainter>
 #include <QPainterPath>
@@ -13,6 +14,314 @@
 #include <QtMath>
 
 #include "aui_style.h"
+
+void AuiIcon::applyIcon(QAction *action, const QString &name) {
+  if (!action || name.isEmpty()) return;
+  action->setProperty("auiActionIcon", name);
+  action->setIconVisibleInMenu(true);
+  auto refresh = [action]() {
+    action->setIcon(createIcon(action->property("auiActionIcon").toString()));
+  };
+  refresh();
+  // 动作可同时存在于多个菜单；每个动作只绑定一次，销毁时由 Qt 自动断开连接。
+  if (action->property("auiActionIconBound").toBool()) return;
+  action->setProperty("auiActionIconBound", true);
+  QObject::connect(&SettingStore::ins(), &SettingStore::themeChanged, action, refresh);
+  QObject::connect(&SettingStore::ins(), &SettingStore::colorsChanged, action, refresh);
+}
+
+QIcon AuiIcon::createIcon(const QString &name) {
+  QIcon icon;
+  for (bool active : {false, true}) {
+    for (int size : {16, 18, 20, 24, 32, 36, 40, 48}) {
+      QPixmap pixmap(size, size);
+      pixmap.fill(Qt::transparent);
+      QPainter p(&pixmap);
+      p.setRenderHint(QPainter::Antialiasing);
+      p.scale(size / 20.0, size / 20.0);
+      const QColor color = active ? QColor("#3182ce") : AuiStyle::textColor();
+      p.setPen(QPen(color, 1.5, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+      p.setBrush(Qt::NoBrush);
+      if (name == "help" || name == "about") {
+        p.drawEllipse(QRectF(2, 2, 16, 16));
+        if (name == "about") {
+          p.drawPoint(QPointF(10, 6));
+          p.drawLine(QPointF(10, 9), QPointF(10, 14));
+        } else {
+          QPainterPath question;
+          question.moveTo(7, 7);
+          question.cubicTo(7, 3, 14, 3, 13, 8);
+          question.cubicTo(13, 10, 10, 10, 10, 12);
+          p.drawPath(question);
+          p.drawPoint(QPointF(10, 15));
+        }
+      } else if (name == "pin") {
+        p.translate(10, 10);
+        if (!active) p.rotate(35);
+        p.setBrush(active ? QBrush(color) : QBrush(Qt::NoBrush));
+        p.drawPolygon(QPolygonF{QPointF(-3, -7), QPointF(3, -7), QPointF(2, -1), QPointF(5, 2),
+                                QPointF(-5, 2), QPointF(-2, -1)});
+        p.drawLine(QPointF(0, 2), QPointF(0, 8));
+      } else if (name == "navigation" || name == "properties" || name == "split") {
+        p.drawRoundedRect(QRectF(2.5, 3, 15, 14), 1, 1);
+        const qreal x = name == "split" ? 10 : name == "navigation" ? 7 : 13;
+        p.drawLine(QPointF(x, 3), QPointF(x, 17));
+        if (active) p.fillRect(QRectF(name == "navigation" ? 3.5 : 14, 4, 3, 12), color);
+      } else if (name == "focus") {
+        for (int i = 0; i < 4; ++i) {
+          p.save();
+          p.translate(10, 10);
+          p.rotate(i * 90);
+          const qreal edge = active ? 4 : 7;
+          const qreal end = active ? 8 : 3;
+          p.drawPolyline(
+              QPolygonF{QPointF(-end, -edge), QPointF(-edge, -edge), QPointF(-edge, -end)});
+          p.restore();
+        }
+      } else if (name == "sync" || name == "refresh") {
+        p.drawArc(QRectF(3, 3, 14, 14), 30 * 16, 140 * 16);
+        p.drawArc(QRectF(3, 3, 14, 14), 210 * 16, 140 * 16);
+        p.drawPolyline(QPolygonF{QPointF(14, 2), QPointF(17, 6), QPointF(12, 6)});
+        p.drawPolyline(QPolygonF{QPointF(6, 18), QPointF(3, 14), QPointF(8, 14)});
+      } else if (name == "account") {
+        p.drawEllipse(QRectF(7, 2.5, 6, 6));
+        if (active) p.setBrush(color);
+        p.drawRoundedRect(QRectF(3.5, 11, 13, 6.5), 3, 3);
+      } else if (name == "bold" || name == "italic" || name == "underline") {
+        QFont font("Segoe UI");
+        font.setPixelSize(20);
+        font.setBold(name == "bold");
+        font.setItalic(name == "italic");
+        // 按实际字形边界归一化，与线形图标保持相同视觉高度，不受字体行高留白影响。
+        QPainterPath glyph;
+        glyph.addText(QPointF(0, 0), font, name == "bold" ? "B" : name == "italic" ? "I" : "U");
+        const QRectF bounds = glyph.boundingRect();
+        const qreal height = name == "underline" ? 12.0 : name == "bold" ? 16.0 : 14.0;
+        const qreal scale = height / qMax(1.0, bounds.height());
+        p.save();
+        p.translate(10, name == "underline" ? 9 : 10);
+        p.scale(scale, scale);
+        p.translate(-bounds.center());
+        p.fillPath(glyph, color);
+        p.restore();
+        if (name == "underline") p.drawLine(QPointF(5, 17), QPointF(15, 17));
+      } else if (name == "highlight") {
+        p.drawPolygon(QPolygonF{QPointF(5, 11), QPointF(12, 3), QPointF(17, 7), QPointF(10, 15)});
+        p.drawLine(QPointF(5, 11), QPointF(4, 15));
+        p.setPen(QPen(active ? QColor("#e5a800") : color, 3));
+        p.drawLine(QPointF(3, 18), QPointF(16, 18));
+      } else if (name == "list" || name == "numbered") {
+        for (int y : {5, 10, 15}) {
+          if (name == "numbered") {
+            QFont font("Segoe UI");
+            font.setPixelSize(6);
+            p.setFont(font);
+            p.drawText(QRectF(1, y - 4, 4, 7), Qt::AlignCenter, QString::number(y / 5));
+          } else
+            p.drawEllipse(QPointF(3, y), 0.7, 0.7);
+          p.drawLine(QPointF(7, y), QPointF(17, y));
+        }
+      } else if (name == "insert" || name == "new") {
+        if (name == "insert") p.drawRoundedRect(QRectF(2.5, 2.5, 15, 15), 1.5, 1.5);
+        p.drawLine(QPointF(10, 5), QPointF(10, 15));
+        p.drawLine(QPointF(5, 10), QPointF(15, 10));
+      } else if (name == "note" || name == "template" || name == "paragraph" || name == "heading" ||
+                 name == "quote" || name == "code") {
+        p.drawPolyline(QPolygonF{QPointF(12, 2), QPointF(4, 2), QPointF(4, 18), QPointF(16, 18),
+                                 QPointF(16, 6), QPointF(12, 2), QPointF(12, 6), QPointF(16, 6)});
+        if (name == "code") {
+          p.drawPolyline(QPolygonF{QPointF(8, 9), QPointF(6, 11), QPointF(8, 13)});
+          p.drawPolyline(QPolygonF{QPointF(12, 9), QPointF(14, 11), QPointF(12, 13)});
+        } else if (name == "heading") {
+          p.drawLine(QPointF(7, 9), QPointF(7, 15));
+          p.drawLine(QPointF(13, 9), QPointF(13, 15));
+          p.drawLine(QPointF(7, 12), QPointF(13, 12));
+        } else if (name == "quote") {
+          p.setBrush(color);
+          p.drawRect(QRectF(6.5, 9, 2, 3));
+          p.drawRect(QRectF(11.5, 9, 2, 3));
+          p.drawLine(QPointF(8.5, 12), QPointF(7, 14));
+          p.drawLine(QPointF(13.5, 12), QPointF(12, 14));
+        } else {
+          for (int y : {9, 12, 15}) p.drawLine(QPointF(7, y), QPointF(13, y));
+        }
+        if (name == "template") {
+          p.setBrush(color);
+          p.drawEllipse(QPointF(15, 16), 3, 3);
+        }
+      } else if (name == "book" || name == "notebook") {
+        p.drawRoundedRect(QRectF(3, 2, 14, 16), 1.5, 1.5);
+        p.drawLine(QPointF(6, 2), QPointF(6, 18));
+        if (name == "book") {
+          p.drawPolyline(QPolygonF{QPointF(11, 2), QPointF(11, 9), QPointF(13, 7), QPointF(15, 9),
+                                   QPointF(15, 2)});
+        } else {
+          for (int y : {6, 10, 14}) p.drawLine(QPointF(1, y), QPointF(4, y));
+          p.drawLine(QPointF(9, 7), QPointF(14, 7));
+        }
+      } else if (name == "folder" || name == "backup") {
+        p.drawPolygon(QPolygonF{QPointF(2, 5), QPointF(8, 5), QPointF(10, 7), QPointF(18, 7),
+                                QPointF(17, 17), QPointF(2, 17)});
+        p.drawLine(QPointF(2, 9), QPointF(17, 9));
+        if (name == "backup") {
+          p.drawPolyline(QPolygonF{QPointF(8, 13), QPointF(10, 11), QPointF(12, 13)});
+          p.drawLine(QPointF(10, 11), QPointF(10, 16));
+        }
+      } else if (name == "save") {
+        p.drawPolygon(QPolygonF{QPointF(3, 2), QPointF(14, 2), QPointF(17, 5), QPointF(17, 18),
+                                QPointF(3, 18)});
+        p.drawRect(QRectF(6, 2, 7, 5));
+        p.drawRect(QRectF(6, 11, 8, 7));
+      } else if (name == "copy" || name == "paste" || name == "select-all") {
+        if (name == "copy") {
+          p.drawRoundedRect(QRectF(2, 2, 11, 12), 1, 1);
+          p.setBrush(AuiStyle::background());
+          p.drawRoundedRect(QRectF(7, 6, 11, 12), 1, 1);
+        } else if (name == "paste") {
+          p.drawRoundedRect(QRectF(4, 4, 12, 14), 1, 1);
+          p.drawRoundedRect(QRectF(7, 2, 6, 4), 1, 1);
+          for (int y : {10, 14}) p.drawLine(QPointF(7, y), QPointF(13, y));
+        } else {
+          p.setPen(QPen(color, 1.3, Qt::DashLine));
+          p.drawRect(QRectF(2, 2, 16, 16));
+          p.setPen(QPen(color, 1.5));
+          for (int y : {6, 10, 14}) p.drawLine(QPointF(6, y), QPointF(14, y));
+        }
+      } else if (name == "star") {
+        QPolygonF star;
+        for (int i = 0; i < 10; ++i) {
+          const qreal angle = qDegreesToRadians(-90.0 + i * 36);
+          const qreal radius = i % 2 ? 3.7 : 8;
+          star << QPointF(10 + qCos(angle) * radius, 10 + qSin(angle) * radius);
+        }
+        if (active) p.setBrush(color);
+        p.drawPolygon(star);
+      } else if (name == "delete") {
+        p.drawPolyline(QPolygonF{QPointF(4, 6), QPointF(5, 18), QPointF(15, 18), QPointF(16, 6)});
+        p.drawLine(QPointF(2, 5), QPointF(18, 5));
+        p.drawPolyline(QPolygonF{QPointF(7, 5), QPointF(7, 2), QPointF(13, 2), QPointF(13, 5)});
+        p.drawLine(QPointF(8, 9), QPointF(8, 14));
+        p.drawLine(QPointF(12, 9), QPointF(12, 14));
+      } else if (name == "restore" || name == "history") {
+        p.drawArc(QRectF(3, 3, 14, 14), 35 * 16, 290 * 16);
+        if (name == "restore") {
+          p.drawPolyline(QPolygonF{QPointF(1, 4), QPointF(3, 8), QPointF(7, 6)});
+          p.drawPolyline(QPolygonF{QPointF(7, 10), QPointF(10, 13), QPointF(14, 8)});
+        } else {
+          p.drawLine(QPointF(10, 6), QPointF(10, 10));
+          p.drawLine(QPointF(10, 10), QPointF(13, 12));
+        }
+      } else if (name == "tag" || name == "tags") {
+        if (active) p.setBrush(color);
+        p.drawPolygon(QPolygonF{QPointF(2, 2), QPointF(10, 2), QPointF(18, 10), QPointF(10, 18),
+                                QPointF(2, 10)});
+        p.setBrush(active ? AuiStyle::background() : color);
+        p.drawEllipse(QPointF(6, 6), 1, 1);
+      } else if (name == "edit") {
+        p.drawPolygon(QPolygonF{QPointF(3, 13), QPointF(13, 3), QPointF(17, 7), QPointF(7, 17),
+                                QPointF(2, 18)});
+        p.drawLine(QPointF(11, 5), QPointF(15, 9));
+      } else if (name == "check" || name == "todo") {
+        if (name == "todo") p.drawRoundedRect(QRectF(2, 2, 16, 16), 1, 1);
+        p.drawPolyline(QPolygonF{QPointF(5, 10), QPointF(9, 14), QPointF(15, 6)});
+      } else if (name == "import" || name == "export" || name == "download") {
+        if (name == "export") {
+          p.translate(10, 9);
+          p.rotate(180);
+          p.translate(-10, -9);
+        }
+        p.drawLine(QPointF(10, 2), QPointF(10, 13));
+        p.drawPolyline(QPolygonF{QPointF(6, 9), QPointF(10, 13), QPointF(14, 9)});
+        p.drawPolyline(QPolygonF{QPointF(3, 13), QPointF(3, 18), QPointF(17, 18), QPointF(17, 13)});
+      } else if (name == "attachment" || name == "link") {
+        if (name == "attachment") {
+          QPainterPath path;
+          path.moveTo(7, 10);
+          path.lineTo(12, 5);
+          path.cubicTo(15, 2, 19, 6, 16, 9);
+          path.lineTo(8, 17);
+          path.cubicTo(4, 21, -1, 15, 3, 11);
+          path.lineTo(11, 3);
+          p.drawPath(path);
+        } else {
+          p.translate(10, 10);
+          p.rotate(-40);
+          p.drawRoundedRect(QRectF(-8, -3, 9, 6), 3, 3);
+          p.drawRoundedRect(QRectF(-1, -3, 9, 6), 3, 3);
+        }
+      } else if (name == "table" || name == "format") {
+        p.drawRoundedRect(QRectF(2, 3, 16, 14), 1, 1);
+        p.drawLine(QPointF(2, 7), QPointF(18, 7));
+        if (name == "table") {
+          p.drawLine(QPointF(2, 12), QPointF(18, 12));
+          for (int x : {7, 12}) p.drawLine(QPointF(x, 7), QPointF(x, 17));
+        } else if (active)
+          p.fillRect(QRectF(3, 4, 14, 2), color);
+      } else if (name == "undo" || name == "redo") {
+        if (name == "redo") {
+          p.translate(20, 0);
+          p.scale(-1, 1);
+        }
+        QPainterPath path;
+        path.moveTo(4, 7);
+        path.cubicTo(18, 1, 22, 18, 9, 16);
+        p.drawPath(path);
+        p.drawPolyline(QPolygonF{QPointF(8, 3), QPointF(3, 7), QPointF(8, 11)});
+      } else if (name == "cut") {
+        p.drawEllipse(QPointF(5, 15), 3, 3);
+        p.drawEllipse(QPointF(15, 15), 3, 3);
+        p.drawLine(QPointF(7, 13), QPointF(16, 2));
+        p.drawLine(QPointF(13, 13), QPointF(4, 2));
+      } else if (name == "lock") {
+        p.drawRoundedRect(QRectF(4, 9, 12, 9), 1, 1);
+        p.drawArc(QRectF(6, 2, 8, 12), 0, 180 * 16);
+        p.drawLine(QPointF(6, 8), QPointF(6, 9));
+        p.drawLine(QPointF(14, 8), QPointF(14, 9));
+        p.drawLine(QPointF(10, 12), QPointF(10, 15));
+      } else if (name == "devices") {
+        p.drawRoundedRect(QRectF(1, 3, 13, 10), 1, 1);
+        p.drawLine(QPointF(7, 13), QPointF(7, 17));
+        p.drawLine(QPointF(4, 17), QPointF(10, 17));
+        p.setBrush(AuiStyle::background());
+        p.drawRoundedRect(QRectF(12, 8, 7, 10), 1, 1);
+      } else if (name == "conflict") {
+        p.drawPolygon(QPolygonF{QPointF(10, 2), QPointF(19, 18), QPointF(1, 18)});
+        p.drawLine(QPointF(10, 7), QPointF(10, 12));
+        p.drawPoint(QPointF(10, 15));
+      } else if (name == "storage") {
+        p.drawRoundedRect(QRectF(2, 3, 16, 14), 2, 2);
+        p.drawLine(QPointF(2, 12), QPointF(18, 12));
+        p.drawPoint(QPointF(14, 15));
+      } else if (name == "logout" || name == "exit") {
+        p.drawPolyline(QPolygonF{QPointF(9, 3), QPointF(3, 3), QPointF(3, 17), QPointF(9, 17)});
+        p.drawLine(QPointF(8, 10), QPointF(18, 10));
+        p.drawPolyline(QPolygonF{QPointF(14, 6), QPointF(18, 10), QPointF(14, 14)});
+      } else if (name == "theme") {
+        p.drawEllipse(QRectF(3, 3, 14, 14));
+        p.setBrush(color);
+        p.drawPie(QRectF(3, 3, 14, 14), 90 * 16, 180 * 16);
+      } else if (name == "zoom-in" || name == "zoom-out" || name == "search") {
+        p.drawEllipse(QRectF(2, 2, 11, 11));
+        p.drawLine(QPointF(12, 12), QPointF(18, 18));
+        p.drawLine(QPointF(5, 7.5), QPointF(10, 7.5));
+        if (name == "zoom-in") p.drawLine(QPointF(7.5, 5), QPointF(7.5, 10));
+      } else if (name == "close") {
+        p.drawLine(QPointF(5, 5), QPointF(15, 15));
+        p.drawLine(QPointF(15, 5), QPointF(5, 15));
+      } else if (name == "menu") {
+        for (int y : {5, 10, 15}) p.drawLine(QPointF(3, y), QPointF(17, y));
+      } else if (name == "settings") {
+        paintProjectGear(&p, QPointF(10, 10));
+      } else {
+        p.setBrush(color);
+        for (int x : {4, 10, 16}) p.drawEllipse(QPointF(x, 10), 1, 1);
+      }
+      p.end();
+      icon.addPixmap(pixmap, QIcon::Normal, active ? QIcon::On : QIcon::Off);
+    }
+  }
+  return icon;
+}
 
 /// 极坐标取点（角度制；齿轮轮廓顶点计算用）
 static QPointF gearPolarPt(const QPointF &c, qreal deg, qreal r) {

@@ -1,0 +1,170 @@
+{
+  "table": {
+    "tableName": "user_account",
+    "tableComment": "用户名账户与密码安全状态",
+    "columns": [
+      {
+        "name": "id",
+        "mysqlType": "bigint",
+        "comment": "记录主键",
+        "title": "记录主键",
+        "nullable": false,
+        "unsigned": false,
+        "isPrimary": true,
+        "isAutoInc": true
+      },
+      {
+        "name": "username",
+        "mysqlType": "varchar(254)",
+        "comment": "唯一登录用户名，旧邮箱账户沿用原标识",
+        "title": "唯一登录用户名，旧邮箱账户沿用原标识",
+        "nullable": false,
+        "unsigned": false,
+        "isPrimary": false,
+        "isAutoInc": false
+      },
+      {
+        "name": "password_hash",
+        "mysqlType": "varchar(128)",
+        "comment": "密码安全哈希，不保存明文",
+        "title": "密码安全哈希，不保存明文",
+        "nullable": false,
+        "unsigned": false,
+        "isPrimary": false,
+        "isAutoInc": false
+      },
+      {
+        "name": "nick",
+        "mysqlType": "varchar(128)",
+        "comment": "用户昵称",
+        "title": "用户昵称",
+        "nullable": false,
+        "unsigned": false,
+        "isPrimary": false,
+        "isAutoInc": false
+      },
+      {
+        "name": "avatar_id",
+        "mysqlType": "varchar(64)",
+        "comment": "头像附件UUID，关联file_attachment.sync_id，空表示未设置",
+        "title": "头像附件UUID，关联file_attachment.sync_id，空表示未设置",
+        "nullable": false,
+        "unsigned": false,
+        "isPrimary": false,
+        "isAutoInc": false
+      },
+      {
+        "name": "auth_version",
+        "mysqlType": "bigint",
+        "comment": "账户凭据撤销版本",
+        "title": "账户凭据撤销版本",
+        "nullable": false,
+        "unsigned": false,
+        "isPrimary": false,
+        "isAutoInc": false
+      },
+      {
+        "name": "failed_attempts",
+        "mysqlType": "bigint",
+        "comment": "连续密码失败次数",
+        "title": "连续密码失败次数",
+        "nullable": false,
+        "unsigned": false,
+        "isPrimary": false,
+        "isAutoInc": false
+      },
+      {
+        "name": "locked_until",
+        "mysqlType": "bigint",
+        "comment": "禁止登录截止时间，毫秒，零表示未锁定",
+        "title": "禁止登录截止时间，毫秒，零表示未锁定",
+        "nullable": false,
+        "unsigned": false,
+        "isPrimary": false,
+        "isAutoInc": false
+      },
+      {
+        "name": "create_ms",
+        "mysqlType": "bigint",
+        "comment": "账户创建时间，UTC 毫秒",
+        "title": "账户创建时间，UTC 毫秒",
+        "nullable": false,
+        "unsigned": false,
+        "isPrimary": false,
+        "isAutoInc": false
+      }
+    ],
+    "moduleDir": "user/user_account",
+    "indexes": [
+      {
+        "name": "uk_user_account_0",
+        "cols": [
+          "username"
+        ],
+        "unique": true
+      }
+    ],
+    "adminQueryMode": "empty",
+    "appQuery": false,
+    "frontend": false,
+    "selColsEq": [
+      {
+        "ref": "id"
+      },
+      {
+        "ref": "username"
+      },
+      {
+        "ref": "password_hash"
+      },
+      {
+        "ref": "nick"
+      },
+      {
+        "ref": "avatar_id"
+      },
+      {
+        "ref": "auth_version"
+      },
+      {
+        "ref": "failed_attempts"
+      },
+      {
+        "ref": "locked_until"
+      },
+      {
+        "ref": "create_ms"
+      }
+    ],
+    "selCols": [
+      {
+        "ref": "id"
+      },
+      {
+        "ref": "username"
+      },
+      {
+        "ref": "password_hash"
+      },
+      {
+        "ref": "nick"
+      },
+      {
+        "ref": "avatar_id"
+      },
+      {
+        "ref": "auth_version"
+      },
+      {
+        "ref": "failed_attempts"
+      },
+      {
+        "ref": "locked_until"
+      },
+      {
+        "ref": "create_ms"
+      }
+    ],
+    "editCols": []
+  }
+}

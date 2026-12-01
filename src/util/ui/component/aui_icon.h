@@ -13,9 +13,14 @@
 #include <QString>
 
 class QPainter;
+class QAction;
 
 class AuiIcon {
 public:
+  /// 通用动作图标使用统一尺寸和主题色，开关动作同时提供两种状态。
+  static QIcon createIcon(const QString &name);
+  /// 动作在菜单、按钮间复用时共用图标，并随主题与自定义颜色自动刷新。
+  static void applyIcon(QAction *action, const QString &name);
   /// 创建构建按钮的三角形箭头图标
   /// @param size  三角区域边长（像素）
   static QIcon createBuildIcon(int size = 18);

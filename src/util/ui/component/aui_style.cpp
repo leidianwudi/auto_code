@@ -133,6 +133,9 @@ QString AuiStyle::mainStyleSheet() {
   return QStringLiteral(
              "QToolButton { color: %2; border: 1px solid transparent; padding: 2px 6px; }"
              "QToolButton:hover { background: %3; border: 1px solid %5; }"
+             "QToolButton[auiCompactTool=true] { padding: 0; margin: 0; min-width: 0; border-radius: 3px; }"
+             "QToolButton[auiCompactTool=true]:checked { background: %3; }"
+             "QToolButton[auiCompactTool=true]:pressed { background: %4; }"
              "QPushButton { color: %2; background: transparent; border: 1px solid transparent; }"
              "QPushButton:hover { background: %3; border: 1px solid %5; }"
              "QPushButton:pressed { background: %4; }"
@@ -182,9 +185,6 @@ QString AuiStyle::mainStyleSheet() {
              // 不在全局样式表里固定成文字色，避免覆盖调色板的高对比配色
              "QStatusBar { background: %1; color: %2; }"
              "QStatusBar::item { border: none; }"
-             "QMenu { background: %1; border: 1px solid %5; padding: 4px 0px; }"
-             "QMenu::item { padding: 6px 24px; color: %2; }"
-             "QMenu::item:selected { background: %3; color: %2; }"
              "#WindowFrame { background: %1; border: 1px solid %4; }"
              "#AuiTitleBar { background: %7; }"
              // 细窄滚动条：透明背景 + 半透明灰色滑块（深浅主题通用，类似 VS Code），无箭头
@@ -209,7 +209,7 @@ QString AuiStyle::mainStyleSheet() {
       .arg(background().name(), textColor().name(), hoverBackground().name(),
            borderDarkColor().name(), borderColor().name(), panelBackground().name(),
            titleBarBackground().name(), mutedTextColor().name(),
-           listSelectionBackground().name());
+           listSelectionBackground().name()) + menuStyleSheet();
 }
 
 QString AuiStyle::dialogStyleSheet() {
@@ -266,6 +266,7 @@ QString AuiStyle::menuButtonStyleSheet() {
   return QStringLiteral(
              "QToolButton { color: %1; background: transparent; "
              "border: 1px solid transparent; padding: 2px 6px; }"
+             "QToolButton[auiCompactTool=true] { padding: 0; margin: 0; min-width: 0; }"
              "QToolButton:hover { background: %2; border: 1px solid %3; }")
       .arg(textColor().name(), hoverBackground().name(), borderColor().name());
 }
@@ -273,11 +274,15 @@ QString AuiStyle::menuButtonStyleSheet() {
 QString AuiStyle::menuStyleSheet() {
   // 直接设置到 QMenu 上，QMenu 是弹出式顶层窗口，不继承主窗口样式表
   return QStringLiteral(
-             "QMenu { background: %1; border: 1px solid %2; padding: 4px 0px; }"
-             "QMenu::item { padding: 6px 24px; color: %3; }"
+             "QMenu { background: %1; border: 1px solid %2; padding: 2px 0px; }"
+             "QMenu::item { padding: 3px 4px 3px 8px; color: %3; }"
              "QMenu::item:selected { background: %4; color: %3; }"
-             "QMenu::separator { height: 1px; background: %2; margin: 4px 8px; }")
-      .arg(background().name(), borderColor().name(), textColor().name(), hoverBackground().name());
+             "QMenu::item:disabled { color: %5; }"
+             // 在原有图标栏内平衡两侧留白，与紧凑按钮使用相近的视觉起点。
+             "QMenu::icon { width: 16px; height: 16px; position: relative; left: 5px; }"
+             "QMenu::separator { height: 1px; background: %2; margin: 3px 6px; }")
+      .arg(background().name(), borderColor().name(), textColor().name(), hoverBackground().name(),
+           mutedTextColor().name());
 }
 
 void AuiStyle::applyMenuButtonStyle(QToolButton *btn) {

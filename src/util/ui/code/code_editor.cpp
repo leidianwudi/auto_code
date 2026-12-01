@@ -36,6 +36,8 @@
 #include "src/util/common/util_json.h"
 #include "src/util/ui/code/format_code.h"
 #include "src/util/ui/component/aui_error_tool_tip.h"
+#include "src/util/ui/component/aui_icon.h"
+#include "src/util/ui/component/aui_menu.h"
 #include "src/util/ui/component/aui_style.h"
 #include "src/util/ui/highlighter/light_ac.h"
 #include "src/util/ui/highlighter/light_json.h"
@@ -929,6 +931,7 @@ void CodeEditor::contextMenuEvent(QContextMenuEvent *event) {
   // 创建标准右键菜单
   QMenu *menu = createStandardContextMenu();
   localizeStandardMenu(menu);
+  AuiMenu::prepareEditorMenu(menu);
 
   // 只在支持的验证模式下添加格式化等功能（JSON / AC / TPL）
   if (m_validationMode != NoValidation) {
@@ -943,12 +946,14 @@ void CodeEditor::contextMenuEvent(QContextMenuEvent *event) {
     if (!identifier.isEmpty()) {
       // ── 转到定义 ──
       QAction *goDefAction = menu->addAction(QStringLiteral("转到定义"));
+      AuiIcon::applyIcon(goDefAction, "link");
       goDefAction->setShortcut(QKeySequence(QStringLiteral("F12")));
       connect(goDefAction, &QAction::triggered, this,
               [this, identifier]() { goToDefinition(identifier); });
 
       // ── 转到类型定义 ──
       QAction *goTypeDefAction = menu->addAction(QStringLiteral("转到类型定义"));
+      AuiIcon::applyIcon(goTypeDefAction, "code");
       connect(goTypeDefAction, &QAction::triggered, this,
               [this, identifier]() { goToTypeDefinition(identifier); });
 
@@ -958,6 +963,7 @@ void CodeEditor::contextMenuEvent(QContextMenuEvent *event) {
       // 故不提供此菜单项，避免误导（VSCode 也不对 JSON 提供 Find All References）
       if (m_validationMode != JsonValidation) {
         QAction *findRefsAction = menu->addAction(QStringLiteral("查找所有引用"));
+        AuiIcon::applyIcon(findRefsAction, "search");
         findRefsAction->setShortcut(QKeySequence(QStringLiteral("Shift+F12")));
         connect(findRefsAction, &QAction::triggered, this, [this, cursor, identifier]() {
           emit requestFindReferencesAll(objectName(), cursor.blockNumber() + 1,
@@ -966,6 +972,7 @@ void CodeEditor::contextMenuEvent(QContextMenuEvent *event) {
 
         // ── 重命名符号（AC/TPL 语义级：作用域 + 类型推断 + 跨文件 import）──
         QAction *renameAction = menu->addAction(QStringLiteral("重命名符号"));
+        AuiIcon::applyIcon(renameAction, "edit");
         renameAction->setShortcut(QKeySequence(QStringLiteral("F2")));
         connect(renameAction, &QAction::triggered, this, [this, cursor, identifier]() {
           emit requestRenameSymbol(objectName(), cursor.blockNumber() + 1, cursor.columnNumber(),
@@ -977,6 +984,7 @@ void CodeEditor::contextMenuEvent(QContextMenuEvent *event) {
     menu->addSeparator();
 
     QAction *fmtAction = menu->addAction(QStringLiteral("格式化代码"));
+    AuiIcon::applyIcon(fmtAction, "format");
     fmtAction->setShortcut(QKeySequence(QStringLiteral("Ctrl+Shift+F")));
     connect(fmtAction, &QAction::triggered, this, &CodeEditor::formatCode);
   }

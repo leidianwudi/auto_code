@@ -18,6 +18,7 @@
 #include <algorithm>
 
 #include "src/util/ui/component/aui_style.h"
+#include "src/util/ui/component/aui_menu.h"
 #include "src/util/ui/setting_store.h"
 
 // ════════════════════════════════════════════════════════════
@@ -145,15 +146,15 @@ void ProblemPanel::mouseDoubleClickEvent(QMouseEvent *event) {
 // ════════════════════════════════════════════════════════════
 
 void ProblemPanel::contextMenuEvent(QContextMenuEvent *event) {
-  QMenu menu(this);
+  AuiMenu menu(this);
 
   // 复制选中问题行（支持多选）
-  QAction *copySelAct = menu.addAction(QStringLiteral("复制选中问题"));
+  QAction *copySelAct = menu.addAction(QStringLiteral("复制选中问题"), "copy");
   copySelAct->setShortcut(QKeySequence::Copy);
   copySelAct->setEnabled(!selectedItems().isEmpty());
 
   // 复制全部问题行
-  QAction *copyAllAct = menu.addAction(QStringLiteral("复制全部问题"));
+  QAction *copyAllAct = menu.addAction(QStringLiteral("复制全部问题"), "copy");
   copyAllAct->setEnabled(topLevelItemCount() > 0);
 
   QAction *chosen = menu.exec(event->globalPos());

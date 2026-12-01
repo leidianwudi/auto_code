@@ -22,6 +22,7 @@
 #include <QTime>
 
 #include "src/util/ui/component/aui_style.h"
+#include "src/util/ui/component/aui_menu.h"
 #include "src/util/ui/setting_store.h"
 
 // 自定义字符格式属性：标记错误文本（用于主题切换时重建颜色）
@@ -231,26 +232,26 @@ void CodeLog::resizeEvent(QResizeEvent *event) {
 }
 
 void CodeLog::contextMenuEvent(QContextMenuEvent *event) {
-  QMenu menu(this);
+  AuiMenu menu(this);
 
   // 复制选中内容（有选区时可用，Ctrl+C 为 Qt 原生快捷键）
-  QAction *copySelAct = menu.addAction(QStringLiteral("复制选中内容"));
+  QAction *copySelAct = menu.addAction(QStringLiteral("复制选中内容"), "copy");
   copySelAct->setShortcut(QKeySequence::Copy);
   copySelAct->setEnabled(textCursor().hasSelection());
 
   // 复制当前行（右键点击位置所在行，不依赖选区）
-  QAction *copyLineAct = menu.addAction(QStringLiteral("复制当前行"));
+  QAction *copyLineAct = menu.addAction(QStringLiteral("复制当前行"), "copy");
 
   // 复制全部（行号区域独立绘制，不进入复制的文本）
-  QAction *copyAllAct = menu.addAction(QStringLiteral("复制全部"));
+  QAction *copyAllAct = menu.addAction(QStringLiteral("复制全部"), "copy");
   copyAllAct->setEnabled(!document()->isEmpty());
 
   menu.addSeparator();
-  QAction *selectAllAct = menu.addAction(QStringLiteral("全选"));
+  QAction *selectAllAct = menu.addAction(QStringLiteral("全选"), "select-all");
   selectAllAct->setShortcut(QKeySequence::SelectAll);
 
   menu.addSeparator();
-  QAction *clearAct = menu.addAction(QStringLiteral("清空输出"));
+  QAction *clearAct = menu.addAction(QStringLiteral("清空输出"), "delete");
 
   QAction *chosen = menu.exec(event->globalPos());
   if (!chosen) return;

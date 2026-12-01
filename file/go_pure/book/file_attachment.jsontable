@@ -1,0 +1,171 @@
+{
+  "table": {
+    "tableName": "file_attachment",
+    "tableComment": "私有附件和完整性校验元数据",
+    "columns": [
+      {
+        "name": "id",
+        "mysqlType": "bigint",
+        "comment": "记录主键",
+        "title": "记录主键",
+        "nullable": false,
+        "unsigned": false,
+        "isPrimary": true,
+        "isAutoInc": true
+      },
+      {
+        "name": "user_id",
+        "mysqlType": "bigint",
+        "comment": "账户ID，关联user_account.id",
+        "title": "账户ID，关联user_account.id",
+        "nullable": false,
+        "unsigned": false,
+        "isPrimary": false,
+        "isAutoInc": false
+      },
+      {
+        "name": "sync_id",
+        "mysqlType": "varchar(64)",
+        "comment": "附件独立UUID",
+        "title": "附件独立UUID",
+        "nullable": false,
+        "unsigned": false,
+        "isPrimary": false,
+        "isAutoInc": false
+      },
+      {
+        "name": "name",
+        "mysqlType": "varchar(255)",
+        "comment": "原始文件名，仅用于展示",
+        "title": "原始文件名，仅用于展示",
+        "nullable": false,
+        "unsigned": false,
+        "isPrimary": false,
+        "isAutoInc": false
+      },
+      {
+        "name": "mime",
+        "mysqlType": "varchar(128)",
+        "comment": "文件内容类型",
+        "title": "文件内容类型",
+        "nullable": false,
+        "unsigned": false,
+        "isPrimary": false,
+        "isAutoInc": false
+      },
+      {
+        "name": "size",
+        "mysqlType": "bigint",
+        "comment": "文件大小，字节",
+        "title": "文件大小，字节",
+        "nullable": false,
+        "unsigned": false,
+        "isPrimary": false,
+        "isAutoInc": false
+      },
+      {
+        "name": "checksum",
+        "mysqlType": "varchar(64)",
+        "comment": "文件内容SHA256",
+        "title": "文件内容SHA256",
+        "nullable": false,
+        "unsigned": false,
+        "isPrimary": false,
+        "isAutoInc": false
+      },
+      {
+        "name": "ready",
+        "mysqlType": "bigint",
+        "comment": "传输状态：0未完成，1已校验完成",
+        "title": "传输状态：0未完成，1已校验完成",
+        "nullable": false,
+        "unsigned": false,
+        "isPrimary": false,
+        "isAutoInc": false
+      },
+      {
+        "name": "create_ms",
+        "mysqlType": "bigint",
+        "comment": "上传完成时间，UTC毫秒",
+        "title": "上传完成时间，UTC毫秒",
+        "nullable": false,
+        "unsigned": false,
+        "isPrimary": false,
+        "isAutoInc": false
+      }
+    ],
+    "moduleDir": "file/file_attachment",
+    "indexes": [
+      {
+        "name": "uk_file_attachment_0",
+        "cols": [
+          "user_id",
+          "sync_id"
+        ],
+        "unique": true
+      }
+    ],
+    "adminQueryMode": "empty",
+    "appQuery": false,
+    "frontend": false,
+    "selColsEq": [
+      {
+        "ref": "id"
+      },
+      {
+        "ref": "user_id"
+      },
+      {
+        "ref": "sync_id"
+      },
+      {
+        "ref": "name"
+      },
+      {
+        "ref": "mime"
+      },
+      {
+        "ref": "size"
+      },
+      {
+        "ref": "checksum"
+      },
+      {
+        "ref": "ready"
+      },
+      {
+        "ref": "create_ms"
+      }
+    ],
+    "selCols": [
+      {
+        "ref": "id"
+      },
+      {
+        "ref": "user_id"
+      },
+      {
+        "ref": "sync_id"
+      },
+      {
+        "ref": "name"
+      },
+      {
+        "ref": "mime"
+      },
+      {
+        "ref": "size"
+      },
+      {
+        "ref": "checksum"
+      },
+      {
+        "ref": "ready"
+      },
+      {
+        "ref": "create_ms"
+      }
+    ],
+    "editCols": []
+  }
+}

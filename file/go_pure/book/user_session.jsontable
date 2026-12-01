@@ -1,0 +1,187 @@
+{
+  "table": {
+    "tableName": "user_session",
+    "tableComment": "PC 独立设备的持久会话",
+    "columns": [
+      {
+        "name": "id",
+        "mysqlType": "bigint",
+        "comment": "记录主键",
+        "title": "记录主键",
+        "nullable": false,
+        "unsigned": false,
+        "isPrimary": true,
+        "isAutoInc": true
+      },
+      {
+        "name": "user_id",
+        "mysqlType": "bigint",
+        "comment": "账户ID，关联user_account.id",
+        "title": "账户ID，关联user_account.id",
+        "nullable": false,
+        "unsigned": false,
+        "isPrimary": false,
+        "isAutoInc": false
+      },
+      {
+        "name": "device_id",
+        "mysqlType": "varchar(64)",
+        "comment": "客户端独立设备UUID",
+        "title": "客户端独立设备UUID",
+        "nullable": false,
+        "unsigned": false,
+        "isPrimary": false,
+        "isAutoInc": false
+      },
+      {
+        "name": "device_name",
+        "mysqlType": "varchar(128)",
+        "comment": "用户可辨识的设备名称",
+        "title": "用户可辨识的设备名称",
+        "nullable": false,
+        "unsigned": false,
+        "isPrimary": false,
+        "isAutoInc": false
+      },
+      {
+        "name": "access_hash",
+        "mysqlType": "varchar(64)",
+        "comment": "当前访问令牌SHA256摘要",
+        "title": "当前访问令牌SHA256摘要",
+        "nullable": false,
+        "unsigned": false,
+        "isPrimary": false,
+        "isAutoInc": false
+      },
+      {
+        "name": "refresh_hash",
+        "mysqlType": "varchar(64)",
+        "comment": "当前刷新令牌SHA256摘要",
+        "title": "当前刷新令牌SHA256摘要",
+        "nullable": false,
+        "unsigned": false,
+        "isPrimary": false,
+        "isAutoInc": false
+      },
+      {
+        "name": "access_expire_ms",
+        "mysqlType": "bigint",
+        "comment": "访问令牌到期时间，UTC毫秒",
+        "title": "访问令牌到期时间，UTC毫秒",
+        "nullable": false,
+        "unsigned": false,
+        "isPrimary": false,
+        "isAutoInc": false
+      },
+      {
+        "name": "refresh_expire_ms",
+        "mysqlType": "bigint",
+        "comment": "刷新令牌到期时间，UTC毫秒",
+        "title": "刷新令牌到期时间，UTC毫秒",
+        "nullable": false,
+        "unsigned": false,
+        "isPrimary": false,
+        "isAutoInc": false
+      },
+      {
+        "name": "seen_ms",
+        "mysqlType": "bigint",
+        "comment": "最近登录或刷新时间，UTC毫秒",
+        "title": "最近登录或刷新时间，UTC毫秒",
+        "nullable": false,
+        "unsigned": false,
+        "isPrimary": false,
+        "isAutoInc": false
+      },
+      {
+        "name": "revoked",
+        "mysqlType": "bigint",
+        "comment": "撤销状态：0有效，1已撤销",
+        "title": "撤销状态：0有效，1已撤销",
+        "nullable": false,
+        "unsigned": false,
+        "isPrimary": false,
+        "isAutoInc": false
+      }
+    ],
+    "moduleDir": "user/user_session",
+    "indexes": [
+      {
+        "name": "uk_user_session_0",
+        "cols": [
+          "user_id",
+          "device_id"
+        ],
+        "unique": true
+      }
+    ],
+    "adminQueryMode": "empty",
+    "appQuery": false,
+    "frontend": false,
+    "selColsEq": [
+      {
+        "ref": "id"
+      },
+      {
+        "ref": "user_id"
+      },
+      {
+        "ref": "device_id"
+      },
+      {
+        "ref": "device_name"
+      },
+      {
+        "ref": "access_hash"
+      },
+      {
+        "ref": "refresh_hash"
+      },
+      {
+        "ref": "access_expire_ms"
+      },
+      {
+        "ref": "refresh_expire_ms"
+      },
+      {
+        "ref": "seen_ms"
+      },
+      {
+        "ref": "revoked"
+      }
+    ],
+    "selCols": [
+      {
+        "ref": "id"
+      },
+      {
+        "ref": "user_id"
+      },
+      {
+        "ref": "device_id"
+      },
+      {
+        "ref": "device_name"
+      },
+      {
+        "ref": "access_hash"
+      },
+      {
+        "ref": "refresh_hash"
+      },
+      {
+        "ref": "access_expire_ms"
+      },
+      {
+        "ref": "refresh_expire_ms"
+      },
+      {
+        "ref": "seen_ms"
+      },
+      {
+        "ref": "revoked"
+      }
+    ],
+    "editCols": []
+  }
+}

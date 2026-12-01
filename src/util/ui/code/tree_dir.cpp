@@ -37,6 +37,7 @@
 #include "src/util/common/path_resolver.h"
 #include "src/util/common/util_file.h"
 #include "src/util/ui/component/aui_icon.h"
+#include "src/util/ui/component/aui_menu.h"
 #include "src/util/ui/component/aui_style.h"
 #include "src/util/ui/rename_dialog.h"
 #include "src/util/ui/setting_store.h"
@@ -1265,9 +1266,9 @@ void TreeDir::contextMenuEvent(QContextMenuEvent *event) {
   if (!item) {
     // 空白区域：[新建] [刷新] — 在根目录下新建文件/文件夹
     if (!m_rootPath.isEmpty()) {
-      QMenu menu(this);
-      QAction *newAct = menu.addAction(QString::fromUtf8(CodeConstants::UiText::kNew));
-      QAction *refreshAct = menu.addAction(QStringLiteral("刷新"));
+      AuiMenu menu(this);
+      QAction *newAct = menu.addAction(QString::fromUtf8(CodeConstants::UiText::kNew), "new");
+      QAction *refreshAct = menu.addAction(QStringLiteral("刷新"), "refresh");
       QAction *chosen = menu.exec(event->globalPos());
       if (chosen == newAct) {
         CreateMgr::createNew(m_rootPath, this);
@@ -1285,19 +1286,21 @@ void TreeDir::contextMenuEvent(QContextMenuEvent *event) {
 
   if (filePath.isEmpty()) {
     // 文件夹节点：[在文件资源管理器中显示] [新建] [重命名] [删除] [设为/取消项目] [刷新]
-    QMenu menu(this);
-    QAction *showInExplorerAct = menu.addAction(QStringLiteral("在文件资源管理器中显示"));
+    AuiMenu menu(this);
+    QAction *showInExplorerAct = menu.addAction(QStringLiteral("在文件资源管理器中显示"), "folder");
     menu.addSeparator();
-    QAction *newAct = menu.addAction(QString::fromUtf8(CodeConstants::UiText::kNew));
-    QAction *renameAct = menu.addAction(QStringLiteral("重命名"));
-    QAction *deleteAct = menu.addAction(QStringLiteral("删除"));
+    QAction *newAct = menu.addAction(QString::fromUtf8(CodeConstants::UiText::kNew), "new");
+    QAction *renameAct = menu.addAction(QStringLiteral("重命名"), "edit");
+    QAction *deleteAct = menu.addAction(QStringLiteral("删除"), "delete");
     // 项目标记：文件夹含 project.acproj 即项目根（数据源下拉框按项目过滤的依据）
     const QString dirPath = buildFolderPath(item, m_rootPath);
     const bool isProject = PathResolver::isProjectRoot(dirPath);
     QAction *projectAct =
-        menu.addAction(isProject ? QStringLiteral("取消项目") : QStringLiteral("设为项目"));
+        menu.addAction(isProject ? QStringLiteral("取消项目") : QStringLiteral("设为项目"), "check");
+    projectAct->setCheckable(true);
+    projectAct->setChecked(isProject);
     menu.addSeparator();
-    QAction *refreshAct = menu.addAction(QStringLiteral("刷新"));
+    QAction *refreshAct = menu.addAction(QStringLiteral("刷新"), "refresh");
     QAction *chosen = menu.exec(event->globalPos());
     if (chosen == showInExplorerAct) {
       UtilFile::showInExplorer(buildFolderPath(item, m_rootPath));
@@ -1341,17 +1344,18 @@ void TreeDir::contextMenuEvent(QContextMenuEvent *event) {
   }
 
   // 文件节点：[在文件资源管理器中显示] [重命名] [删除]，.ac 文件额外显示 [设为/取消启动项]
-  QMenu menu(this);
-  QAction *showInExplorerAct = menu.addAction(QStringLiteral("在文件资源管理器中显示"));
+  AuiMenu menu(this);
+  QAction *showInExplorerAct = menu.addAction(QStringLiteral("在文件资源管理器中显示"), "folder");
   menu.addSeparator();
-  QAction *renameAct = menu.addAction(QStringLiteral("重命名"));
-  QAction *deleteAct = menu.addAction(QStringLiteral("删除"));
+  QAction *renameAct = menu.addAction(QStringLiteral("重命名"), "edit");
+  QAction *deleteAct = menu.addAction(QStringLiteral("删除"), "delete");
   if (filePath.endsWith(AcFileSuffix::kAc, Qt::CaseInsensitive)) {
     menu.addSeparator();
-    if (m_startupFiles.contains(filePath))
-      menu.addAction(QStringLiteral("取消启动项"));
-    else
-      menu.addAction(QStringLiteral("设为启动项"));
+    const bool startup = m_startupFiles.contains(filePath);
+    auto *startupAct = menu.addAction(startup ? QStringLiteral("取消启动项")
+                                           : QStringLiteral("设为启动项"), "pin");
+    startupAct->setCheckable(true);
+    startupAct->setChecked(startup);
   }
   QAction *chosen = menu.exec(event->globalPos());
   if (chosen == showInExplorerAct) {

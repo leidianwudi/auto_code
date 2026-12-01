@@ -51,6 +51,8 @@
 #include "src/util/ui/component/aui_button.h"
 #include "src/util/ui/component/aui_combo_box.h"
 #include "src/util/ui/component/aui_combo_delete.h"
+#include "src/util/ui/component/aui_menu.h"
+#include "src/util/ui/component/aui_tool_button.h"
 #include "src/util/ui/component/aui_style.h"
 #include "src/util/ui/setting_store.h"
 
@@ -102,14 +104,15 @@ void MainDevUi::setupTitleBar() {
   auto *titleLayout = qobject_cast<QHBoxLayout *>(tb.titleBar->layout());
 
   // ── 文件菜单 ──
-  auto *fileMenu = new QMenu(m_titleBar);
-  m_openAction = fileMenu->addAction(QStringLiteral("打开(&O)..."));
+  auto *fileMenu = new AuiMenu(m_titleBar);
+  m_openAction = fileMenu->addAction(QStringLiteral("打开(&O)..."), "note");
   m_openAction->setShortcut(QKeySequence(QStringLiteral("Ctrl+O")));
-  m_openFolderAction = fileMenu->addAction(QStringLiteral("打开文件夹(&F)..."));
+  m_openFolderAction = fileMenu->addAction(QStringLiteral("打开文件夹(&F)..."), "folder");
   fileMenu->addSeparator();
-  m_settingsAction = fileMenu->addAction(QStringLiteral("设置(&S)..."));
+  m_settingsAction = fileMenu->addAction(QStringLiteral("设置(&S)..."), "settings");
 
-  auto *fileBtn = new QToolButton;
+  auto *fileBtn = new AuiToolButton;
+  fileBtn->setObjectName("AuiFileMenuButton");
   fileBtn->setText(QStringLiteral("文件(&F)"));
   fileBtn->setPopupMode(QToolButton::InstantPopup);
   AuiStyle::applyMenuButtonStyle(fileBtn);
@@ -119,13 +122,14 @@ void MainDevUi::setupTitleBar() {
   tb.contentInsertIndex++;
 
   // ── 视图菜单 ──
-  auto *viewMenu = new QMenu(m_titleBar);
-  m_splitAction = viewMenu->addAction(QStringLiteral("向右拆分编辑器"));
+  auto *viewMenu = new AuiMenu(m_titleBar);
+  m_splitAction = viewMenu->addAction(QStringLiteral("向右拆分编辑器"), "split");
   m_splitAction->setShortcut(QKeySequence(QStringLiteral("Ctrl+\\")));
-  m_closeAction = viewMenu->addAction(QStringLiteral("关闭标签页"));
+  m_closeAction = viewMenu->addAction(QStringLiteral("关闭标签页"), "close");
   m_closeAction->setShortcut(QKeySequence(QStringLiteral("Ctrl+W")));
 
-  auto *viewBtn = new QToolButton;
+  auto *viewBtn = new AuiToolButton;
+  viewBtn->setObjectName("AuiViewMenuButton");
   viewBtn->setText(QStringLiteral("视图(&V)"));
   viewBtn->setPopupMode(QToolButton::InstantPopup);
   AuiStyle::applyMenuButtonStyle(viewBtn);
@@ -135,12 +139,13 @@ void MainDevUi::setupTitleBar() {
   tb.contentInsertIndex++;
 
   // ── 帮助菜单 ──
-  auto *helpMenu = new QMenu(m_titleBar);
-  m_helpExampleAction = helpMenu->addAction(QStringLiteral("例子(&E)..."));
-  m_helpDocAction = helpMenu->addAction(QStringLiteral("帮助文档(&D)..."));
-  m_aboutAction = helpMenu->addAction(QStringLiteral("关于(&A)..."));
+  auto *helpMenu = new AuiMenu(m_titleBar);
+  m_helpExampleAction = helpMenu->addAction(QStringLiteral("例子(&E)..."), "code");
+  m_helpDocAction = helpMenu->addAction(QStringLiteral("帮助文档(&D)..."), "help");
+  m_aboutAction = helpMenu->addAction(QStringLiteral("关于(&A)..."), "about");
 
-  auto *helpBtn = new QToolButton;
+  auto *helpBtn = new AuiToolButton;
+  helpBtn->setObjectName("AuiHelpMenuButton");
   helpBtn->setText(QStringLiteral("帮助(&H)"));
   helpBtn->setPopupMode(QToolButton::InstantPopup);
   AuiStyle::applyMenuButtonStyle(helpBtn);

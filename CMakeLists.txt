@@ -215,6 +215,10 @@ add_library(ac_ui STATIC
     src/util/ui/component/aui_button.cpp
     src/util/ui/component/aui_icon.h
     src/util/ui/component/aui_icon.cpp
+    src/util/ui/component/aui_menu.h
+    src/util/ui/component/aui_menu.cpp
+    src/util/ui/component/aui_tool_button.h
+    src/util/ui/component/aui_tool_button.cpp
     src/util/ui/component/aui_tree.h
     src/util/ui/component/aui_tree.cpp
     src/util/ui/component/aui_combo_box.h

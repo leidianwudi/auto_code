@@ -1,0 +1,152 @@
+{
+  "table": {
+    "tableName": "sync_item",
+    "tableComment": "按类别存储的笔记阅读实体与删除标记",
+    "columns": [
+      {
+        "name": "id",
+        "mysqlType": "bigint",
+        "comment": "记录主键",
+        "title": "记录主键",
+        "nullable": false,
+        "unsigned": false,
+        "isPrimary": true,
+        "isAutoInc": true
+      },
+      {
+        "name": "user_id",
+        "mysqlType": "bigint",
+        "comment": "账户ID，关联user_account.id",
+        "title": "账户ID，关联user_account.id",
+        "nullable": false,
+        "unsigned": false,
+        "isPrimary": false,
+        "isAutoInc": false
+      },
+      {
+        "name": "sync_id",
+        "mysqlType": "varchar(64)",
+        "comment": "离线创建的实体UUID",
+        "title": "离线创建的实体UUID",
+        "nullable": false,
+        "unsigned": false,
+        "isPrimary": false,
+        "isAutoInc": false
+      },
+      {
+        "name": "kind",
+        "mysqlType": "varchar(24)",
+        "comment": "实体类型：note笔记，notebook笔记本，tag标签，book书籍，chapter章节",
+        "title": "实体类型：note笔记，notebook笔记本，tag标签，book书籍，chapter章节",
+        "nullable": false,
+        "unsigned": false,
+        "isPrimary": false,
+        "isAutoInc": false
+      },
+      {
+        "name": "version",
+        "mysqlType": "bigint",
+        "comment": "并发修改基线版本，从1递增",
+        "title": "并发修改基线版本，从1递增",
+        "nullable": false,
+        "unsigned": false,
+        "isPrimary": false,
+        "isAutoInc": false
+      },
+      {
+        "name": "deleted",
+        "mysqlType": "bigint",
+        "comment": "同步删除标记：0正常，1回收站，2永久删除",
+        "title": "同步删除标记：0正常，1回收站，2永久删除",
+        "nullable": false,
+        "unsigned": false,
+        "isPrimary": false,
+        "isAutoInc": false
+      },
+      {
+        "name": "payload",
+        "mysqlType": "longtext",
+        "comment": "版本化JSON正文和业务属性，服务端按实体类型验证",
+        "title": "版本化JSON正文和业务属性，服务端按实体类型验证",
+        "nullable": false,
+        "unsigned": false,
+        "isPrimary": false,
+        "isAutoInc": false
+      },
+      {
+        "name": "update_ms",
+        "mysqlType": "bigint",
+        "comment": "服务端更新时间，UTC毫秒",
+        "title": "服务端更新时间，UTC毫秒",
+        "nullable": false,
+        "unsigned": false,
+        "isPrimary": false,
+        "isAutoInc": false
+      }
+    ],
+    "moduleDir": "sync/sync_item",
+    "indexes": [
+      {
+        "name": "uk_sync_item_0",
+        "cols": [
+          "user_id",
+          "sync_id"
+        ],
+        "unique": true
+      }
+    ],
+    "adminQueryMode": "empty",
+    "appQuery": false,
+    "frontend": false,
+    "selColsEq": [
+      {
+        "ref": "id"
+      },
+      {
+        "ref": "user_id"
+      },
+      {
+        "ref": "sync_id"
+      },
+      {
+        "ref": "kind"
+      },
+      {
+        "ref": "version"
+      },
+      {
+        "ref": "deleted"
+      },
+      {
+        "ref": "update_ms"
+      }
+    ],
+    "selCols": [
+      {
+        "ref": "id"
+      },
+      {
+        "ref": "user_id"
+      },
+      {
+        "ref": "sync_id"
+      },
+      {
+        "ref": "kind"
+      },
+      {
+        "ref": "version"
+      },
+      {
+        "ref": "deleted"
+      },
+      {
+        "ref": "payload"
+      },
+      {
+        "ref": "update_ms"
+      }
+    ],
+    "editCols": []
+  }
+}

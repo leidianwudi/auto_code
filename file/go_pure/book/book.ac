@@ -1,0 +1,6 @@
+import { generateApiMain } from "D:/work/github/auto_code/file/crud_gin/template/main_api.ac";
+main {
+  let paths: String[] = [scriptDir() + "/user_account.jsontable", scriptDir() + "/user_session.jsontable", scriptDir() + "/user_email_code.jsontable", scriptDir() + "/sync_head.jsontable", scriptDir() + "/sync_item.jsontable", scriptDir() + "/sync_change.jsontable", scriptDir() + "/sync_operation.jsontable", scriptDir() + "/note_history.jsontable", scriptDir() + "/file_attachment.jsontable"];
+  let count: Number = generateApiMain({goBasePath: "D:/work/github/book/book_api", jsonTablePaths: paths, genGlobalEnum: false});
+  assert(count > 0, "book Go generation failed");
+}
