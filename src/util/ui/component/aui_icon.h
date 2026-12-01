@@ -37,6 +37,11 @@ public:
   /// @param size 图标像素尺寸
   static QIcon createHelpIcon(int size = 16);
 
+  /// 创建「关于」图标（圆圈 + 感叹号，颜色随主题）
+  /// 菜单、按钮等需要“关于”入口时统一使用此函数，两个项目保持同一标识。
+  /// @param size 图标像素尺寸
+  static QIcon createAboutIcon(int size = 16);
+
   /// 创建文件类型图标（纯文字样式，无底框）：
   /// ac 蓝色「A」/ json 琥珀「J」/ jsonvue 琥珀「V」/ tpl 绿色「T」，
   /// 字号大、居中铺满，颜色随深色 / 浅色主题明暗调整。

@@ -20,7 +20,8 @@ void AuiIcon::applyIcon(QAction *action, const QString &name) {
   action->setProperty("auiActionIcon", name);
   action->setIconVisibleInMenu(true);
   auto refresh = [action]() {
-    action->setIcon(createIcon(action->property("auiActionIcon").toString()));
+    const QString name = action->property("auiActionIcon").toString();
+    action->setIcon(name == "about" ? createAboutIcon() : createIcon(name));
   };
   refresh();
   // 动作可同时存在于多个菜单；每个动作只绑定一次，销毁时由 Qt 自动断开连接。
@@ -472,6 +473,31 @@ QIcon AuiIcon::createHelpIcon(int size) {
   p.setFont(f);
   p.setPen(QPen(color, 1.0));
   p.drawText(QRectF(0, 0, 16.0 * u, 16.0 * u), Qt::AlignCenter, QStringLiteral("?"));
+  p.end();
+  return QIcon(pm);
+}
+
+QIcon AuiIcon::createAboutIcon(int size) {
+  // 2x 超采样绘制再缩放，边缘更清晰
+  const int s = qMax(8, size * 2);
+  QPixmap pm(s, s);
+  pm.fill(Qt::transparent);
+  QPainter p(&pm);
+  p.setRenderHint(QPainter::Antialiasing);
+
+  const double u = 2.0;  // 缩放因子（s/size），16px 逻辑坐标系
+  const QColor color = AuiStyle::textColor();
+
+  // 圆圈（与帮助图标同风格）
+  p.setPen(QPen(color, 1.3 * u, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+  p.setBrush(Qt::NoBrush);
+  p.drawEllipse(QPointF(8.0 * u, 8.0 * u), 6.1 * u, 6.1 * u);
+
+  // 感叹号：圆点 + 竖线，与 EasyBook 的关于标识一致
+  p.setPen(QPen(color, 2.0 * u, Qt::SolidLine, Qt::RoundCap));
+  p.drawPoint(QPointF(8.0 * u, 5.0 * u));
+  p.setPen(QPen(color, 1.5 * u, Qt::SolidLine, Qt::RoundCap));
+  p.drawLine(QPointF(8.0 * u, 7.4 * u), QPointF(8.0 * u, 10.8 * u));
   p.end();
   return QIcon(pm);
 }
