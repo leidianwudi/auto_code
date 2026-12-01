@@ -88,9 +88,12 @@ void AuiToolButton::paintEvent(QPaintEvent *event) {
     int flags = Qt::AlignLeft | Qt::AlignVCenter | Qt::TextSingleLine | Qt::TextShowMnemonic;
     if (!style()->styleHint(QStyle::SH_UnderlineShortcut, &frame, this))
       flags |= Qt::TextHideMnemonic;
-    painter.drawText(
-        QRect(left, 0, available, height()), flags,
-        fontMetrics().elidedText(text(), Qt::ElideRight, available, Qt::TextShowMnemonic));
+    // elidedText 会把快捷键标记 & 计入宽度；完整文字放得下时直接绘制，避免误省略菜单名称。
+    const QString label =
+        fontMetrics().size(Qt::TextShowMnemonic, text()).width() <= available
+            ? text()
+            : fontMetrics().elidedText(text(), Qt::ElideRight, available, Qt::TextShowMnemonic);
+    painter.drawText(QRect(left, 0, available, height()), flags, label);
   }
   if (menu()) {
     const QRect arrow(width() - m_inset - kArrowSize, (height() - kArrowSize) / 2, kArrowSize,
