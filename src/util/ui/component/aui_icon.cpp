@@ -342,11 +342,11 @@ static QColor folderStrokeColor() {
 
 void AuiIcon::paintProjectGear(QPainter *painter, const QPointF &center) {
   constexpr int kTeeth = 6;            // 齿数
-  constexpr qreal kTipR = 6;           // 齿顶半径（整图标尺寸，替代文件夹图标）
-  constexpr qreal kRootR = 4.1;        // 齿根半径（齿高 1.5，圆润厚重）
+  constexpr qreal kTipR = 7.5;         // 齿顶半径（外径 15px，与 16px 文件夹/菜单图标视觉宽度一致）
+  constexpr qreal kRootR = 5.2;        // 齿根半径（齿高 2.3，圆润厚重）
   constexpr qreal kTipHalfDeg = 12.0;  // 齿顶半角（齿顶弧占 24°，齿谷 36°）
-  constexpr qreal kHoleR = 2.0;        // 中心孔半径
-  constexpr qreal kGearWidth = 1.0;    // 齿轮笔宽
+  constexpr qreal kHoleR = 2.6;        // 中心孔半径
+  constexpr qreal kGearWidth = 1.1;    // 齿轮笔宽
 
   painter->save();
   painter->setRenderHint(QPainter::Antialiasing, true);
