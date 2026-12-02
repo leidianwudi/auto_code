@@ -101,3 +101,23 @@ void AuiToolButton::paintEvent(QPaintEvent *event) {
     AuiIcon::createComboBoxDownArrow().paint(&painter, arrow, Qt::AlignCenter, mode);
   }
 }
+
+AuiPlusButton::AuiPlusButton(QWidget *parent) : QToolButton(parent) {
+  setAttribute(Qt::WA_Hover, true);
+  setAutoRaise(true);
+  // 命中区 22px，+ 字形约 11px；不设固定高度以便在窄行内垂直居中。
+  setFixedSize(22, 22);
+}
+
+void AuiPlusButton::paintEvent(QPaintEvent *event) {
+  Q_UNUSED(event)
+  QPainter painter(this);
+  painter.setRenderHint(QPainter::Antialiasing);
+  const QColor color = isEnabled() && underMouse() ? AuiStyle::textColor()
+                                                   : AuiStyle::mutedTextColor();
+  painter.setPen(QPen(color, 1.6, Qt::SolidLine, Qt::RoundCap));
+  const double center = width() / 2.0;
+  const double arm = 5.5;
+  painter.drawLine(QPointF(center - arm, center), QPointF(center + arm, center));
+  painter.drawLine(QPointF(center, center - arm), QPointF(center, center + arm));
+}

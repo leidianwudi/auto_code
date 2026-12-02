@@ -20,3 +20,15 @@ private:
   int m_height = 26;
   int m_inset = 6;
 };
+
+/// 无背景的加号按钮：不绘制悬停/按下背景框，仅 + 号本身变色（次要色 → 文字色）反馈，
+/// 用于树形分组标题等窄行内的小型“新建”入口，避免背景框被行边界裁切。
+class AuiPlusButton : public QToolButton {
+  Q_OBJECT
+public:
+  explicit AuiPlusButton(QWidget *parent = nullptr);
+
+protected:
+  /// 仅绘制 + 字形，颜色随悬停变化，无任何背景。
+  void paintEvent(QPaintEvent *event) override;
+};
