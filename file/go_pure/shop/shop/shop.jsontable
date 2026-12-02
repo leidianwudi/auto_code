@@ -144,7 +144,7 @@
         unsigned: false,
       },
       {
-        comment: '状态; 0:编辑中;1:审核中;2:正常;3:审核不通过;4:关闭',
+        comment: '状态;0:编辑中;1:审核中;2:正常;3:审核不通过;4:关闭;5:退店中;6:已注销',
         default: '0',
         isAutoInc: false,
         isPrimary: false,
@@ -306,7 +306,7 @@
       },
       {
         column: 'status',
-        comment: '状态;0:编辑中;1:审核中;2:正常;3:审核失败;4:关闭',
+        comment: '状态;0:编辑中;1:审核中;2:正常;3:审核失败;4:关闭;5:退店中;6:已注销',
         items: [
           {
             key: 'Editing',
@@ -338,6 +338,8 @@
             value: '4',
             valueType: 'number',
           },
+          { key: 'Closing', label: '退店中', value: '5', valueType: 'number' },
+          { key: 'Exited', label: '已注销', value: '6', valueType: 'number' },
         ],
       },
     ],

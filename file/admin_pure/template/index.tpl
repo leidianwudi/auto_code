@@ -81,12 +81,29 @@ ${/if}${/each}});
 ${/if}
 // 查询参数清洗：空串/空值不传给服务端（后端按字段精确匹配，传空串会查出 0 条；
 // 保留有意义的 0/false 等值）
-const cleanParams = (params: Record<string, any>) =>
-  Object.fromEntries(
+const cleanParams = (params: Record<string, any>) => {
+  const cleaned = Object.fromEntries(
     Object.entries(params).filter(
       ([, v]) => v !== "" && v !== null && v !== undefined
     )
   );
+  // 按数据库字段类型转换整数查询，保留0；空白不筛选，非法或超出安全范围时明确提示。
+${each q in queryFields}${if q.isInteger}${if q.isRange}
+  for (const key of ["${q.dataName}_min", "${q.dataName}_max"]) {
+${else}
+  for (const key of ["${q.dataName}"]) {
+${/if}
+    if (!(key in cleaned)) continue;
+    const value = String(cleaned[key]).trim();
+    if (value === "") { delete cleaned[key]; continue; }
+    if (!/^-?\d+$/.test(value) || !Number.isSafeInteger(Number(value))) {
+      throw new Error("${q.displayName}请输入有效整数");
+    }
+    cleaned[key] = Number(value);
+  }
+${/if}${/each}
+  return cleaned;
+};
 // 加载列表数据（POST ${selectUrl}，page/pageSize + 查询参数走 data）
 const loadData = async () => {
   loading.value = true;
@@ -96,8 +113,11 @@ const loadData = async () => {
       pageSize: pageSize.value,
       ...cleanParams(unref(searchParams))
     });
+    if (res?.code !== 0) throw new Error(res?.msg || "查询失败");
     dataList.value = res?.data?.list || [];
     total.value = res?.data?.total || 0;
+  } catch (error: unknown) {
+    message(error instanceof Error ? error.message : "查询失败", { type: "error" });
   } finally {
     loading.value = false;
   }

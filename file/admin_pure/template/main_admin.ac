@@ -337,7 +337,7 @@ export function qfDateFmt(ref: String, rawCols: Object[]): String {
 }
 
 /// @brief 构造查询字段对象（控件自动推导：联表 ref/外键列/全局枚举列 → select）
-/// @param relation "=" 精确与模糊 / "range" 范围
+/// @param relation "eq" 精确 / "like" 模糊 / "range" 范围
 /// @param isDate 本表时间列（调用方按 ref 推导；联表 ref 恒 false）
 /// @param dateFmt 日期格式（非时间列空串）
 export function makeQueryField(ref: String, relation: String, selLabelOf: Object, joinContext: Object,
@@ -347,8 +347,21 @@ export function makeQueryField(ref: String, relation: String, selLabelOf: Object
     dataName: qfNameOf(ref),
     displayName: qfLabelOf(ref, selLabelOf, joinContext, rawCols, aliasMeta),
     inputStyle: "text",
-    relation: (relation == "range" ? "range" : "=")
+    relation: (relation == "range" ? "range" : "="),
+    isInteger: false
   };
+  // 整数精确/范围查询必须提交JSON数字；金额小数和模糊查询仍保留字符串。
+  if (relation != "like") {
+    for (rc in rawCols) {
+      if (rc["name"] != ref) { continue; }
+      let mt: String = rc["mysqlType"];
+      if (mt == null) { mt = ""; }
+      mt = mt.toLowerCase();
+      qf["isInteger"] = mt.startsWith("bigint") || mt.startsWith("int") ||
+          mt.startsWith("tinyint") || mt.startsWith("smallint") || mt.startsWith("mediumint");
+      break;
+    }
+  }
   if (ref.indexOf(".") > 0) {
     // 联表 ref → 远程下拉（选项 = 目标表列表接口，显示列按目标表推导）
     let d: Number = ref.indexOf(".");
@@ -926,7 +939,7 @@ export function buildJsonvueFromTable(table: Object, globalEnumIdByName: Object,
       continue;
     }
     if (qc2["visible"] == false) { continue; }
-    queryFields.push(makeQueryField(r4, "eq", selLabelOf, joinContext, rawCols, geSet,
+    queryFields.push(makeQueryField(r4, "like", selLabelOf, joinContext, rawCols, geSet,
                                     fkMap, false, "", aliasMeta));
   }
 

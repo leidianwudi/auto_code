@@ -6,7 +6,7 @@
         'value',
       ],
       keyField: 'code',
-      notice: '资料期限按小时，结算等待按天。停用配置后使用系统默认值，原配置值保留。修改仅影响后续业务阶段，已有订单结算快照和资料到期时间保持原值。',
+      notice: '资料期限按小时，结算等待及退店公示按天。停用配置后使用系统默认值，原配置值保留。修改仅影响后续业务阶段，已有订单结算、资料到期时间和退店公示期限保持原快照。',
       noticeClosable: false,
       noticeType: 'info',
       saveUrl: '/api/market/base-config',

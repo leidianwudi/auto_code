@@ -1,0 +1,406 @@
+{
+  "table": {
+    "frontend": true,
+    "adminQueryMode": "read",
+    "appQuery": false,
+    "genAdd": false,
+    "genEdit": false,
+    "genDelete": false,
+    "genDetail": false,
+    "manualUpdateTime": true,
+    "selColsSort": [
+      [
+        "id",
+        "DESC"
+      ]
+    ],
+    "tableName": "shop_close_apply",
+    "modelName": "shop_close_apply",
+    "tableComment": "店铺注销申请及公示期限快照",
+    "moduleDir": "shop/shop_close_apply",
+    "columns": [
+      {
+        "name": "id",
+        "mysqlType": "bigint",
+        "comment": "申请ID",
+        "title": "申请ID",
+        "nullable": false,
+        "unsigned": false,
+        "isPrimary": true,
+        "isAutoInc": true
+      },
+      {
+        "name": "shop_id",
+        "mysqlType": "bigint",
+        "comment": "店铺ID",
+        "title": "店铺ID",
+        "nullable": false,
+        "unsigned": false,
+        "isPrimary": false,
+        "isAutoInc": false,
+        "default": "0"
+      },
+      {
+        "name": "user_id",
+        "mysqlType": "bigint",
+        "comment": "店主ID",
+        "title": "店主ID",
+        "nullable": false,
+        "unsigned": false,
+        "isPrimary": false,
+        "isAutoInc": false,
+        "default": "0"
+      },
+      {
+        "name": "request_key",
+        "mysqlType": "varchar(64)",
+        "comment": "提交幂等号",
+        "title": "提交幂等号",
+        "nullable": false,
+        "unsigned": false,
+        "isPrimary": false,
+        "isAutoInc": false,
+        "default": ""
+      },
+      {
+        "name": "reason",
+        "mysqlType": "varchar(1000)",
+        "comment": "退店原因",
+        "title": "退店原因",
+        "nullable": false,
+        "unsigned": false,
+        "isPrimary": false,
+        "isAutoInc": false,
+        "default": ""
+      },
+      {
+        "name": "status",
+        "mysqlType": "varchar(32)",
+        "comment": "退店状态",
+        "title": "退店状态",
+        "nullable": false,
+        "unsigned": false,
+        "isPrimary": false,
+        "isAutoInc": false,
+        "default": "clearing"
+      },
+      {
+        "name": "notice_days",
+        "mysqlType": "int",
+        "comment": "本次公示天数",
+        "title": "本次公示天数",
+        "nullable": false,
+        "unsigned": false,
+        "isPrimary": false,
+        "isAutoInc": false,
+        "default": "30"
+      },
+      {
+        "name": "rule_source",
+        "mysqlType": "varchar(32)",
+        "comment": "公示规则来源",
+        "title": "公示规则来源",
+        "nullable": false,
+        "unsigned": false,
+        "isPrimary": false,
+        "isAutoInc": false,
+        "default": "default"
+      },
+      {
+        "name": "notice_started_at",
+        "mysqlType": "datetime",
+        "comment": "公示开始时间",
+        "title": "公示开始时间",
+        "nullable": false,
+        "unsigned": false,
+        "isPrimary": false,
+        "isAutoInc": false
+      },
+      {
+        "name": "notice_end_at",
+        "mysqlType": "datetime",
+        "comment": "公示到期时间",
+        "title": "公示到期时间",
+        "nullable": false,
+        "unsigned": false,
+        "isPrimary": false,
+        "isAutoInc": false
+      },
+      {
+        "name": "admin_id",
+        "mysqlType": "bigint",
+        "comment": "审核人ID",
+        "title": "审核人ID",
+        "nullable": false,
+        "unsigned": false,
+        "isPrimary": false,
+        "isAutoInc": false,
+        "default": "0"
+      },
+      {
+        "name": "review_note",
+        "mysqlType": "varchar(1000)",
+        "comment": "审核说明",
+        "title": "审核说明",
+        "nullable": false,
+        "unsigned": false,
+        "isPrimary": false,
+        "isAutoInc": false,
+        "default": ""
+      },
+      {
+        "name": "reviewed_at",
+        "mysqlType": "datetime",
+        "comment": "审核时间",
+        "title": "审核时间",
+        "nullable": true,
+        "unsigned": false,
+        "isPrimary": false,
+        "isAutoInc": false
+      },
+      {
+        "name": "created_at",
+        "mysqlType": "datetime",
+        "comment": "申请时间",
+        "title": "申请时间",
+        "nullable": false,
+        "unsigned": false,
+        "isPrimary": false,
+        "isAutoInc": false,
+        "default": "CURRENT_TIMESTAMP"
+      },
+      {
+        "name": "updated_at",
+        "mysqlType": "datetime",
+        "comment": "更新时间",
+        "title": "更新时间",
+        "nullable": false,
+        "unsigned": false,
+        "isPrimary": false,
+        "isAutoInc": false,
+        "default": "CURRENT_TIMESTAMP"
+      }
+    ],
+    "indexes": [
+      {
+        "name": "uk_shop_request",
+        "cols": [
+          "shop_id",
+          "request_key"
+        ],
+        "unique": true
+      },
+      {
+        "name": "idx_status_end",
+        "cols": [
+          "status",
+          "notice_end_at",
+          "id"
+        ]
+      },
+      {
+        "name": "idx_shop_id",
+        "cols": [
+          "shop_id",
+          "id"
+        ]
+      }
+    ],
+    "selCols": [
+      {
+        "ref": "id",
+        "width": 130
+      },
+      {
+        "ref": "shop_id",
+        "width": 130
+      },
+      {
+        "ref": "user_id",
+        "width": 130
+      },
+      {
+        "ref": "reason",
+        "width": 220
+      },
+      {
+        "ref": "status",
+        "width": 130
+      },
+      {
+        "ref": "notice_days",
+        "width": 130
+      },
+      {
+        "ref": "notice_started_at",
+        "width": 180
+      },
+      {
+        "ref": "notice_end_at",
+        "width": 180
+      },
+      {
+        "ref": "admin_id",
+        "width": 130
+      },
+      {
+        "ref": "review_note",
+        "width": 220
+      },
+      {
+        "ref": "reviewed_at",
+        "width": 180
+      },
+      {
+        "ref": "created_at",
+        "width": 180
+      }
+    ],
+    "selColsEq": [
+      {
+        "ref": "shop_id"
+      },
+      {
+        "ref": "user_id"
+      },
+      {
+        "ref": "status"
+      }
+    ],
+    "selColsGap": [
+      {
+        "ref": "created_at"
+      }
+    ],
+    "editCols": [
+      {
+        "ref": "id",
+        "writable": false,
+        "editEditable": false
+      },
+      {
+        "ref": "shop_id",
+        "writable": false,
+        "editEditable": false
+      },
+      {
+        "ref": "user_id",
+        "writable": false,
+        "editEditable": false
+      },
+      {
+        "ref": "request_key",
+        "writable": false,
+        "editEditable": false
+      },
+      {
+        "ref": "reason",
+        "writable": false,
+        "editEditable": false
+      },
+      {
+        "ref": "status",
+        "writable": false,
+        "editEditable": false
+      },
+      {
+        "ref": "notice_days",
+        "writable": false,
+        "editEditable": false
+      },
+      {
+        "ref": "rule_source",
+        "writable": false,
+        "editEditable": false
+      },
+      {
+        "ref": "notice_started_at",
+        "writable": false,
+        "editEditable": false
+      },
+      {
+        "ref": "notice_end_at",
+        "writable": false,
+        "editEditable": false
+      },
+      {
+        "ref": "admin_id",
+        "writable": false,
+        "editEditable": false
+      },
+      {
+        "ref": "review_note",
+        "writable": false,
+        "editEditable": false
+      },
+      {
+        "ref": "reviewed_at",
+        "writable": false,
+        "editEditable": false
+      },
+      {
+        "ref": "created_at",
+        "writable": false,
+        "editEditable": false
+      },
+      {
+        "ref": "updated_at",
+        "writable": false,
+        "editEditable": false
+      }
+    ],
+    "enums": [
+      {
+        "column": "status",
+        "items": [
+          {
+            "key": "clearing",
+            "value": "clearing",
+            "label": "退店清理中",
+            "valueType": "string"
+          },
+          {
+            "key": "pending",
+            "value": "pending",
+            "label": "待审核",
+            "valueType": "string"
+          },
+          {
+            "key": "approved",
+            "value": "approved",
+            "label": "已注销",
+            "valueType": "string"
+          },
+          {
+            "key": "rejected",
+            "value": "rejected",
+            "label": "已驳回",
+            "valueType": "string"
+          },
+          {
+            "key": "cancelled",
+            "value": "cancelled",
+            "label": "已撤销",
+            "valueType": "string"
+          }
+        ]
+      }
+    ],
+    "apiExtPath": "@/api/shop/close",
+    "apiExtNames": [
+      "openShopClose"
+    ],
+    "buttons": [
+      {
+        "actionKey": "review",
+        "actionType": "ajax",
+        "apiName": "openShopClose",
+        "buttonType": "primary",
+        "icon": "ep:view",
+        "label": "查看退店详情",
+        "position": "row",
+        "showLabel": false
+      }
+    ]
+  }
+}

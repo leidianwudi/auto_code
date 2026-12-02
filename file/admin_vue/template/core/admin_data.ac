@@ -593,6 +593,7 @@ export function processQueryFields(rawQueryFields: Object[], columnMap: Object,
     let qf: Object = {};
     qf["displayName"] = rawQf.displayName;
     qf["dataName"] = rawQf.dataName;
+    qf["isInteger"] = (rawQf["isInteger"] == true);
 
     // 判断是否为远程下拉框
     let isSelect = false;
