@@ -1,0 +1,301 @@
+{
+  "table": {
+    "tableName": "system_check_issue",
+    "modelName": "system_check_issue",
+    "tableComment": "平台自动巡检异常明细",
+    "moduleDir": "system/system_check_issue",
+    "columns": [
+      {
+        "name": "id",
+        "mysqlType": "bigint",
+        "comment": "巡检记录主键",
+        "title": "记录ID",
+        "nullable": false,
+        "unsigned": false,
+        "isPrimary": true,
+        "isAutoInc": true
+      },
+      {
+        "name": "run_id",
+        "mysqlType": "bigint",
+        "comment": "关联system_check_run.id",
+        "title": "巡检ID",
+        "nullable": false,
+        "unsigned": false,
+        "isPrimary": false,
+        "isAutoInc": false,
+        "default": "0"
+      },
+      {
+        "name": "job_key",
+        "mysqlType": "varchar(32)",
+        "comment": "巡检类型：wallet钱包对账/runtime运行巡检",
+        "title": "巡检类型",
+        "nullable": false,
+        "unsigned": false,
+        "isPrimary": false,
+        "isAutoInc": false,
+        "default": ""
+      },
+      {
+        "name": "kind",
+        "mysqlType": "varchar(64)",
+        "comment": "异常分类，不包含秘密资料",
+        "title": "异常类型",
+        "nullable": false,
+        "unsigned": false,
+        "isPrimary": false,
+        "isAutoInc": false,
+        "default": ""
+      },
+      {
+        "name": "user_id",
+        "mysqlType": "bigint",
+        "comment": "关联用户ID，运行类异常为0",
+        "title": "用户ID",
+        "nullable": false,
+        "unsigned": false,
+        "isPrimary": false,
+        "isAutoInc": false,
+        "default": "0"
+      },
+      {
+        "name": "business_id",
+        "mysqlType": "bigint",
+        "comment": "关联业务ID，无业务引用为0",
+        "title": "业务ID",
+        "nullable": false,
+        "unsigned": false,
+        "isPrimary": false,
+        "isAutoInc": false,
+        "default": "0"
+      },
+      {
+        "name": "ledger_id",
+        "mysqlType": "bigint",
+        "comment": "关联资金流水ID，无流水引用为0",
+        "title": "流水ID",
+        "nullable": false,
+        "unsigned": false,
+        "isPrimary": false,
+        "isAutoInc": false,
+        "default": "0"
+      },
+      {
+        "name": "summary",
+        "mysqlType": "varchar(255)",
+        "comment": "异常的脱敏说明，不包含账号密码及收款资料",
+        "title": "异常说明",
+        "nullable": false,
+        "unsigned": false,
+        "isPrimary": false,
+        "isAutoInc": false,
+        "default": ""
+      },
+      {
+        "name": "created_at",
+        "mysqlType": "datetime",
+        "comment": "记录创建时间",
+        "title": "创建时间",
+        "nullable": false,
+        "unsigned": false,
+        "isPrimary": false,
+        "isAutoInc": false,
+        "default": "CURRENT_TIMESTAMP"
+      },
+      {
+        "name": "updated_at",
+        "mysqlType": "datetime",
+        "comment": "记录最后更新时间",
+        "title": "更新时间",
+        "nullable": false,
+        "unsigned": false,
+        "isPrimary": false,
+        "isAutoInc": false,
+        "default": "CURRENT_TIMESTAMP"
+      }
+    ],
+    "indexes": [
+      {
+        "name": "idx_run_id",
+        "cols": [
+          "run_id",
+          "id"
+        ],
+        "unique": false
+      }
+    ],
+    "frontend": true,
+    "adminQueryMode": "read",
+    "appQuery": false,
+    "genAdd": false,
+    "genEdit": false,
+    "genDelete": false,
+    "genDetail": false,
+    "manualUpdateTime": true,
+    "selCols": [
+      {
+        "ref": "id",
+        "width": 120
+      },
+      {
+        "ref": "run_id",
+        "width": 120
+      },
+      {
+        "ref": "job_key",
+        "width": 120
+      },
+      {
+        "ref": "kind",
+        "width": 220
+      },
+      {
+        "ref": "user_id",
+        "width": 120
+      },
+      {
+        "ref": "business_id",
+        "width": 120
+      },
+      {
+        "ref": "ledger_id",
+        "width": 120
+      },
+      {
+        "ref": "summary",
+        "width": 300
+      },
+      {
+        "ref": "created_at",
+        "width": 180
+      },
+      {
+        "ref": "updated_at",
+        "width": 180
+      }
+    ],
+    "selColsEq": [
+      {
+        "ref": "run_id"
+      },
+      {
+        "ref": "job_key"
+      },
+      {
+        "ref": "kind"
+      },
+      {
+        "ref": "user_id"
+      }
+    ],
+    "selColsSort": [
+      [
+        "id",
+        "DESC"
+      ]
+    ],
+    "editCols": [
+      {
+        "ref": "id",
+        "label": "记录ID",
+        "writable": false,
+        "editEditable": false
+      },
+      {
+        "ref": "run_id",
+        "label": "巡检ID",
+        "writable": false,
+        "editEditable": false
+      },
+      {
+        "ref": "job_key",
+        "label": "巡检类型",
+        "writable": false,
+        "editEditable": false
+      },
+      {
+        "ref": "kind",
+        "label": "异常类型",
+        "writable": false,
+        "editEditable": false
+      },
+      {
+        "ref": "user_id",
+        "label": "用户ID",
+        "writable": false,
+        "editEditable": false
+      },
+      {
+        "ref": "business_id",
+        "label": "业务ID",
+        "writable": false,
+        "editEditable": false
+      },
+      {
+        "ref": "ledger_id",
+        "label": "流水ID",
+        "writable": false,
+        "editEditable": false
+      },
+      {
+        "ref": "summary",
+        "label": "异常说明",
+        "writable": false,
+        "editEditable": false
+      },
+      {
+        "ref": "created_at",
+        "label": "创建时间",
+        "writable": false,
+        "editEditable": false
+      },
+      {
+        "ref": "updated_at",
+        "label": "更新时间",
+        "writable": false,
+        "editEditable": false
+      }
+    ],
+    "enums": [
+      {
+        "column": "kind",
+        "items": [
+          { "key": "FundBalance", "value": "fund_balance", "valueType": "string", "label": "余额分账不一致" },
+          { "key": "WithdrawFrozen", "value": "withdraw_frozen", "valueType": "string", "label": "提现冻结不一致" },
+          { "key": "PaymentAllocation", "value": "payment_allocation", "valueType": "string", "label": "支付分摊不一致" },
+          { "key": "ReceiptLedger", "value": "receipt_ledger", "valueType": "string", "label": "收款入账不一致" },
+          { "key": "WithdrawPayment", "value": "withdraw_payment", "valueType": "string", "label": "提现付款不一致" },
+          { "key": "LedgerAmount", "value": "ledger_amount", "valueType": "string", "label": "流水金额不一致" },
+          { "key": "LedgerChain", "value": "ledger_chain", "valueType": "string", "label": "流水衔接不一致" },
+          { "key": "LedgerTail", "value": "ledger_tail", "valueType": "string", "label": "最新流水与钱包不一致" },
+          { "key": "OutboxBacklog", "value": "outbox_backlog", "valueType": "string", "label": "聊天通知积压" },
+          { "key": "OutboxLease", "value": "outbox_lease", "valueType": "string", "label": "通知任务租约长期过期" },
+          { "key": "CancelOverdue", "value": "cancel_overdue", "valueType": "string", "label": "未付款订单关闭延迟" },
+          { "key": "ReceiveOverdue", "value": "receive_overdue", "valueType": "string", "label": "自动收货延迟" },
+          { "key": "SettleOverdue", "value": "settle_overdue", "valueType": "string", "label": "到期结算延迟" },
+          { "key": "SecretOverdue", "value": "secret_overdue", "valueType": "string", "label": "秘密资料清理延迟" },
+          { "key": "AssetOverdue", "value": "asset_overdue", "valueType": "string", "label": "附件草稿清理延迟" },
+          { "key": "RedisUnavailable", "value": "redis_unavailable", "valueType": "string", "label": "Redis服务不可用" }
+        ]
+      },
+      {
+        "column": "job_key",
+        "items": [
+          {
+            "key": "Wallet",
+            "value": "wallet",
+            "valueType": "string",
+            "label": "钱包对账"
+          },
+          {
+            "key": "Runtime",
+            "value": "runtime",
+            "valueType": "string",
+            "label": "运行巡检"
+          }
+        ]
+      }
+    ]
+  }
+}

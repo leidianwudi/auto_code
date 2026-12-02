@@ -78,6 +78,15 @@
     "selCols":[{"ref":"id"},{"ref":"user_id"},{"ref":"enabled"},{"ref":"version"}],
     "selColsEq":[{"ref":"user_id"}],
     "selColsSort":[["id","DESC"]],
-    "editCols":[]
+    "editCols":[],
+    "enums": [
+      {
+        "column": "enabled",
+        "items": [
+          { "key": "Off", "value": "0", "valueType": "number", "label": "关闭" },
+          { "key": "On", "value": "1", "valueType": "number", "label": "开启" }
+        ]
+      }
+    ]
   }
 }

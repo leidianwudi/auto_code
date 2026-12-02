@@ -135,6 +135,11 @@
           "available_at"
         ],
         "unique": false
+      },
+      {
+        "name": "idx_status_updated_at",
+        "cols": ["status", "updated_at", "id"],
+        "unique": false
       }
     ],
     "frontend": false,

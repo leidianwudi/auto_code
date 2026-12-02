@@ -534,6 +534,14 @@
     },
     "enums": [
       {
+        "column": "kind",
+        "items": [
+          { "key": "Topup", "value": "topup", "valueType": "string", "label": "代充" },
+          { "key": "Item", "value": "item", "valueType": "string", "label": "游戏装备" },
+          { "key": "Account", "value": "account", "valueType": "string", "label": "游戏账号" }
+        ]
+      },
+      {
         "column": "status",
         "items": [
           {

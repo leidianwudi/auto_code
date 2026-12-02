@@ -1069,6 +1069,10 @@ export function inheritQueryEnumOptions(query: Object, columns: Object[]): Objec
 ///   - 弹窗按钮级：keyPascal、字段 fieldNameCamel、select url 归一与方法小写
 ///   - 顶层：hasQueryFields/hasMoneyDisplay/hasRemoteDialogSelect/needMessageBox
 export function enrichPureTplData(tplData: Object): Object {
+  // 关闭新增、编辑和详情时，不生成不可达的编辑弹窗及保存逻辑。
+  tplData["hasFormWrite"] = (tplData["noAdd"] != true || tplData["noEdit"] != true);
+  tplData["hasRowDialog"] = (tplData["noEdit"] != true || tplData["noDetail"] != true);
+  tplData["hasWriteDialog"] = (tplData["hasFormWrite"] == true || tplData["noDetail"] != true);
   // 注意：ac 的 Object 传参是 COW 值拷贝（AcJsonValue 写时分离），函数内
   // 对 tplData 的 set 不会写回外部——必须 return tplData 并在调用点接收
   let cols: Object[] = tplData["columns"];
@@ -2013,6 +2017,7 @@ export function generateAdminMain(params: Object): Void {
         for (let fiC = 0; fiC < cLenFc; fiC = fiC + 1) {
           if (colsAllForm[fiC]["dataName"] == rForm2 && colsAllForm[fiC]["editVisible"] == true) {
             let formCol: Object = colsAllForm[fiC];
+            formCol["submitWritable"] = (ecForm2["writable"] != false);
             // 显式列表开关不接管编辑控件；仅调整表单副本，列表列保留开关标记。
             if (ecForm2["switchEditable"] == true && formCol["isBooleanEdit"] != true) {
               formCol["isBooleanSwitch"] = false;
@@ -2028,7 +2033,9 @@ export function generateAdminMain(params: Object): Void {
       let cLenFd = colsAllForm.length;
       for (let fiD = 0; fiD < cLenFd; fiD = fiD + 1) {
         if (colsAllForm[fiD]["editVisible"] == true && colsAllForm[fiD]["dataName"] != "id") {
-          formColsArr.append(colsAllForm[fiD]);
+          let fallbackFormCol: Object = colsAllForm[fiD];
+          fallbackFormCol["submitWritable"] = true;
+          formColsArr.append(fallbackFormCol);
         }
       }
     }

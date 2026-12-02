@@ -248,7 +248,12 @@ ${/if}${/if}${/if}${/each}});
 const submit = async (): Promise<boolean> => {
   const valid = await formRef.value?.validate().catch(() => false);
   if (!valid) return false;
-  await ${updateApi}({ ...form });
+  // 展示字段可以只读回显，提交仅包含元数据允许写入的列。
+  await ${updateApi}({
+    id: form.id,
+${if hasI18n}    i18n: form.i18n,
+${/if}${each col in formColumns}${if col.submitWritable}    ${col.dataName}: form.${col.dataName},
+${/if}${/each}  });
   return true;
 };
 defineExpose({ submit });

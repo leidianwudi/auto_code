@@ -14,6 +14,20 @@
       'status',
     ],
     appQuery: true,
+    apiExtPath: '@/api/shop/settlement',
+    apiExtNames: ['editShopSettlement'],
+    buttons: [
+      {
+        actionKey: 'settlement',
+        actionType: 'ajax',
+        apiName: 'editShopSettlement',
+        buttonType: 'warning',
+        icon: 'ep:timer',
+        label: '修改结算等待天数',
+        position: 'row',
+        showLabel: false,
+      },
+    ],
     columns: [
       {
         comment: '主键',
@@ -292,8 +306,14 @@
       },
       {
         column: 'status',
-        comment: '状态; 0:审核中;1:正常;2:关闭',
+        comment: '状态;0:编辑中;1:审核中;2:正常;3:审核失败;4:关闭',
         items: [
+          {
+            key: 'Editing',
+            label: '编辑中',
+            value: '0',
+            valueType: 'number',
+          },
           {
             key: 'Auditing',
             label: '审核中',
@@ -307,21 +327,15 @@
             valueType: 'number',
           },
           {
-            key: 'Closed',
-            label: '关闭',
-            value: '4',
-            valueType: 'number',
-          },
-          {
-            key: 'Editing',
-            label: '编辑中',
-            value: '0',
-            valueType: 'number',
-          },
-          {
             key: 'Failed',
             label: '审核失败',
             value: '3',
+            valueType: 'number',
+          },
+          {
+            key: 'Closed',
+            label: '关闭',
+            value: '4',
             valueType: 'number',
           },
         ],

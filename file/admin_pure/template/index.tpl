@@ -46,7 +46,8 @@ ${/if}
 ${if hasRemoteDialogSelect}
 import { http } from "@/utils/http";
 ${/if}
-import Write from "./components/write.vue";
+${if hasWriteDialog}import Write from "./components/write.vue";
+${/if}
 import { ${apiImports} } from "@/api/${apiModule}/${pageName}";
 ${if hasApiExtImport}import { ${apiExtImports} } from "${apiExtPath}";
 ${/if}${if hasTagColumns}import { tableEnumMap } from "@/api/source/table_enum";
@@ -185,6 +186,7 @@ const formatMoney = (v: any, precision: number) => {
   return num.toLocaleString('zh-CN', { minimumFractionDigits: precision, maximumFractionDigits: precision });
 };
 ${/if}
+${if hasWriteDialog}
 // ── 编辑弹窗（与 admin_vue 交互同构：write.vue 挂在弹窗内，新增/编辑/详情共用）──
 const dialogVisible = ref(false);
 const dialogTitle = ref("");
@@ -195,24 +197,19 @@ const writeRef = ref();
 
 const actionTitleMap: Record<string, string> = { add: '新增', edit: '编辑', detail: '详情' };
 
-const addAction = () => {
+${if !noAdd}const addAction = () => {
   actionType.value = 'add';
   currentRow.value = null;
   dialogTitle.value = '新增${commentTitle}';
   dialogVisible.value = true;
 };
-const rowAction = (row: any, type: string) => {
+${/if}${if hasRowDialog}const rowAction = (row: any, type: string) => {
   actionType.value = type;
   currentRow.value = row;
   dialogTitle.value = (actionTitleMap[type] ?? type) + '${commentTitle}';
   dialogVisible.value = true;
 };
-const closeDialog = () => {
-  dialogVisible.value = false;
-  actionType.value = '';
-  currentRow.value = null;
-};
-
+${/if}${if hasFormWrite}
 // 保存（write.vue 校验通过后提交；POST ${updateUrl}，无 id 新增/有 id 更新）
 const save = async () => {
   saveLoading.value = true;
@@ -230,9 +227,10 @@ const save = async () => {
   }
 };
 
+${/if}${/if}
+${if hasSwitchUpdate}
 // 开关列状态切换（POST ${updateUrl} 局部更新，完成后重载列表回显）
 const onSwitchChange = async (row: any, field: string, value: any) => {
-${if hasSwitchUpdate}
   try {
 ${if hasCustomSave}    await ${updateApi}({ ${customKeyField}: row.${customKeyField}${if customHasSwitchField}, ${customSwitchField}: value${else}, [field]: value${/if} }, "switch");
 ${else}    await ${updateApi}({ id: row.id, [field]: value });
@@ -242,8 +240,8 @@ ${/if}    message('修改成功', { type: 'success' });
   } finally {
     loadData();
   }
-${/if}
 };
+${/if}
 
 ${if !noDelete}
 // 删除（支持批量，POST ${deleteUrl} 携 { ids } 请求体）
@@ -271,6 +269,7 @@ const runCustomApi = async (api: any, id: any) => {
     message("操作成功", { type: "success" });
     loadData();
   } catch (e: any) {
+    if (e === 'cancel' || e === 'close') return;
     message(e?.message ?? "操作失败", { type: "error" });
   }
 };
@@ -542,7 +541,7 @@ ${/if}${if !noDelete}            <el-tooltip content="删除" placement="top">
             </el-tooltip>
 ${/if}${each btn in rowButtons}${if btn.hasVisibleCondition}            <template v-if="${btn.visibleExpr}">
 ${/if}${if btn.iconOnly}            <el-tooltip :content="'${btn.labelEsc}'" placement="top">
-${/if}            <el-button link size="small"${if btn.hasType} type="${btn.type}"${/if} @click="onCustomAction(row, '${btn.key}')">
+${/if}            <el-button link size="small" :aria-label="'${btn.labelEsc}'"${if btn.hasType} type="${btn.type}"${/if} @click="onCustomAction(row, '${btn.key}')">
 ${if btn.hasIcon}              <el-icon${if btn.showLabel} class="mr-1"${/if}><component :is="useRenderIcon('${btn.pureIconEsc}')" /></el-icon>${/if}${if btn.showLabel}${btn.label}${/if}
             </el-button>
 ${if btn.iconOnly}            </el-tooltip>
@@ -570,15 +569,17 @@ ${if hasPageNotice}      <el-alert :title="pageNotice" type="${pageNoticeType}" 
 ${/if}
     </div>
 
-    <!-- 编辑弹窗（write.vue：新增/编辑/详情共用，交互与 admin_vue 同构） -->
+${if hasWriteDialog}    <!-- 编辑弹窗（write.vue：新增/编辑/详情共用，交互与 admin_vue 同构） -->
     <!-- gen-dialog：内容区滚动封顶（全局规则见 src/style/index.scss），footer 按钮始终可见 -->
     <el-dialog v-model="dialogVisible" :title="dialogTitle" width="760px" destroy-on-close class="gen-dialog">
       <Write ref="writeRef" :current-row="currentRow" :action-type="actionType" />
       <template #footer>
-        <el-button v-if="actionType !== 'detail'" type="primary" :loading="saveLoading" @click="save">保存</el-button>
+${if hasFormWrite}        <el-button v-if="actionType !== 'detail'" type="primary" :loading="saveLoading" @click="save">保存</el-button>
+${/if}
         <el-button @click="dialogVisible = false">关闭</el-button>
       </template>
     </el-dialog>
+${/if}
 ${if hasDialogButtons}${each btn in dialogButtons}
     <!-- ${btn.dialogTitle} 对话框 -->
     <el-dialog v-model="${btn.key}Visible" title="${btn.dialogTitle}" width="560px" @open="on${btn.key}DialogOpen" class="gen-dialog">

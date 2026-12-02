@@ -157,6 +157,15 @@
         "editEditable": false
       }
     ],
+    "enums": [
+      {
+        "column": "target_type",
+        "items": [
+          { "key": "Goods", "value": "goods", "valueType": "string", "label": "商品" },
+          { "key": "Shop", "value": "shop", "valueType": "string", "label": "店铺" }
+        ]
+      }
+    ],
     "genAdd": false,
     "genEdit": false,
     "genDelete": false,

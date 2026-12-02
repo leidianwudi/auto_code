@@ -498,14 +498,20 @@
       {
         label: '授信额度',
         ref: 'credit_limit',
+        editEditable: false,
+        writable: false,
       },
       {
         label: '授信状态',
         ref: 'credit_enabled',
+        editEditable: false,
+        writable: false,
       },
       {
         label: '钱包版本',
         ref: 'wallet_version',
+        editEditable: false,
+        writable: false,
       },
     ],
     enums: [

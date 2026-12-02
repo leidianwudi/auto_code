@@ -1,0 +1,423 @@
+{
+  "table": {
+    "tableName": "system_check_run",
+    "modelName": "system_check_run",
+    "tableComment": "平台自动巡检执行记录",
+    "moduleDir": "system/system_check_run",
+    "columns": [
+      {
+        "name": "id",
+        "mysqlType": "bigint",
+        "comment": "巡检记录主键",
+        "title": "记录ID",
+        "nullable": false,
+        "unsigned": false,
+        "isPrimary": true,
+        "isAutoInc": true
+      },
+      {
+        "name": "job_key",
+        "mysqlType": "varchar(32)",
+        "comment": "巡检类型：wallet钱包对账/runtime运行巡检",
+        "title": "巡检类型",
+        "nullable": false,
+        "unsigned": false,
+        "isPrimary": false,
+        "isAutoInc": false,
+        "default": ""
+      },
+      {
+        "name": "run_key",
+        "mysqlType": "varchar(64)",
+        "comment": "同类周期任务的唯一编号",
+        "title": "任务编号",
+        "nullable": false,
+        "unsigned": false,
+        "isPrimary": false,
+        "isAutoInc": false,
+        "default": ""
+      },
+      {
+        "name": "status",
+        "mysqlType": "varchar(16)",
+        "comment": "执行状态：processing运行/passed通过/attention有异常/failed执行失败",
+        "title": "状态",
+        "nullable": false,
+        "unsigned": false,
+        "isPrimary": false,
+        "isAutoInc": false,
+        "default": ""
+      },
+      {
+        "name": "attempts",
+        "mysqlType": "bigint",
+        "comment": "任务认领次数，作为并发写入版本",
+        "title": "尝试次数",
+        "nullable": false,
+        "unsigned": false,
+        "isPrimary": false,
+        "isAutoInc": false,
+        "default": "0"
+      },
+      {
+        "name": "upper_id",
+        "mysqlType": "bigint",
+        "comment": "本次扫描用户ID上限",
+        "title": "扫描上限",
+        "nullable": false,
+        "unsigned": false,
+        "isPrimary": false,
+        "isAutoInc": false,
+        "default": "0"
+      },
+      {
+        "name": "last_id",
+        "mysqlType": "bigint",
+        "comment": "已持久化完成的用户ID游标",
+        "title": "扫描进度",
+        "nullable": false,
+        "unsigned": false,
+        "isPrimary": false,
+        "isAutoInc": false,
+        "default": "0"
+      },
+      {
+        "name": "checked_count",
+        "mysqlType": "bigint",
+        "comment": "本次累计核对对象数",
+        "title": "核对数量",
+        "nullable": false,
+        "unsigned": false,
+        "isPrimary": false,
+        "isAutoInc": false,
+        "default": "0"
+      },
+      {
+        "name": "issue_count",
+        "mysqlType": "bigint",
+        "comment": "本次发现异常数量",
+        "title": "异常数量",
+        "nullable": false,
+        "unsigned": false,
+        "isPrimary": false,
+        "isAutoInc": false,
+        "default": "0"
+      },
+      {
+        "name": "started_at",
+        "mysqlType": "datetime",
+        "comment": "首次执行时间",
+        "title": "开始时间",
+        "nullable": false,
+        "unsigned": false,
+        "isPrimary": false,
+        "isAutoInc": false,
+        "default": "CURRENT_TIMESTAMP"
+      },
+      {
+        "name": "finished_at",
+        "mysqlType": "datetime",
+        "comment": "本次执行结束时间",
+        "title": "结束时间",
+        "nullable": true,
+        "unsigned": false,
+        "isPrimary": false,
+        "isAutoInc": false
+      },
+      {
+        "name": "lease_until",
+        "mysqlType": "datetime",
+        "comment": "任务认领租约截止时间",
+        "title": "租约截止",
+        "nullable": true,
+        "unsigned": false,
+        "isPrimary": false,
+        "isAutoInc": false
+      },
+      {
+        "name": "next_retry_at",
+        "mysqlType": "datetime",
+        "comment": "失败任务允许再次执行的时间",
+        "title": "重试时间",
+        "nullable": true,
+        "unsigned": false,
+        "isPrimary": false,
+        "isAutoInc": false
+      },
+      {
+        "name": "summary",
+        "mysqlType": "varchar(255)",
+        "comment": "执行结果的脱敏摘要",
+        "title": "结果说明",
+        "nullable": false,
+        "unsigned": false,
+        "isPrimary": false,
+        "isAutoInc": false,
+        "default": ""
+      },
+      {
+        "name": "created_at",
+        "mysqlType": "datetime",
+        "comment": "记录创建时间",
+        "title": "创建时间",
+        "nullable": false,
+        "unsigned": false,
+        "isPrimary": false,
+        "isAutoInc": false,
+        "default": "CURRENT_TIMESTAMP"
+      },
+      {
+        "name": "updated_at",
+        "mysqlType": "datetime",
+        "comment": "记录最后更新时间",
+        "title": "更新时间",
+        "nullable": false,
+        "unsigned": false,
+        "isPrimary": false,
+        "isAutoInc": false,
+        "default": "CURRENT_TIMESTAMP"
+      }
+    ],
+    "indexes": [
+      {
+        "name": "uk_job_run",
+        "cols": [
+          "job_key",
+          "run_key"
+        ],
+        "unique": true
+      },
+      {
+        "name": "idx_job_id",
+        "cols": [
+          "job_key",
+          "id"
+        ],
+        "unique": false
+      },
+      {
+        "name": "idx_job_status_updated_at",
+        "cols": ["job_key", "status", "updated_at", "id"],
+        "unique": false
+      }
+    ],
+    "frontend": true,
+    "adminQueryMode": "read",
+    "appQuery": false,
+    "genAdd": false,
+    "genEdit": false,
+    "genDelete": false,
+    "genDetail": false,
+    "manualUpdateTime": true,
+    "selCols": [
+      {
+        "ref": "id",
+        "width": 120
+      },
+      {
+        "ref": "job_key",
+        "width": 120
+      },
+      {
+        "ref": "run_key",
+        "width": 120
+      },
+      {
+        "ref": "status",
+        "width": 120
+      },
+      {
+        "ref": "attempts",
+        "width": 120
+      },
+      {
+        "ref": "checked_count",
+        "width": 120
+      },
+      {
+        "ref": "issue_count",
+        "width": 120
+      },
+      {
+        "ref": "started_at",
+        "width": 180
+      },
+      {
+        "ref": "finished_at",
+        "width": 180
+      },
+      {
+        "ref": "summary",
+        "width": 300
+      },
+      {
+        "ref": "created_at",
+        "width": 180
+      },
+      {
+        "ref": "updated_at",
+        "width": 180
+      }
+    ],
+    "selColsEq": [
+      {
+        "ref": "job_key"
+      },
+      {
+        "ref": "status"
+      }
+    ],
+    "selColsSort": [
+      [
+        "id",
+        "DESC"
+      ]
+    ],
+    "editCols": [
+      {
+        "ref": "id",
+        "label": "记录ID",
+        "writable": false,
+        "editEditable": false
+      },
+      {
+        "ref": "job_key",
+        "label": "巡检类型",
+        "writable": false,
+        "editEditable": false
+      },
+      {
+        "ref": "run_key",
+        "label": "任务编号",
+        "writable": false,
+        "editEditable": false
+      },
+      {
+        "ref": "status",
+        "label": "状态",
+        "writable": false,
+        "editEditable": false
+      },
+      {
+        "ref": "attempts",
+        "label": "尝试次数",
+        "writable": false,
+        "editEditable": false
+      },
+      {
+        "ref": "upper_id",
+        "label": "扫描上限",
+        "writable": false,
+        "editEditable": false
+      },
+      {
+        "ref": "last_id",
+        "label": "扫描进度",
+        "writable": false,
+        "editEditable": false
+      },
+      {
+        "ref": "checked_count",
+        "label": "核对数量",
+        "writable": false,
+        "editEditable": false
+      },
+      {
+        "ref": "issue_count",
+        "label": "异常数量",
+        "writable": false,
+        "editEditable": false
+      },
+      {
+        "ref": "started_at",
+        "label": "开始时间",
+        "writable": false,
+        "editEditable": false
+      },
+      {
+        "ref": "finished_at",
+        "label": "结束时间",
+        "writable": false,
+        "editEditable": false
+      },
+      {
+        "ref": "lease_until",
+        "label": "租约截止",
+        "writable": false,
+        "editEditable": false
+      },
+      {
+        "ref": "next_retry_at",
+        "label": "重试时间",
+        "writable": false,
+        "editEditable": false
+      },
+      {
+        "ref": "summary",
+        "label": "结果说明",
+        "writable": false,
+        "editEditable": false
+      },
+      {
+        "ref": "created_at",
+        "label": "创建时间",
+        "writable": false,
+        "editEditable": false
+      },
+      {
+        "ref": "updated_at",
+        "label": "更新时间",
+        "writable": false,
+        "editEditable": false
+      }
+    ],
+    "enums": [
+      {
+        "column": "job_key",
+        "items": [
+          {
+            "key": "Wallet",
+            "value": "wallet",
+            "valueType": "string",
+            "label": "钱包对账"
+          },
+          {
+            "key": "Runtime",
+            "value": "runtime",
+            "valueType": "string",
+            "label": "运行巡检"
+          }
+        ]
+      },
+      {
+        "column": "status",
+        "items": [
+          {
+            "key": "Processing",
+            "value": "processing",
+            "valueType": "string",
+            "label": "运行中"
+          },
+          {
+            "key": "Passed",
+            "value": "passed",
+            "valueType": "string",
+            "label": "通过"
+          },
+          {
+            "key": "Attention",
+            "value": "attention",
+            "valueType": "string",
+            "label": "有异常"
+          },
+          {
+            "key": "Failed",
+            "value": "failed",
+            "valueType": "string",
+            "label": "执行失败"
+          }
+        ]
+      }
+    ]
+  }
+}

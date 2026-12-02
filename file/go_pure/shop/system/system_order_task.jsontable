@@ -1,0 +1,336 @@
+{
+  "table": {
+    "tableName": "system_order_task",
+    "modelName": "system_order_task",
+    "tableComment": "订单到期任务执行与重试记录",
+    "moduleDir": "system/system_order_task",
+    "columns": [
+      {
+        "name": "id",
+        "mysqlType": "bigint",
+        "title": "记录ID",
+        "comment": "任务主键",
+        "nullable": false,
+        "unsigned": false,
+        "isPrimary": true,
+        "isAutoInc": true
+      },
+      {
+        "name": "order_id",
+        "mysqlType": "bigint",
+        "title": "订单ID",
+        "comment": "关联trade_order.id",
+        "nullable": false,
+        "unsigned": false,
+        "isPrimary": false,
+        "isAutoInc": false,
+        "default": "0"
+      },
+      {
+        "name": "action",
+        "mysqlType": "varchar(16)",
+        "title": "任务类型",
+        "comment": "自动任务：cancel关闭/receive收货/settle结算",
+        "nullable": false,
+        "unsigned": false,
+        "isPrimary": false,
+        "isAutoInc": false,
+        "default": ""
+      },
+      {
+        "name": "status",
+        "mysqlType": "varchar(16)",
+        "title": "状态",
+        "comment": "处理状态：processing处理中/retry待重试/blocked待人工处理/done已结束",
+        "nullable": false,
+        "unsigned": false,
+        "isPrimary": false,
+        "isAutoInc": false,
+        "default": ""
+      },
+      {
+        "name": "attempts",
+        "mysqlType": "int",
+        "title": "尝试次数",
+        "comment": "自上次人工重试以来的执行次数",
+        "nullable": false,
+        "unsigned": false,
+        "isPrimary": false,
+        "isAutoInc": false,
+        "default": "0"
+      },
+      {
+        "name": "next_retry_at",
+        "mysqlType": "datetime",
+        "title": "重试时间",
+        "comment": "自动重试的最早执行时间",
+        "nullable": true,
+        "unsigned": false,
+        "isPrimary": false,
+        "isAutoInc": false,
+      },
+      {
+        "name": "lease_until",
+        "mysqlType": "datetime",
+        "title": "租约截止",
+        "comment": "任务执行租约截止时间，防止多实例重复认领",
+        "nullable": true,
+        "unsigned": false,
+        "isPrimary": false,
+        "isAutoInc": false,
+      },
+      {
+        "name": "summary",
+        "mysqlType": "varchar(255)",
+        "title": "结果说明",
+        "comment": "脱敏处理结果，不保存秘密或原始数据库错误",
+        "nullable": false,
+        "unsigned": false,
+        "isPrimary": false,
+        "isAutoInc": false,
+        "default": ""
+      },
+      {
+        "name": "created_at",
+        "mysqlType": "datetime",
+        "title": "创建时间",
+        "comment": "任务创建时间",
+        "nullable": false,
+        "unsigned": false,
+        "isPrimary": false,
+        "isAutoInc": false,
+        "default": "CURRENT_TIMESTAMP"
+      },
+      {
+        "name": "updated_at",
+        "mysqlType": "datetime",
+        "title": "更新时间",
+        "comment": "任务状态最后变更时间",
+        "nullable": false,
+        "unsigned": false,
+        "isPrimary": false,
+        "isAutoInc": false,
+        "default": "CURRENT_TIMESTAMP"
+      }
+    ],
+    "indexes": [
+      {
+        "name": "uk_order_action",
+        "cols": [
+          "order_id",
+          "action"
+        ],
+        "unique": true
+      },
+      {
+        "name": "idx_task_status_time",
+        "cols": [
+          "status",
+          "updated_at"
+        ],
+        "unique": false
+      }
+    ],
+    "frontend": true,
+    "adminQueryMode": "read",
+    "appQuery": false,
+    "genAdd": false,
+    "genEdit": false,
+    "genDelete": false,
+    "genDetail": false,
+    "manualUpdateTime": true,
+    "selCols": [
+      {
+        "ref": "id",
+        "width": 120
+      },
+      {
+        "ref": "order_id",
+        "width": 120
+      },
+      {
+        "ref": "action",
+        "width": 120
+      },
+      {
+        "ref": "status",
+        "width": 120
+      },
+      {
+        "ref": "attempts",
+        "width": 120
+      },
+      {
+        "ref": "next_retry_at",
+        "width": 180
+      },
+      {
+        "ref": "lease_until",
+        "width": 180
+      },
+      {
+        "ref": "summary",
+        "width": 300
+      },
+      {
+        "ref": "created_at",
+        "width": 180
+      },
+      {
+        "ref": "updated_at",
+        "width": 180
+      }
+    ],
+    "selColsEq": [
+      {
+        "ref": "order_id"
+      },
+      {
+        "ref": "action"
+      },
+      {
+        "ref": "status"
+      }
+    ],
+    "selColsSort": [
+      [
+        "id",
+        "DESC"
+      ]
+    ],
+    "editCols": [
+      {
+        "ref": "id",
+        "label": "记录ID",
+        "writable": false,
+        "editEditable": false
+      },
+      {
+        "ref": "order_id",
+        "label": "订单ID",
+        "writable": false,
+        "editEditable": false
+      },
+      {
+        "ref": "action",
+        "label": "任务类型",
+        "writable": false,
+        "editEditable": false
+      },
+      {
+        "ref": "status",
+        "label": "状态",
+        "writable": false,
+        "editEditable": false
+      },
+      {
+        "ref": "attempts",
+        "label": "尝试次数",
+        "writable": false,
+        "editEditable": false
+      },
+      {
+        "ref": "next_retry_at",
+        "label": "重试时间",
+        "writable": false,
+        "editEditable": false
+      },
+      {
+        "ref": "lease_until",
+        "label": "租约截止",
+        "writable": false,
+        "editEditable": false
+      },
+      {
+        "ref": "summary",
+        "label": "结果说明",
+        "writable": false,
+        "editEditable": false
+      },
+      {
+        "ref": "created_at",
+        "label": "创建时间",
+        "writable": false,
+        "editEditable": false
+      },
+      {
+        "ref": "updated_at",
+        "label": "更新时间",
+        "writable": false,
+        "editEditable": false
+      }
+    ],
+    "enums": [
+      {
+        "column": "action",
+        "items": [
+          {
+            "key": "cancel",
+            "value": "cancel",
+            "valueType": "string",
+            "label": "自动关单"
+          },
+          {
+            "key": "receive",
+            "value": "receive",
+            "valueType": "string",
+            "label": "自动收货"
+          },
+          {
+            "key": "settle",
+            "value": "settle",
+            "valueType": "string",
+            "label": "到期结算"
+          }
+        ]
+      },
+      {
+        "column": "status",
+        "items": [
+          {
+            "key": "processing",
+            "value": "processing",
+            "valueType": "string",
+            "label": "处理中"
+          },
+          {
+            "key": "retry",
+            "value": "retry",
+            "valueType": "string",
+            "label": "待重试"
+          },
+          {
+            "key": "blocked",
+            "value": "blocked",
+            "valueType": "string",
+            "label": "待人工处理"
+          },
+          {
+            "key": "done",
+            "value": "done",
+            "valueType": "string",
+            "label": "已结束"
+          }
+        ]
+      }
+    ],
+    "apiExtNames": [
+      "retryOrderTask"
+    ],
+    "apiExtPath": "@/api/system/order_task_actions",
+    "buttons": [
+      {
+        "actionKey": "retry",
+        "actionType": "confirm",
+        "apiName": "retryOrderTask",
+        "buttonType": "warning",
+        "confirmText": "确认已检查异常原因并重新开放此任务？仍由服务端按订单当前状态执行。",
+        "label": "重新开放",
+        "position": "row",
+        "showLabel": true,
+        "visibleField": "status",
+        "visibleValue": "blocked"
+      }
+    ]
+  }
+}
