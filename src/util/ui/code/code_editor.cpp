@@ -1030,7 +1030,7 @@ void CodeEditor::mouseMoveEvent(QMouseEvent *event) {
 
   if (m_validationMode == NoValidation) return;
 
-  QTextCursor cursor = cursorForPosition(event->pos());
+  QTextCursor cursor = cursorForPosition(event->position().toPoint());
   int pos = cursor.position();
 
   // ── 统一的光标样式：悬停手形与 Ctrl+点击跳转共用 navigationTargetAt ──
@@ -1120,7 +1120,7 @@ void CodeEditor::mousePressEvent(QMouseEvent *event) {
 void CodeEditor::mouseReleaseEvent(QMouseEvent *event) {
   // Ctrl+点击跳转
   if (event->button() == Qt::LeftButton && (event->modifiers() & Qt::ControlModifier)) {
-    QTextCursor cursor = cursorForPosition(event->pos());
+    QTextCursor cursor = cursorForPosition(event->position().toPoint());
     int pos = cursor.position();
 
     // ── JSON 模式：Ctrl+点击属性 → 跳转到 schema 中对应字段 ──

@@ -305,8 +305,8 @@ void TreeDir::applyFontFromSetting() {
 
 void TreeDir::mousePressEvent(QMouseEvent *event) {
   if (event->button() == Qt::LeftButton) {
-    m_pressItem = itemAt(event->pos());
-    m_pressPos = event->pos();
+    m_pressItem = itemAt(event->position().toPoint());
+    m_pressPos = event->position().toPoint();
   } else {
     m_pressItem = nullptr;
   }
@@ -316,7 +316,7 @@ void TreeDir::mousePressEvent(QMouseEvent *event) {
 void TreeDir::mouseMoveEvent(QMouseEvent *event) {
   // 左键按住且移动超过拖拽阈值时启动文件拖拽
   if (m_pressItem && (event->buttons() & Qt::LeftButton) &&
-      (event->pos() - m_pressPos).manhattanLength() >= QApplication::startDragDistance()) {
+      (event->position().toPoint() - m_pressPos).manhattanLength() >= QApplication::startDragDistance()) {
     QTreeWidgetItem *item = m_pressItem;
     m_pressItem = nullptr;
     startFileDrag(item);
@@ -361,7 +361,7 @@ void TreeDir::dragEnterEvent(QDragEnterEvent *event) {
 /// 拖拽事件坐标 → 视口坐标（QDropEvent::pos 相对 TreeDir，itemAt 需要视口坐标）
 static QPoint dropViewportPos(const QDropEvent *event, const QTreeWidget *view) {
   if (!event || !view || !view->viewport()) return QPoint();
-  return view->viewport()->mapFromParent(event->pos());
+  return view->viewport()->mapFromParent(event->position().toPoint());
 }
 
 void TreeDir::dragMoveEvent(QDragMoveEvent *event) {
@@ -468,7 +468,7 @@ bool TreeDir::resolveDropTarget(const QString &srcPath, QTreeWidgetItem *target,
 // ============================================================================
 
 void TreeDir::mouseReleaseEvent(QMouseEvent *event) {
-  QTreeWidgetItem *item = itemAt(event->pos());
+  QTreeWidgetItem *item = itemAt(event->position().toPoint());
   m_lastClickOnCheckbox = false;
 
   // 仅当节点真正可勾选（调用过 setCheckState，即 CheckStateRole 有效）时，
@@ -1537,7 +1537,7 @@ bool TreeDir::viewportEvent(QEvent *event) {
   // m_hoverItem，供 ModifiedFileDelegate 对整行（含左右空白区）做悬停高亮。
   if (event->type() == QEvent::MouseMove) {
     auto *me = static_cast<QMouseEvent *>(event);
-    QTreeWidgetItem *hover = itemAt(me->pos());
+    QTreeWidgetItem *hover = itemAt(me->position().toPoint());
     if (hover != m_hoverItem) {
       if (m_hoverItem) repaintRow(m_hoverItem);
       m_hoverItem = hover;

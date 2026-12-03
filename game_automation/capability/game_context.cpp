@@ -285,6 +285,8 @@ QJsonObject GameContext::findTemplate(const QJsonObject &args, bool all) {
 QJsonObject GameContext::detect(const QJsonObject &args, bool cached) {
   checkpoint();
 #ifndef GAME_WITH_VISION
+  Q_UNUSED(args);
+  Q_UNUSED(cached);
   throw Error(ExitEnvironment, "environment", "Vision backend is not included in this build");
 #else
   if (frame.bgra.isEmpty()) throw Error(ExitScript, "script", "capture is required before detect");

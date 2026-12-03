@@ -39,14 +39,14 @@ protected:
       QGraphicsView::mousePressEvent(event);
       return;
     }
-    m_start = mapToScene(event->pos());
+    m_start = mapToScene(event->position().toPoint());
     if (!m_rect) m_rect = m_scene.addRect({}, QPen(AuiStyle::textColor(), 1));
     m_dragging = true;
   }
   void mouseMoveEvent(QMouseEvent *event) override {
     if (m_dragging)
       m_rect->setRect(
-          QRectF(m_start, mapToScene(event->pos())).normalized().intersected(m_scene.sceneRect()));
+          QRectF(m_start, mapToScene(event->position().toPoint())).normalized().intersected(m_scene.sceneRect()));
     else
       QGraphicsView::mouseMoveEvent(event);
   }

@@ -64,14 +64,14 @@ DraggableTabBar::DraggableTabBar(QWidget *parent) : AuiCodeTabBar(parent) {
 
 void DraggableTabBar::mousePressEvent(QMouseEvent *event) {
   if (event->button() == Qt::RightButton) {
-    int index = tabAt(event->pos());
+    int index = tabAt(event->position().toPoint());
     if (index >= 0) {
       QMenu menu(this);
       QAction *showInExplorerAct = menu.addAction(QStringLiteral("在文件资源管理器中显示"));
       menu.addSeparator();
       QAction *closeOthers = menu.addAction(QStringLiteral("关闭其它"));
       QAction *closeAll = menu.addAction(QStringLiteral("关闭全部"));
-      QAction *chosen = menu.exec(event->globalPos());
+      QAction *chosen = menu.exec(event->globalPosition().toPoint());
       if (chosen == showInExplorerAct) {
         auto *tw = qobject_cast<QTabWidget *>(parentWidget());
         if (tw) {
@@ -88,10 +88,10 @@ void DraggableTabBar::mousePressEvent(QMouseEvent *event) {
   }
   if (event->button() == Qt::LeftButton) {
     // 关闭按钮点击由基类（自绘关闭区）处理
-    if (handleClosePress(event->pos())) return;
-    const int index = tabAt(event->pos());
+    if (handleClosePress(event->position().toPoint())) return;
+    const int index = tabAt(event->position().toPoint());
     m_pressedIndex = index;
-    m_dragStartPos = event->pos();
+    m_dragStartPos = event->position().toPoint();
   }
   QTabBar::mousePressEvent(event);
 }
@@ -102,7 +102,7 @@ void DraggableTabBar::mouseMoveEvent(QMouseEvent *event) {
     return;
   }
 
-  if ((event->pos() - m_dragStartPos).manhattanLength() < QApplication::startDragDistance()) {
+  if ((event->position().toPoint() - m_dragStartPos).manhattanLength() < QApplication::startDragDistance()) {
     AuiCodeTabBar::mouseMoveEvent(event);
     return;
   }
@@ -122,7 +122,7 @@ void DraggableTabBar::mouseMoveEvent(QMouseEvent *event) {
   QPixmap px = grab(tabRect(m_pressedIndex));
   if (!px.isNull()) {
     drag->setPixmap(px);
-    drag->setHotSpot(event->pos() - tabRect(m_pressedIndex).topLeft());
+    drag->setHotSpot(event->position().toPoint() - tabRect(m_pressedIndex).topLeft());
   }
 
   if (drag->exec(Qt::MoveAction) != Qt::MoveAction) {

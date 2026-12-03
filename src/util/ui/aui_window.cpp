@@ -109,10 +109,9 @@ public:
     if (eventType != QByteArrayLiteral("windows_generic_MSG")) return false;
     auto *msg = static_cast<MSG *>(message);
     if (!msg) return false;
-    // 窗口尚未创建原生句柄时不主动创建（避免构造期提前落地 HWND）；
-    // 创建后 winId() 只是读取现成句柄，无需缓存。
-    if (!m_window->testAttribute(Qt::WA_WState_Created)) return false;
-    if (msg->hwnd != reinterpret_cast<HWND>(m_window->winId())) return false;
+    // internalWinId() 只读取已存在的原生句柄、不会创建窗口；未创建时为空直接放行
+    const HWND hwnd = reinterpret_cast<HWND>(m_window->internalWinId());
+    if (!hwnd || msg->hwnd != hwnd) return false;
     // 标题栏拖拽由 TitleBarDragFilter（Qt 事件）负责，这里只做边框与绘制抑制
     return AuiWindow::handleNativeEvent(m_window, nullptr, eventType, message, result);
   }

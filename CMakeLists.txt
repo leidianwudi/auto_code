@@ -233,6 +233,11 @@ add_library(ac_ui STATIC
     src/ui/json_source/table_import_dialog.cpp
     src/ui/json_source/json_table_designer.h
     src/ui/json_source/json_table_designer.cpp
+    src/ui/json_source/json_table_designer_columns.cpp
+    src/ui/json_source/json_table_designer_view.cpp
+    src/ui/json_source/json_table_designer_joins.cpp
+    src/ui/json_source/json_table_designer_config.cpp
+    src/ui/json_source/json_table_designer_ddl.cpp
     src/ui/json_source/admin_page_widget.h
     src/ui/json_source/admin_page_widget.cpp
     src/ui/json_source/json_table_editor.h

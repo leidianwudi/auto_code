@@ -101,10 +101,9 @@ double numericComboValue(const QComboBox *combo, double fallback) {
 
 QPushButton *makeCompactButton(const QString &text, QWidget *parent) {
   auto *btn = new QPushButton(text, parent);
-  // 样式表固化创建时的主题色：浅色启动后切深色会残留白底（深色下"白按钮"）。
-  // 与 AuiButton::bindThemeAwareIcon 相同的跟随模式——主题/颜色变化时用当前色重建，
-  // 以按钮为上下文对象，按钮销毁时自动断连。
-  auto apply = [btn]() {
+  // 样式表固化创建时的主题色：统一走 AuiStyle::bindThemeRefresh 绑定重建，
+  // 否则浅色启动后切深色会残留白底（深色下"白按钮"）。
+  AuiStyle::bindThemeRefresh(btn, [btn]() {
     btn->setStyleSheet(
         QStringLiteral("QPushButton { background: %1; border: 1px solid %2; border-radius: 3px;"
                        "  padding: 2px 6px; font-size: 12px;"
@@ -113,10 +112,7 @@ QPushButton *makeCompactButton(const QString &text, QWidget *parent) {
                        "QPushButton:disabled { color: %4; background: %1; }")
             .arg(AuiStyle::background().name(), AuiStyle::borderColor().name(),
                  AuiStyle::hoverBackground().name(), AuiStyle::mutedTextColor().name()));
-  };
-  apply();
-  QObject::connect(&SettingStore::ins(), &SettingStore::themeChanged, btn, apply);
-  QObject::connect(&SettingStore::ins(), &SettingStore::colorsChanged, btn, apply);
+  });
   return btn;
 }
 

@@ -279,16 +279,12 @@ GameDevUi::GameDevUi(QWidget *parent) : QMainWindow(parent) {
   // 主题切换：窗口级样式表与标题栏统一走 AuiWindow::refreshWindowTheme
   // （与主窗口/对话框同一套逻辑，含标题栏背景、菜单按钮、窗口控制图标、AC 图标），
   // 工具栏与日志面板这些本窗口特有控件由 applyStyle 刷新。
-  // 注意：窗口级样式表在 setupFramelessWindow 时固化，必须重建，
-  // 否则切到浅色后整个标题栏仍是被旧深色样式表压着的深色。
-  applyStyle();
-  auto restyle = [this] {
+  // 注意：窗口级样式表在 setupFramelessWindow 时固化，必须重建；统一由
+  // AuiStyle::bindThemeRefresh 绑定，避免漏接 themeChanged/colorsChanged。
+  AuiStyle::bindThemeRefresh(this, [this] {
     AuiWindow::refreshWindowTheme(this);
     applyStyle();
-  };
-  connect(&SettingStore::ins(), &SettingStore::themeChanged, this, restyle);
-  // 自定义颜色覆盖同样会改变窗口级样式表与标题栏的取色，需一并重建
-  connect(&SettingStore::ins(), &SettingStore::colorsChanged, this, restyle);
+  });
   QSettings state("AutoCode", "GameTest");
   restoreGeometry(state.value(SettingsKeys::kGeometry).toByteArray());
   m_splitter->restoreState(state.value(SettingsKeys::kSplitter).toByteArray());
@@ -1055,6 +1051,12 @@ bool GameDevUi::exportAnnotations(const QString &directory, const QString &split
 }
 
 void GameDevUi::closeEvent(QCloseEvent *event) {
+  // 与代码生成窗口一致：关闭前统一确认，防止误点关闭按钮直接退出
+  if (!AuiMessageBox::confirm(this, QStringLiteral("关闭确认"),
+                              QStringLiteral("您是否要关闭游戏测试工作区？"))) {
+    event->ignore();
+    return;
+  }
   if (!resolveUnsaved()) {
     event->ignore();
     return;

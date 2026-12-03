@@ -124,11 +124,11 @@ bool AuiComboDelete::eventFilter(QObject *watched, QEvent *event) {
 
     if (event->type() == QEvent::MouseMove) {
       me = static_cast<QMouseEvent *>(event);
-      const QModelIndex idx = v->indexAt(me->pos());
+      const QModelIndex idx = v->indexAt(me->position().toPoint());
       const int row = idx.isValid() ? idx.row() : -1;
       // 只有确实位于删除按钮区域内才视为悬停
       const QRect itemRect = idx.isValid() ? v->visualRect(idx) : QRect();
-      const int hover = (!itemRect.isNull() && buttonRect(itemRect).contains(me->pos())) ? row : -1;
+      const int hover = (!itemRect.isNull() && buttonRect(itemRect).contains(me->position().toPoint())) ? row : -1;
       if (hover != m_hoverRow) {
         m_hoverRow = hover;
         view()->viewport()->update();  // 重绘以刷新按钮高亮
@@ -147,8 +147,8 @@ bool AuiComboDelete::eventFilter(QObject *watched, QEvent *event) {
     if (event->type() == QEvent::MouseButtonRelease) {
       me = static_cast<QMouseEvent *>(event);
       if (me->button() == Qt::LeftButton) {
-        const QModelIndex idx = v->indexAt(me->pos());
-        if (idx.isValid() && buttonRect(v->visualRect(idx)).contains(me->pos())) {
+        const QModelIndex idx = v->indexAt(me->position().toPoint());
+        if (idx.isValid() && buttonRect(v->visualRect(idx)).contains(me->position().toPoint())) {
           // 点击删除按钮：只发信号，不改变当前选中项
           m_hoverRow = -1;
           emit itemDeleteRequested(idx.row());

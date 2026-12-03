@@ -7,6 +7,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QMessageBox>
+#include <QPalette>
 #include <QProcess>
 #include <QPushButton>
 #include <QSettings>
@@ -15,6 +16,7 @@
 #include <QTimer>
 #include <QToolButton>
 #include <QTreeWidget>
+#include <QWidget>
 #include <cstdio>
 #include <cstdlib>
 
@@ -23,6 +25,7 @@
 #include "game_automation/ui/image_annotator.h"
 #include "src/util/common/code_constants.h"
 #include "src/util/ui/code/code_editor.h"
+#include "src/util/ui/component/aui_style.h"
 #include "src/util/ui/setting_store.h"
 
 /// @brief 无输入、无游戏的界面回归：加载 UTF-8 脚本、工作区与原图标注坐标。
@@ -121,6 +124,35 @@ int main(int argc, char **argv) {
           if (auto *btn = widget->findChild<QPushButton *>(target)) btn->click();
     });
   };
+  // 关闭窗口会串联「关闭确认 → 未保存/标注」多个消息框；用轮询定时器逐个应答。
+  // 关闭确认只有 确定/取消：Save/Discard 均以"确定"继续，Cancel 点取消终止关闭。
+  const auto answerCloseDialogs = [](QMessageBox::StandardButton answer) {
+    auto *timer = new QTimer(qApp);
+    timer->setInterval(5);
+    QObject::connect(timer, &QTimer::timeout, qApp, [answer] {
+      for (auto *widget : QApplication::topLevelWidgets()) {
+        if (widget->objectName() !=
+            QString::fromUtf8(CodeConstants::ObjectNames::kMessageBoxDialog))
+          continue;
+        const auto has = [widget](const char *name) {
+          return widget->findChild<QPushButton *>(QString::fromUtf8(name)) != nullptr;
+        };
+        const char *target = nullptr;
+        if (answer == QMessageBox::Cancel && has(CodeConstants::ObjectNames::kMessageBoxCancel))
+          target = CodeConstants::ObjectNames::kMessageBoxCancel;
+        else if (answer == QMessageBox::Discard &&
+                 has(CodeConstants::ObjectNames::kMessageBoxSecond))
+          target = CodeConstants::ObjectNames::kMessageBoxSecond;
+        else if (has(CodeConstants::ObjectNames::kMessageBoxFirst))
+          target = CodeConstants::ObjectNames::kMessageBoxFirst;
+        if (!target) continue;
+        widget->findChild<QPushButton *>(QString::fromUtf8(target))->click();
+        return;  // 一轮只答一个，等待下一个弹窗
+      }
+    });
+    timer->start();
+    return timer;
+  };
   QString draftPath;
   {
     GameTest::GameDevUi edited;
@@ -139,10 +171,16 @@ int main(int argc, char **argv) {
     if (contender.restoreAnnotationDraft(draftPath, &reason)) return 13;
     answerNextDialog(QMessageBox::Cancel);
     if (edited.openDataset(dataset, &reason) || !reason.isEmpty()) return 14;
-    answerNextDialog(QMessageBox::Cancel);
-    if (edited.close() || !edited.hasUnsavedAnnotations()) return 15;
-    answerNextDialog(QMessageBox::Save);
-    if (!edited.close() || !QFileInfo::exists(draftPath)) return 16;
+    auto *cancelClose = answerCloseDialogs(QMessageBox::Cancel);
+    const bool closeCancelled = edited.close();
+    cancelClose->stop();
+    cancelClose->deleteLater();
+    if (closeCancelled || !edited.hasUnsavedAnnotations()) return 15;
+    auto *saveClose = answerCloseDialogs(QMessageBox::Save);
+    const bool closedSaved = edited.close();
+    saveClose->stop();
+    saveClose->deleteLater();
+    if (!closedSaved || !QFileInfo::exists(draftPath)) return 16;
   }
   {
     GameTest::GameDevUi recovered;
@@ -203,8 +241,11 @@ int main(int argc, char **argv) {
         !discarded.addAnnotation(QRect(10, 20, 50, 40), "unit") || !discarded.saveAnnotationDraft())
       return 30;
     draftPath = discarded.annotationDraftPath();
-    answerNextDialog(QMessageBox::Discard);
-    if (!discarded.close() || discarded.hasUnsavedAnnotations() || QFileInfo::exists(draftPath) ||
+    auto *discardClose = answerCloseDialogs(QMessageBox::Discard);
+    const bool closed = discarded.close();
+    discardClose->stop();
+    discardClose->deleteLater();
+    if (!closed || discarded.hasUnsavedAnnotations() || QFileInfo::exists(draftPath) ||
         discarded.currentAnnotations().size() != 1)
       return 31;
   }
@@ -224,6 +265,25 @@ int main(int argc, char **argv) {
     return 5;
   std::puts("game_ui_tests: script loading, coordinates and existing title menu preserved");
   editor->document()->setModified(false);
+  auto *finalClose = answerCloseDialogs(QMessageBox::Save);
   window.close();
+  finalClose->stop();
+  finalClose->deleteLater();
+
+  // 主题切换回归：窗口级样式表与标题栏必须随主题重建
+  // （曾出现切到浅色后整个标题栏仍被旧深色样式表压住）。
+  {
+    GameTest::GameDevUi themed;
+    themed.show();
+    app.processEvents();
+    auto *titleBar = themed.findChild<QWidget *>(CodeConstants::ObjectNames::kTitleBar);
+    if (!titleBar) return 40;
+    for (const auto theme : {SettingStore::ThemeDark, SettingStore::ThemeLight}) {
+      SettingStore::ins().setTheme(theme);
+      app.processEvents();
+      if (titleBar->palette().color(QPalette::Window) != AuiStyle::titleBarBackground())
+        return 41;
+    }
+  }
   return 0;
 }

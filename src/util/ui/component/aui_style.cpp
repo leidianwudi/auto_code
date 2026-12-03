@@ -299,6 +299,13 @@ QString AuiStyle::menuStyleSheet() {
            mutedTextColor().name());
 }
 
+void AuiStyle::bindThemeRefresh(QObject *owner, std::function<void()> apply) {
+  if (!owner || !apply) return;
+  apply();
+  QObject::connect(&SettingStore::ins(), &SettingStore::themeChanged, owner, apply);
+  QObject::connect(&SettingStore::ins(), &SettingStore::colorsChanged, owner, apply);
+}
+
 void AuiStyle::applyMenuButtonStyle(QToolButton *btn) {
   if (!btn) return;
   // 样式表 + 调色板双保险：Fusion 绘制 QToolButton 文字优先读调色板 ButtonText/WindowText

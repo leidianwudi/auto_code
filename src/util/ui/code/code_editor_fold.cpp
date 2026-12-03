@@ -306,15 +306,15 @@ void CodeEditor::lineNumberAreaPaintEvent(QPaintEvent *event, const QRect &area)
 void LineNumberArea::mousePressEvent(QMouseEvent *event) {
   if (event->button() == Qt::LeftButton) {
     // 折叠标记（行号区右侧）优先：命中该行的 `>` 图标则折叠/展开
-    const int line = m_codeEditor->lineAtY(event->pos().y());
+    const int line = m_codeEditor->lineAtY(event->position().toPoint().y());
     const int block = line - 1;
     if (line > 0 && m_codeEditor->isFoldStart(block) &&
-        m_codeEditor->foldMarkerRect(block).contains(event->pos())) {
+        m_codeEditor->foldMarkerRect(block).contains(event->position().toPoint())) {
       m_codeEditor->toggleFold(block);
       event->accept();
       return;
     }
-    m_codeEditor->toggleBreakpointAtY(event->pos().y());
+    m_codeEditor->toggleBreakpointAtY(event->position().toPoint().y());
     event->accept();
     return;
   }
@@ -326,7 +326,7 @@ void LineNumberArea::mouseMoveEvent(QMouseEvent *event) {
   QWidget::mouseMoveEvent(event);
   // 鼠标进入灰色行号区：显示全部可折叠图标
   m_codeEditor->setFoldAreaActive(true);
-  const int line = m_codeEditor->lineAtY(event->pos().y());
+  const int line = m_codeEditor->lineAtY(event->position().toPoint().y());
   const int block = line - 1;
   // 鼠标在该灰色区域任意列，只要所在行可折叠就显示图标
   m_codeEditor->setFoldHoverBlock((line > 0 && m_codeEditor->isFoldStart(block)) ? block : -1);

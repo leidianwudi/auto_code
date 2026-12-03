@@ -16,12 +16,14 @@
 #include <QString>
 #include <QStringList>
 #include <QTextBlockFormat>
+#include <functional>
 
 #include "src/util/common/code_constants.h"
 #include "src/util/ui/setting_store.h"
 
 class QLabel;
 class QKeySequenceEdit;
+class QObject;
 class QPainter;
 class QStyle;
 class QTabBar;
@@ -463,6 +465,14 @@ public:
 
   /// 应用「标题栏菜单按钮」的样式表 + 调色板（双保险，Fusion 风格文字走 ButtonText 角色）
   static void applyMenuButtonStyle(QToolButton *btn);
+
+  /// @brief 把"按当前主题重建样式"的动作绑定到主题/自定义颜色变化信号。
+  /// 组件在构造期固化 QSS（如 setStyleSheet 拼入具体颜色）时必须通过它注册刷新，
+  /// 否则切换主题后残留旧色（紧凑按钮白底、游戏工作区标题栏都曾因此出问题）。
+  /// 内部会立即执行一次 apply，等价于"创建时应用 + 变化时重建"。
+  /// @param owner 生命周期主体（控件/窗口），销毁时自动断开连接
+  /// @param apply 重建动作（通常与创建时使用的是同一个 lambda）
+  static void bindThemeRefresh(QObject *owner, std::function<void()> apply);
 
   /// 应用「弹出菜单」的样式表 + 调色板（Fusion 风格菜单文字走 Text/WindowText 角色）
   static void applyMenuStyle(QMenu *menu);

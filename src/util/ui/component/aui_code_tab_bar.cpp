@@ -202,7 +202,7 @@ bool AuiCodeTabBar::handleClosePress(const QPoint &pos) {
 
 void AuiCodeTabBar::mousePressEvent(QMouseEvent *event) {
   if (event->button() == Qt::LeftButton) {
-    if (handleClosePress(event->pos())) return;
+    if (handleClosePress(event->position().toPoint())) return;
   }
   QTabBar::mousePressEvent(event);
 }
