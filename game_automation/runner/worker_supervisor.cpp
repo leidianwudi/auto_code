@@ -22,6 +22,7 @@
 
 #include "case_package.h"
 #include "console_output.h"
+#include "game_automation/capability/input/input_backend.h"
 #include "game_automation/capability/input/send_input.h"
 #include "game_types.h"
 #include "protocol_keys.h"
@@ -116,6 +117,10 @@ static QJsonObject attempt(const RunOptions &options, const CasePackage &package
   const int hardLimit = package.timeout("attempt", 60000);
   const int grace = package.timeout("cancelGrace", 500);
   const int startup = package.timeout("startup", 10000);
+  const QString sourceType = package.config["source"].toObject()["type"].toString();
+  std::unique_ptr<InputBackend> releaseBackend;
+  if (sourceType == "vm")
+    releaseBackend = createInputBackend(package.config["source"].toObject());
   try {
     WorkerJob job;
     process.start();
@@ -239,7 +244,10 @@ static QJsonObject attempt(const RunOptions &options, const CasePackage &package
   for (auto command : std::as_const(pressed)) {
     command["down"] = false;
     try {
-      NativeInput::send(command);
+      if (releaseBackend)
+        releaseBackend->send(command);
+      else
+        NativeInput::send(command);
     } catch (const Error &error) {
       code = 6;
       failure = {{"kind", "recovery"}, {"message", error.message}};
@@ -349,9 +357,12 @@ int runSuite(const RunOptions &options, std::atomic_bool &cancelled) {
       }
       const auto package = *item.package;
       const QString caseId = package.gameId + "." + package.id;
-      const bool live =
-          options.image.isEmpty() && package.config["source"].toObject()["type"] == "window";
-      if (live && !lease) {
+      const QString sourceType = package.config["source"].toObject()["type"].toString();
+      // ADB/VM 不占用 Windows 桌面，不参与桌面互斥；但失败恢复语义与真实窗口一致。
+      const bool desktop = options.image.isEmpty() && sourceType == "window";
+      const bool live = options.image.isEmpty() &&
+                        (sourceType == "window" || sourceType == "adb" || sourceType == "vm");
+      if (desktop && !lease) {
         lease = std::make_unique<QLockFile>(leasePath());
         lease->setStaleLockTime(0);
         if (!lease->tryLock()) throw Error(ExitEnvironment, "environment", "Another runner owns this desktop");

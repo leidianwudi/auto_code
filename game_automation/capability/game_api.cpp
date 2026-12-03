@@ -2,6 +2,7 @@
 
 #include <QJsonDocument>
 #include <cmath>
+#include <mutex>
 
 #include "game_automation/runner/game_types.h"
 #include "game_automation/runner/protocol_keys.h"
@@ -12,6 +13,11 @@
 
 namespace GameTest {
 using Value = accore::AcJsonValue;
+
+namespace {
+/// @brief 多 lane 并行执行时，每个脚本线程绑定自己的 GameContext，注册表只保留无状态入口。
+thread_local GameContext *g_context = nullptr;
+}  // namespace
 
 QStringList gameFunctions() {
   return {"metrics",      "echo",    "now",          "params",       "step",       "capture",
@@ -91,7 +97,7 @@ static QJsonObject dispatch(GameContext &context, const QString &name, QJsonObje
   }
   if (name == "windowInfo")
     return context.live
-               ? context.screen.windowInfo()
+               ? context.screen->windowInfo()
                : QJsonObject{
                      {"source", "image"}, {"w", context.frame.width}, {"h", context.frame.height}};
   if (name == "saveEvidence") return {{"path", context.evidence(args["tag"].toString("frame"))}};
@@ -146,7 +152,7 @@ static QJsonObject dispatch(GameContext &context, const QString &name, QJsonObje
       args["x"] = result["x"].toInt() + result["w"].toInt() / 2;
       args["y"] = result["y"].toInt() + result["h"].toInt() / 2;
     }
-    const auto window = context.screen.windowInfo(true);
+    const auto window = context.screen->windowInfo(true);
     const int x = integer(args, "x", 0, window["w"].toInt() - 1, 0, true);
     const int y = integer(args, "y", 0, window["h"].toInt() - 1, 0, true);
     const int hold = integer(args, "holdMs", 0, 10000, 40);
@@ -164,9 +170,15 @@ static QJsonObject dispatch(GameContext &context, const QString &name, QJsonObje
 }
 
 void registerGameApi(GameContext &context) {
+  g_context = &context;
   std::map<QString, FunMgr::FunPtr> functions;
   for (const auto &name : gameFunctions()) {
-    functions[name] = [&context, name](const Value &values) -> Value {
+    functions[name] = [name](const Value &values) -> Value {
+      GameContext *context = g_context;
+      if (!context) {
+        FunMgr::setError("Game API is not bound to a context on this thread");
+        return {};
+      }
       // 旧语句式 call 直接传第三参数；表达式式 call 才包装为实参数组。
       // 在能力边界兼容两条既有路径，不改变旧脚本的语言语义。
       const Value parameter = values.isObject() ? values : values.at(0);
@@ -175,24 +187,24 @@ void registerGameApi(GameContext &context) {
         return {};
       }
       try {
-        const auto result = dispatch(context, name, parameter.toQJsonValue().toObject());
+        const auto result = dispatch(*context, name, parameter.toQJsonValue().toObject());
         if (name == "findTemplate" || name == "findAll" || name == "detect" ||
             name == "detectCached")
-          context.writer.event(Protocol::kObservation, {{"function", name}, {"result", result}});
+          context->writer.event(Protocol::kObservation, {{"function", name}, {"result", result}});
         return Value::fromQJsonValue(result);
       } catch (const Error &error) {
         if (error.code == ExitEnvironment || error.code == ExitInternal ||
             error.code == ExitPackage) {
-          ++context.fatalCount;
-          context.fatalCode = error.code;
-          context.fatalFailure = {{"kind", error.kind}, {"message", error.message}};
+          ++context->fatalCount;
+          context->fatalCode = error.code;
+          context->fatalFailure = {{"kind", error.kind}, {"message", error.message}};
         }
         FunMgr::setError(error.message);
       } catch (const std::exception &error) {
-        ++context.fatalCount;
-        context.fatalCode = ExitInternal;
-        context.fatalFailure = {{"kind", "capability"},
-                                {"message", QString::fromUtf8(error.what())}};
+        ++context->fatalCount;
+        context->fatalCode = ExitInternal;
+        context->fatalFailure = {{"kind", "capability"},
+                                 {"message", QString::fromUtf8(error.what())}};
         FunMgr::setError(QString::fromUtf8(error.what()));
       }
       return {};

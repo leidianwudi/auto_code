@@ -61,6 +61,15 @@ static QByteArray controlLine(const char *command) {
   return QJsonDocument(QJsonObject{{"type", command}}).toJson(QJsonDocument::Compact) + '\n';
 }
 
+/// @brief 识别结果标签配色：固定高对比色，深浅截图上都能区分多个类别。
+static QColor annotationColor(const QString &name) {
+  static const QColor palette[] = {QColor("#4CAF50"), QColor("#2196F3"), QColor("#FF9800"),
+                                   QColor("#E91E63"), QColor("#9C27B0"), QColor("#00BCD4"),
+                                   QColor("#FFC107"), QColor("#F44336")};
+  if (name.isEmpty()) return AuiStyle::successTextColor();
+  return palette[uint(qHash(name)) % (sizeof(palette) / sizeof(palette[0]))];
+}
+
 GameDevUi::GameDevUi(QWidget *parent) : QMainWindow(parent) {
   setWindowTitle(QStringLiteral("Auto Code · 游戏测试"));
   resize(1400, 900);
@@ -510,6 +519,23 @@ void GameDevUi::trial(bool detector) {
   }
 }
 
+void GameDevUi::showObservation(const QJsonObject &result) {
+  if (m_image.isNull()) return;
+  m_preview->setImage(m_image);
+  // 模板结果带回模板名；检测结果每项带 cls。标签附带置信度便于判断误检。
+  const QString fallback = result.value("name").toString();
+  for (const auto &value : result.value("items").toArray()) {
+    const auto box = value.toObject();
+    const QString name = box.value("cls").toString(fallback);
+    const QString label =
+        name.isEmpty() ? QString::number(box.value("conf").toDouble(), 'f', 2)
+                       : name + ' ' + QString::number(box.value("conf").toDouble(), 'f', 2);
+    m_preview->box(QRectF(box["x"].toDouble(), box["y"].toDouble(), box["w"].toDouble(),
+                          box["h"].toDouble()),
+                   label, annotationColor(name));
+  }
+}
+
 void GameDevUi::consumeProbe() {
   if (!m_probeDecoder.append(m_probe.readAllStandardOutput(), 128 * 1024)) {
     stopProbe();
@@ -522,13 +548,7 @@ void GameDevUi::consumeProbe() {
     m_probeRequest.clear();
     m_probeTimeout->stop();
     m_probeIdle->start(60000);
-    const auto result = event.value("result").toObject();
-    m_preview->setImage(m_image);
-    for (const auto &value : result.value("items").toArray()) {
-      const auto box = value.toObject();
-      m_preview->box(QRectF(box["x"].toDouble(), box["y"].toDouble(), box["w"].toDouble(),
-                            box["h"].toDouble()));
-    }
+    showObservation(event.value("result").toObject());
     m_log->appendPlainText(QString::fromUtf8(QJsonDocument(event).toJson(QJsonDocument::Compact)));
   }
 }
@@ -544,14 +564,9 @@ void GameDevUi::consumeOutput() {
       m_attemptRoot = event[Protocol::kResultDirectory].toString();
     if (event["type"] == Protocol::kWorker) {
       const auto detail = event["event"].toObject();
-      if (detail["type"] == Protocol::kObservation && !m_image.isNull()) {
-        m_preview->setImage(m_image);
-        for (const auto &value : detail["result"].toObject()["items"].toArray()) {
-          const auto box = value.toObject();
-          m_preview->box(QRectF(box["x"].toDouble(), box["y"].toDouble(), box["w"].toDouble(),
-                                box["h"].toDouble()));
-        }
-      } else if (detail["type"] == Protocol::kArtifact && !m_attemptRoot.isEmpty()) {
+      if (detail["type"] == Protocol::kObservation)
+        showObservation(detail["result"].toObject());
+      else if (detail["type"] == Protocol::kArtifact && !m_attemptRoot.isEmpty()) {
         QImage image(QDir(m_attemptRoot).filePath(detail["path"].toString()));
         if (!image.isNull() && !hasUnsavedAnnotations())
           showAnnotationImage(QDir(m_attemptRoot).filePath(detail["path"].toString()));

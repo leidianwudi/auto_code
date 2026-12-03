@@ -3,6 +3,7 @@
 #include <QElapsedTimer>
 #include <QFile>
 #include <QFontDatabase>
+#include <QGraphicsSimpleTextItem>
 #include <QHBoxLayout>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -138,6 +139,13 @@ int main(int argc, char **argv) {
   preview.resize(400, 300);
   preview.setImage(image);
   if (preview.sceneRect().size() != QSizeF(640, 480)) return 3;
+  // 识别结果标签：框 + 白字名称/置信度 + 半透明底色，越界标签不跑出场景。
+  preview.box(QRectF(10, 20, 50, 40), "unit 0.95", QColor("#4CAF50"));
+  QString previewLabel;
+  for (auto *item : preview.scene()->items())
+    if (auto *text = qgraphicsitem_cast<QGraphicsSimpleTextItem *>(item))
+      previewLabel = text->text();
+  if (previewLabel != "unit 0.95") return 43;
   const QString output = argc > 1 ? QString::fromLocal8Bit(argv[1]) : package.filePath("ui.png");
   auto *diagnostics = window.findChild<QTreeWidget *>(CodeConstants::ObjectNames::kGameDiagnostics);
   if (!diagnostics) return 6;

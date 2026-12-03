@@ -11,12 +11,17 @@ set(GAME_DIRECTML_ROOT "" CACHE PATH "Extracted Microsoft.AI.DirectML package")
 
 add_library(game_framework STATIC
   runner/console_output.cpp runner/probe_session.cpp runner/case_package.cpp runner/result_writer.cpp runner/case_executor.cpp
-  runner/worker_supervisor.cpp capability/game_api.cpp capability/game_context.cpp
-  capability/util/process_metrics.cpp
-  capability/screen/dxgi_capture.cpp capability/input/send_input.cpp
+  runner/worker_supervisor.cpp runner/multi_runner.cpp capability/game_api.cpp capability/game_context.cpp
+  capability/util/process_metrics.cpp capability/util/command_runner.cpp
+  capability/screen/image_codec.cpp capability/screen/window_target.cpp
+  capability/screen/capture_backend.cpp capability/screen/dxgi_capture.cpp
+  capability/screen/wgc_capture.cpp capability/screen/adb_capture.cpp
+  capability/screen/vm_capture.cpp capability/vm/vm_config.cpp
+  capability/input/input_backend.cpp capability/input/send_input.cpp
+  capability/input/adb_input.cpp capability/input/vm_input.cpp
 )
 target_link_libraries(game_framework PUBLIC ac_engine PRIVATE d3d11 dxgi user32 ole32
-  windowscodecs psapi)
+  windowscodecs psapi dwmapi windowsapp)
 target_compile_features(game_framework PUBLIC cxx_std_20)
 target_compile_definitions(game_framework PUBLIC NOMINMAX WIN32_LEAN_AND_MEAN)
 target_include_directories(game_framework PUBLIC "${PROJECT_SOURCE_DIR}")

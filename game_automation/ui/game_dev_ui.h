@@ -2,6 +2,7 @@
 
 #include <QImage>
 #include <QJsonArray>
+#include <QJsonObject>
 #include <QMainWindow>
 #include <QProcess>
 #include <QStringList>
@@ -67,6 +68,8 @@ private:
   void run(bool probe);
   /// @brief 解析 JSONL 并更新日志、报告和证据入口。
   void consumeOutput();
+  /// @brief 把识别结果叠加到预览：框 + 名称 + 置信度，按类别配色。
+  void showObservation(const QJsonObject &result);
   /// @brief 常驻离线能力试跑与单请求看护，复用独立模型会话。
   void trial(bool detector);
   void consumeProbe();

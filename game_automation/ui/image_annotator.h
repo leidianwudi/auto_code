@@ -1,7 +1,10 @@
 #pragma once
 
+#include <QBrush>
+#include <QColor>
 #include <QGraphicsRectItem>
 #include <QGraphicsScene>
+#include <QGraphicsSimpleTextItem>
 #include <QGraphicsView>
 #include <QMouseEvent>
 #include <functional>
@@ -32,6 +35,25 @@ public:
   QRect selection() const { return m_selection; }
   /// @brief 叠加检测或人工标注框，不改变图片与选择坐标。
   void box(const QRectF &rect) { m_scene.addRect(rect, QPen(AuiStyle::successTextColor(), 2)); }
+  /// @brief 叠加识别结果：框 + 名称/置信度标签；标签越界时回落到框内。
+  void box(const QRectF &rect, const QString &label, const QColor &color = QColor()) {
+    const QColor stroke = color.isValid() ? color : AuiStyle::successTextColor();
+    m_scene.addRect(rect, QPen(stroke, 2));
+    if (label.isEmpty()) return;
+    auto *text = m_scene.addSimpleText(label, font());
+    text->setBrush(Qt::white);
+    const QRectF bounds = text->boundingRect();
+    QPointF position(rect.left(), rect.top() - bounds.height() - 4);
+    if (position.y() < m_scene.sceneRect().top()) position.setY(rect.top() + 2);
+    if (position.x() + bounds.width() > m_scene.sceneRect().right())
+      position.setX(qMax(m_scene.sceneRect().left(), rect.right() - bounds.width() - 2));
+    text->setPos(position);
+    text->setZValue(2);
+    // 半透明底色保证浅色游戏画面上文字仍可读
+    auto *background = m_scene.addRect(QRectF(position, bounds.size()).adjusted(-3, -1, 3, 1),
+                                       Qt::NoPen, QBrush(QColor(0, 0, 0, 170)));
+    background->setZValue(1);
+  }
 
 protected:
   void mousePressEvent(QMouseEvent *event) override {

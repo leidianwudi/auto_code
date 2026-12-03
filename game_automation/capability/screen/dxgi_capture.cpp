@@ -2,14 +2,11 @@
 
 #include <d3d11.h>
 #include <dxgi1_2.h>
-#include <wincodec.h>
 #include <windows.h>
 #include <wrl/client.h>
 
-#include <QFileInfo>
-#include <vector>
-
 #include "game_automation/runner/game_types.h"
+#include "window_target.h"
 
 namespace GameTest {
 using Microsoft::WRL::ComPtr;
@@ -23,13 +20,8 @@ static void check(HRESULT hr, const char *stage, int code = ExitEnvironment) {
 
 struct DesktopCapture::State {
   bool comInitialized = false;
-  HWND window = nullptr;
-  HANDLE process = nullptr;
-  QJsonObject target;
-  ~State() {
-    if (process) CloseHandle(process);
-  }
-  DWORD processId = 0;
+  WindowTarget target;
+  ~State() {}
   HMONITOR monitor = nullptr;
   RECT outputRect{};
   ComPtr<ID3D11Device> device;
@@ -53,61 +45,15 @@ DesktopCapture::~DesktopCapture() {
   if (initialized) CoUninitialize();
 }
 
-/// @brief 提取 UTF-16 窗口信息，避免标题含中文时绑定失败。
-static QString titleOf(HWND window) {
-  std::vector<wchar_t> text(GetWindowTextLengthW(window) + 1);
-  GetWindowTextW(window, text.data(), int(text.size()));
-  return QString::fromWCharArray(text.data());
-}
-
 QJsonObject DesktopCapture::bind(const QJsonObject &target) {
-  struct Query {
-    QJsonObject target;
-    std::vector<HWND> matches;
-  } query{target, {}};
-  if (target["title"].toString().isEmpty() && target["className"].toString().isEmpty())
-    throw Error(ExitPackage, "package", "Window target needs title or className");
-  EnumWindows(
-      [](HWND window, LPARAM value) -> BOOL {
-        auto &query = *reinterpret_cast<Query *>(value);
-        if (!IsWindowVisible(window) || IsIconic(window)) return TRUE;
-        wchar_t buffer[256]{};
-        GetClassNameW(window, buffer, 256);
-        const QString title = titleOf(window);
-        const QString className = QString::fromWCharArray(buffer);
-        const bool exact = query.target["match"].toString("contains") == "exact";
-        const auto matches = [exact](const QString &actual, const QString &wanted) {
-          return wanted.isEmpty() || (exact ? actual == wanted : actual.contains(wanted));
-        };
-        DWORD processId = 0;
-        GetWindowThreadProcessId(window, &processId);
-        const int wantedPid = query.target["processId"].toInt(0);
-        if (matches(title, query.target["title"].toString()) &&
-            matches(className, query.target["className"].toString()) &&
-            (wantedPid == 0 || DWORD(wantedPid) == processId))
-          query.matches.push_back(window);
-        return TRUE;
-      },
-      reinterpret_cast<LPARAM>(&query));
-  if (query.matches.size() != 1)
-    throw Error(ExitEnvironment, "environment",
-                QString("Expected one target window, found %1").arg(query.matches.size()));
   m_state->duplication.Reset();
   m_state->context.Reset();
   m_state->device.Reset();
   m_state->staging.Reset();
   m_state->stagingDesc = {};
   m_state->desktop = {};
-  m_state->window = query.matches.front();
-  if (target["activate"].toBool(true)) SetForegroundWindow(m_state->window);
-  GetWindowThreadProcessId(m_state->window, &m_state->processId);
-  if (m_state->process) CloseHandle(m_state->process);
-  m_state->process =
-      OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, m_state->processId);
-  if (!m_state->process) throw Error(ExitEnvironment, "environment", "Cannot retain target process identity");
-  m_state->target = target;
-  m_state->target["processId"] = int(m_state->processId);
-  m_state->monitor = MonitorFromWindow(m_state->window, MONITOR_DEFAULTTONULL);
+  m_state->target.bind(target);
+  m_state->monitor = MonitorFromWindow(m_state->target.hwnd(), MONITOR_DEFAULTTONULL);
 
   ComPtr<IDXGIFactory1> factory;
   check(CreateDXGIFactory1(IID_PPV_ARGS(&factory)), "CreateDXGIFactory1");
@@ -142,29 +88,18 @@ QJsonObject DesktopCapture::bind(const QJsonObject &target) {
 }
 
 QJsonObject DesktopCapture::windowInfo(bool requireForeground) const {
-  DWORD processId = 0;
-  GetWindowThreadProcessId(m_state->window, &processId);
-  if (!m_state->process || WaitForSingleObject(m_state->process, 0) != WAIT_TIMEOUT ||
-      !IsWindow(m_state->window) || processId != m_state->processId ||
-      !IsWindowVisible(m_state->window) || IsIconic(m_state->window))
-    throw Error(ExitEnvironment, "environment", "Bound window is gone, hidden, or minimized");
-  if (requireForeground && GetForegroundWindow() != m_state->window)
-    throw Error(ExitEnvironment, "environment", "Target lost foreground focus; no input sent");
-  RECT rect{};
-  POINT origin{};
-  if (!GetClientRect(m_state->window, &rect) || !ClientToScreen(m_state->window, &origin))
-    throw Error(ExitEnvironment, "environment", "Cannot obtain client rectangle");
+  auto info = m_state->target.info(requireForeground);
+  const int x = info["x"].toInt();
+  const int y = info["y"].toInt();
+  const int w = info["w"].toInt();
+  const int h = info["h"].toInt();
   const auto &out = m_state->outputRect;
-  if (origin.x < out.left || origin.y < out.top || origin.x + rect.right > out.right ||
-      origin.y + rect.bottom > out.bottom || rect.right <= 0 || rect.bottom <= 0)
+  if (x < out.left || y < out.top || x + w > out.right || y + h > out.bottom || w <= 0 || h <= 0)
     throw Error(ExitEnvironment, "environment", "Client area must fit in one bound display");
-  return {{"title", titleOf(m_state->window)},
-          {"x", int(origin.x)},
-          {"y", int(origin.y)},
-          {"w", int(rect.right)},
-          {"h", int(rect.bottom)},
-          {"dpiScale", double(GetDpiForWindow(m_state->window)) / 96.0}};
+  return info;
 }
+
+QString DesktopCapture::name() const { return QStringLiteral("dda"); }
 
 /// @brief 从整屏 BGRA 帧裁出客户区；越界或非法尺寸返回空帧。
 /// 纯函数便于离线单测覆盖负坐标、越界与全帧等裁剪边界。
@@ -186,14 +121,16 @@ Frame cropClientFrame(const Frame &desktop, int x, int y, int width, int height)
 Frame DesktopCapture::capture() { return captureBounded(false); }
 
 Frame DesktopCapture::captureBounded(bool rebuilt) {
-  const auto window = windowInfo(true);
+  // 抓帧只要求窗口可见、未最小化且未被遮挡；前台约束只属于 SendInput 输入路径。
+  const auto window = windowInfo(false);
   DXGI_OUTDUPL_FRAME_INFO info{};
   ComPtr<IDXGIResource> resource;
   const HRESULT hr = m_state->duplication->AcquireNextFrame(50, &info, &resource);
   if (!rebuilt && (hr == DXGI_ERROR_ACCESS_LOST || hr == DXGI_ERROR_DEVICE_REMOVED ||
                    hr == DXGI_ERROR_DEVICE_RESET)) {
     // 只重建一次当前进程绑定，新的桌面/设备仍不满足条件时明确失败。
-    const auto target = m_state->target;
+    auto target = m_state->target.config();
+    target["activate"] = false;
     bind(target);
     return captureBounded(true);
   }
@@ -247,65 +184,6 @@ Frame DesktopCapture::captureBounded(bool rebuilt) {
   return frame;
 }
 
-Frame DesktopCapture::readImage(const QString &path) {
-  ComPtr<IWICImagingFactory> factory;
-  check(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER,
-                         IID_PPV_ARGS(&factory)),
-        "WIC factory", ExitPackage);
-  ComPtr<IWICBitmapDecoder> decoder;
-  check(factory->CreateDecoderFromFilename(reinterpret_cast<LPCWSTR>(path.utf16()), nullptr,
-                                           GENERIC_READ, WICDecodeMetadataCacheOnLoad, &decoder),
-        "Read image", ExitPackage);
-  ComPtr<IWICBitmapFrameDecode> decoded;
-  check(decoder->GetFrame(0, &decoded), "Decode frame", 4);
-  ComPtr<IWICFormatConverter> converter;
-  check(factory->CreateFormatConverter(&converter), "Pixel converter", 4);
-  check(converter->Initialize(decoded.Get(), GUID_WICPixelFormat32bppBGRA, WICBitmapDitherTypeNone,
-                              nullptr, 0, WICBitmapPaletteTypeCustom),
-        "Convert BGRA", 4);
-  UINT width = 0, height = 0;
-  check(converter->GetSize(&width, &height), "Image size", 4);
-  if (width == 0 || height == 0 || quint64(width) * height > 32 * 1024 * 1024)
-    throw Error(ExitPackage, "package", "Image exceeds pixel budget or has empty size");
-  Frame frame;
-  frame.width = int(width);
-  frame.height = int(height);
-  frame.bgra.resize(qsizetype(width) * height * 4);
-  check(converter->CopyPixels(nullptr, width * 4, UINT(frame.bgra.size()),
-                              reinterpret_cast<BYTE *>(frame.bgra.data())),
-        "Read pixels", 4);
-  return frame;
-}
-
-void DesktopCapture::saveImage(const Frame &frame, const QString &path) {
-  ComPtr<IWICImagingFactory> factory;
-  check(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER,
-                         IID_PPV_ARGS(&factory)),
-        "WIC factory", 6);
-  ComPtr<IWICStream> stream;
-  check(factory->CreateStream(&stream), "WIC stream", 6);
-  check(stream->InitializeFromFilename(reinterpret_cast<LPCWSTR>(path.utf16()), GENERIC_WRITE),
-        "Evidence file", 6);
-  ComPtr<IWICBitmapEncoder> encoder;
-  check(factory->CreateEncoder(GUID_ContainerFormatPng, nullptr, &encoder), "PNG encoder", 6);
-  check(encoder->Initialize(stream.Get(), WICBitmapEncoderNoCache), "PNG initialize", 6);
-  ComPtr<IWICBitmapFrameEncode> encoded;
-  check(encoder->CreateNewFrame(&encoded, nullptr), "PNG frame", 6);
-  check(encoded->Initialize(nullptr), "PNG frame initialize", 6);
-  check(encoded->SetSize(frame.width, frame.height), "PNG size", 6);
-  WICPixelFormatGUID format = GUID_WICPixelFormat32bppBGRA;
-  check(encoded->SetPixelFormat(&format), "PNG pixel format", 6);
-  if (format != GUID_WICPixelFormat32bppBGRA)
-    throw Error(ExitInternal, "capability", "PNG encoder rejected BGRA format");
-  check(encoded->WritePixels(frame.height, frame.width * 4, UINT(frame.bgra.size()),
-                             reinterpret_cast<BYTE *>(const_cast<char *>(frame.bgra.constData()))),
-        "PNG write", 6);
-  check(encoded->Commit(), "PNG frame commit", 6);
-  check(encoder->Commit(), "PNG commit", 6);
-}
-}  // namespace GameTest
-
-namespace GameTest {
 QJsonArray DesktopCapture::adapters() {
   ComPtr<IDXGIFactory1> factory;
   check(CreateDXGIFactory1(IID_PPV_ARGS(&factory)), "CreateDXGIFactory1");
@@ -321,7 +199,7 @@ QJsonArray DesktopCapture::adapters() {
         QJsonObject{{"deviceId", int(index)},
                     {"luid", QString("%1:%2")
                                  .arg(quint32(description.AdapterLuid.HighPart), 8, 16, QChar('0'))
-                                 .arg(description.AdapterLuid.LowPart, 8, 16, QChar('0'))},
+                                 .arg(quint32(description.AdapterLuid.LowPart), 8, 16, QChar('0'))},
                     {"name", QString::fromWCharArray(description.Description)},
                     {"dedicatedVideoMemoryBytes", double(description.DedicatedVideoMemory)},
                     {"software", bool(description.Flags & DXGI_ADAPTER_FLAG_SOFTWARE)}});

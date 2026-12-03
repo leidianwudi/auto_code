@@ -3,7 +3,7 @@
 #include <QCache>
 #include <QString>
 
-#include "game_automation/capability/screen/dxgi_capture.h"
+#include "game_automation/capability/screen/image_codec.h"
 
 namespace GameTest {
 /// @brief 每个尝试的只读模板缓存，16 MiB 上限避免大量资产常驻撑大 worker。
@@ -15,7 +15,7 @@ public:
   /// @brief 调用方先校验包内路径；返回值拥有数据，不借用缓存节点生命周期。
   Frame image(const QString &canonicalPath) {
     if (const Frame *cached = m_images.object(canonicalPath)) return *cached;
-    Frame decoded = DesktopCapture::readImage(canonicalPath);
+    Frame decoded = decodeImageFile(canonicalPath);
     if (decoded.bgra.size() <= m_images.maxCost())
       m_images.insert(canonicalPath, new Frame(decoded), int(decoded.bgra.size()));
     return decoded;

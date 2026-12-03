@@ -187,7 +187,8 @@ DetectorOnnx::DetectorOnnx(const CasePackage &package) : m_state(std::make_uniqu
   m_state->ep = m_state->config["ep"].toString("directml");
   if (m_state->ep != "directml" && m_state->ep != "cpu")
     throw Error(ExitPackage, "package", "Supported EP values: directml, cpu (explicit offline baseline)");
-  if (m_state->ep == "cpu" && package.config["source"].toObject()["type"] == "window")
+  const QString sourceType = package.config["source"].toObject()["type"].toString();
+  if (m_state->ep == "cpu" && (sourceType == "window" || sourceType == "adb" || sourceType == "vm"))
     throw Error(ExitEnvironment, "environment", "Live game detector profile requires GPU");
 
   if (m_state->ep == "directml") {
@@ -255,11 +256,13 @@ DetectorOnnx::DetectorOnnx(const CasePackage &package) : m_state(std::make_uniqu
 }
 
 void DetectorOnnx::reconfigure(const CasePackage &package) {
+  std::lock_guard lock(m_runMutex);
   m_state->package = package;
   m_state->config = package.config.value("detector").toObject();
 }
 
 QJsonObject DetectorOnnx::run(const Frame &frame, const QJsonObject &args) {
+  std::lock_guard lock(m_runMutex);
   QElapsedTimer total;
   total.start();
   const int size = m_state->size;

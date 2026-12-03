@@ -11,10 +11,12 @@ struct RunOptions {
   QString output;
   QString modelsRoot;
   QString image;
+  QString targets;
   int repeat = 1;
   bool allowInput = false;
   bool useVm = false;
   bool probe = false;
+  bool multi = false;
 };
 /// @brief 串行执行整个 suite，按尝试看护并生成 JSON/HTML 汇总。
 int runSuite(const RunOptions &options, std::atomic_bool &cancelled);

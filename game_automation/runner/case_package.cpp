@@ -8,6 +8,7 @@
 #include <QRegularExpression>
 
 #include "game_types.h"
+#include "game_automation/capability/vm/vm_config.h"
 #include "game_automation/common/json_io.h"
 #include "protocol_keys.h"
 #include "src/engine/ac_api_version.h"
@@ -105,8 +106,8 @@ CasePackage CasePackage::load(const QString &directory) {
   }
   const auto source = package.config.value("source").toObject();
   const QString type = source["type"].toString();
-  if (type != "none" && type != "image" && type != "window")
-    throw Error(ExitPackage, "package", "source.type must be none, image or window");
+  if (type != "none" && type != "image" && type != "window" && type != "adb" && type != "vm")
+    throw Error(ExitPackage, "package", "source.type must be none, image, window, adb or vm");
   if (type == "image") package.resolve(source["path"].toString());
   if (type == "window") {
     const auto target = package.manifest.value("target").toObject();
@@ -115,6 +116,23 @@ CasePackage CasePackage::load(const QString &directory) {
     const QString match = target["match"].toString("contains");
     if (match != "contains" && match != "exact")
       throw Error(ExitPackage, "package", "target.match must be contains or exact");
+    const QString capture = source["capture"].toString("dda");
+    if (source.contains("capture") && !source["capture"].isString())
+      throw Error(ExitPackage, "package", "source.capture must be a string");
+    if (capture != "dda" && capture != "wgc")
+      throw Error(ExitPackage, "package", "source.capture must be dda or wgc");
+  }
+  if (type == "adb") {
+    const auto adb = source["adb"].toObject();
+    if (!source["adb"].isObject() || adb["serial"].toString().trimmed().isEmpty())
+      throw Error(ExitPackage, "package", "ADB source requires source.adb.serial");
+    if (adb.contains("path") && !adb["path"].isString())
+      throw Error(ExitPackage, "package", "adb.path must be a string");
+  }
+  if (type == "vm") {
+    if (!source["vm"].isObject())
+      throw Error(ExitPackage, "package", "VM source requires source.vm object");
+    VmConfig::parse(source["vm"].toObject());
   }
   for (const auto &field : {"templates", "rois", "params", "detector"})
     if (package.config.contains(field) && !package.config[field].isObject())

@@ -79,4 +79,14 @@ void NativeInput::send(const QJsonObject &command) {
   if (SendInput(1, &input, sizeof(input)) != 1)
     throw Error(ExitEnvironment, "environment", "SendInput failed; check focus, desktop and integrity levels");
 }
+
+void NativeInputBackend::send(const QJsonObject &command) { NativeInput::send(command); }
+
+void NativeInputBackend::validate(const QJsonObject &command) { NativeInput::validate(command); }
+
+QString NativeInputBackend::stateKey(const QJsonObject &command) const {
+  const QString device = command["device"].toString();
+  // 绝对/相对移动没有按住状态，不进入账本；键与按钮在异常时需要统一释放。
+  return device == "key" || device == "button" ? NativeInput::stateKey(command) : QString();
+}
 }  // namespace GameTest

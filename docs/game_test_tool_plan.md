@@ -439,7 +439,7 @@ game_runner --list-capabilities --json
 ### 7.1 抓帧与环境
 
 - 首选 Desktop Duplication，按 `GetClientRect + ClientToScreen` 得到客户区屏幕矩形再裁剪，禁止将 GetWindowRect 直接当客户区。
-- DDA 复制显示器图像，窗口区域可能被其他窗口遮挡；前台、可见、未最小化及未锁屏属于首期环境要求。需要更强窗口隔离时再验证 Windows Graphics Capture，不能假设 DDA 只抓目标窗口。
+- DDA 复制显示器图像，窗口区域可能被其他窗口遮挡；可见、未最小化及未锁屏仍是 DDA 的环境要求。已提供 `source.capture=wgc`（Windows Graphics Capture）用于窗口被遮挡场景，以及 `source.type=adb` 的模拟器后台抓帧/输入；抓帧不再强制前台，前台约束只保留在 SendInput 输入路径。
 - 无边框窗口化是首期验证范围选择，不是“DDA 必然无法复制全屏 DirectX 应用”。模式切换可能使复制会话失效，按 HRESULT 重建；失败时明确报环境问题。
 - `DXGI_ERROR_WAIT_TIMEOUT` 可发生于静态画面，复用已持有的有效图像并遵守最大帧年龄；没有首帧不得假装已有画面，循环要有界等待避免空转。
 - 黑帧只作为诊断信号：真实加载/黑场也可能全黑，应结合采集状态、场景就绪条件和超时判断，不以三张黑帧推断独占全屏或反作弊。

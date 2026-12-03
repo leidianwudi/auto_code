@@ -127,6 +127,7 @@ call("game","assert",{condition:count==12112});
         with ProbeClient(RUNNER, path, timeout=10) as client:
             first = client.probe(path / "scene.bmp", "template", dict(name="target"))
             self.assertTrue(first["result"]["found"])
+            self.assertEqual(first["result"]["name"], "target")
             self.assertFalse(first["sessionReused"])
             config["rois"] = dict(excluded=dict(x=0, y=0, w=9, h=7))
             config["templates"]["target"]["roi"] = "excluded"

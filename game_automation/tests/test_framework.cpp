@@ -3,6 +3,7 @@
 #include <cstdio>
 #include <cstring>
 
+#include "game_automation/capability/screen/adb_capture.h"
 #include "game_automation/capability/screen/dxgi_capture.h"
 #include "game_automation/common/runner_events.h"
 #include "game_automation/runner/game_types.h"
@@ -58,6 +59,20 @@ void testCropClientFrame() {
   GameTest::Frame truncated = desktop;
   truncated.bgra.truncate(desktop.bgra.size() - 1);
   CHECK(GameTest::cropClientFrame(truncated, 0, 0, 100, 80).bgra.isEmpty());
+}
+
+void testAdbScreenSize() {
+  int width = 0;
+  int height = 0;
+  CHECK(GameTest::parseAdbScreenSize("Physical size: 1080x1920\n", &width, &height));
+  CHECK(width == 1080);
+  CHECK(height == 1920);
+  // Override size 优先于 Physical size
+  CHECK(GameTest::parseAdbScreenSize(
+      "Physical size: 1080x1920\nOverride size: 720x1280\n", &width, &height));
+  CHECK(width == 720);
+  CHECK(height == 1280);
+  CHECK(!GameTest::parseAdbScreenSize("garbage", &width, &height));
 }
 
 void testExitCodes() {
@@ -123,6 +138,7 @@ void testRunnerEventDecoder() {
 
 int main() {
   testCropClientFrame();
+  testAdbScreenSize();
   testExitCodes();
   testRunnerEventDecoder();
   if (failures != 0) {

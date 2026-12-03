@@ -94,7 +94,7 @@ summary 事件打印 summaryPath，打开同目录 report.html。每次尝试保
 }
 ```
 
-source.type 为 window/image/none；image.path 相对包根。--image 显式覆盖数据源便于复现，结果写 --output。不同游戏可以共享 runner；suite 只枚举直接子目录中的 .gcase。Windows 下用例组合身份按大小写不敏感判重，并拒绝设备名及尾部点号；非法包终态使用保留的内部命名空间，避免覆盖真实用例。
+source.type 为 window/image/adb/none；window 可用 source.capture 选择 dda（默认，DXGI 桌面复制，窗口不能被遮挡）或 wgc（Windows Graphics Capture，窗口被其它应用遮挡时仍可抓帧，但不能最小化）；image.path 相对包根；adb 需要 source.adb.serial（例如 127.0.0.1:5555），可选 source.adb.path 指定 adb.exe，抓帧与输入都在后台完成，不受窗口遮挡和前台焦点影响。wgc 只解决抓帧，真实键鼠仍走 SendInput、要求窗口在前台；需要后台操作请使用 adb 或对应 VM 通道。--image 显式覆盖数据源便于复现，结果写 --output。不同游戏可以共享 runner；suite 只枚举直接子目录中的 .gcase。Windows 下用例组合身份按大小写不敏感判重，并拒绝设备名及尾部点号；非法包终态使用保留的内部命名空间，避免覆盖真实用例。
 
 setup 失败跳过 entry，正常错误仍执行 teardown；取消或强杀后的恢复依靠看护和独立 recovery，不依赖脚本 finally。runner 的 VM 模式关闭源码目录的磁盘缓存，框架不向只读包生成 .ac_cache；IDE 默认缓存行为保留。
 
@@ -202,10 +202,48 @@ DDA 当前同步复制到拥有内存的单帧，未建设并行环形管线；�
 case.json 可显式选择 profile，每项需要 w/h/dpiScale/uiScale，可包含完整的 rois/templates/detector 替换段：
 
 ```json
-{"profile":"1080p-100","profiles":{"1080p-100":{"w":1920,"h":1080,"dpiScale":1,"uiScale":1,"rois":{},"templates":{}}},"source":{"type":"window"}}
+{"profile":"1080p-100","profiles":{"1080p-100":{"w":1920,"h":1080,"dpiScale":1,"uiScale":1,"rois":{},"templates":{}}},"source":{"type":"window","capture":"wgc"}}
 ```
 
-选择后自动生成尺寸/DPI 守卫与图片标定；不自动猜测游戏 UI 缩放或迁移模板。兼容状态见 [COMPATIBILITY.md](COMPATIBILITY.md)。
+ADB 模拟器示例（窗口可被遮挡、可最小化，输入走 `adb shell input`）：
+
+```json
+{"source":{"type":"adb","adb":{"path":"D:/LDPlayer/adb.exe","serial":"127.0.0.1:5555"}}}
+```
+
+ADB 输入支持点击和按键，点击在按下时立即执行，不支持 `holdMs` 长按与相对鼠标移动；真实输入仍需 `--allow-input`。
+
+雷电模拟器 9 安装目录自带 `adb.exe`（例如 `E:/leidian/LDPlayer14/adb.exe`），也可以用 Android platform-tools 的 adb。多开实例的 ADB 端口公式是 `5555 + index*2`：`5555`、`5557`、`5559`……；`adb devices` 也可能显示为 `emulator-5554`、`emulator-5556` 等，两种写法都可作为 `serial`。若找不到自带 adb，确认模拟器设置中的 ADB 调试/本地连接已开启，并在安装目录执行 `adb devices` 确认实例已注册。所有 ADB 目标建议共用同一个 `adb.exe`，避免不同版本 adb server 争抢 5037 端口。
+
+### 多目标并发（--multi）
+
+同一个用例可以在多个 ADB/VM 目标上并发执行，整个 runner 只启动一个进程，共享 Qt/引擎/模型运行时：
+
+```powershell
+game_runner --run <case.gcase> --multi --targets <targets.json> --output <dir> [--repeat N] [--allow-input]
+```
+
+```json
+{
+  "concurrency": 8,
+  "targets": [
+    {"id": "ld-0", "type": "adb", "adb": {"path": "D:/LDPlayer/adb.exe", "serial": "127.0.0.1:5555"}},
+    {"id": "ld-1", "type": "adb", "adb": {"serial": "127.0.0.1:5557"}},
+    {"id": "vb-0", "type": "vm", "vm": {"provider": "virtualbox", "path": "C:/Program Files/Oracle/VirtualBox/VBoxManage.exe", "name": "win10"}},
+    {"id": "vmw-0", "type": "vm", "vm": {"provider": "vmware", "path": "C:/Program Files (x86)/VMware/VMware Workstation/vmrun.exe", "name": "D:/vm/win10.vmx", "user": "guest", "password": "secret"}}
+  ]
+}
+```
+
+- `--multi` 只接受单个 `.gcase`，`targets` 只支持 `adb`、`vm` 和无设备的 `none`（用于离线试跑）；`window` 不支持，因为 SendInput 只能操作前台单窗口。
+- 每个 lane 独立结果目录：`<output>/<runId>/<caseId>/<targetId>/rN-aM/`，运行根目录写 `summary.json`；同一 targets 文件内 ADB `serial` 或 VM `provider+name` 不得重复。
+- `concurrency` 为 1..64，默认等于目标数量；16 路 1080p 的帧缓冲约 16×8 MB，进程只加载一份 Qt/引擎代码，vision 构建下模型会话共享。
+- vision 构建下所有 lane 共用一个检测器会话，推理通过互斥串行；模板资产仍按 lane 缓存。
+- VirtualBox 抓帧用 `screenshotpng`，原生输入只支持键盘（`keyboardputscancode`）；鼠标输入需要给 `vm.inputCommand` 配一个访客代理命令。
+- VMware 抓帧用 `vmrun captureScreen`（需要 `user`/`password` 和 VMware Tools）；`vmrun` 没有原生输入注入，也必须配置 `vm.inputCommand`。
+- `vm.inputCommand` 是字符串数组，首项为程序，其余为参数，支持 `{device}` `{code}` `{down}` `{x}` `{y}` `{dx}` `{dy}` `{button}` 占位符，例如 `["C:/agent/vm-input.exe", "{device}", "{code}", "{down}", "{x}", "{y}"]`。
+
+选取后自动生成尺寸/DPI 守卫与图片标定；不自动猜测游戏 UI 缩放或迁移模板。兼容状态见 [COMPATIBILITY.md](COMPATIBILITY.md)。
 
 ## 精度回归、长稳和保留策略
 

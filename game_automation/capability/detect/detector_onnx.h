@@ -2,6 +2,7 @@
 
 #include <QJsonObject>
 #include <memory>
+#include <mutex>
 
 #include "game_automation/capability/screen/dxgi_capture.h"
 #include "game_automation/runner/case_package.h"
@@ -21,5 +22,7 @@ public:
 private:
   struct State;
   std::unique_ptr<State> m_state;
+  /// @brief 多 lane 共享同一会话时串行化复用缓冲与推理调用。
+  std::mutex m_runMutex;
 };
 }  // namespace GameTest

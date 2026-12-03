@@ -16,7 +16,7 @@
 
 #include "game_automation/runner/game_types.h"
 #include "game_automation/runner/protocol_keys.h"
-#include "input/send_input.h"
+#include "screen/image_codec.h"
 
 namespace GameTest {
 GameContext::GameContext(CasePackage value, QString directory, ResultWriter &events)
@@ -25,20 +25,38 @@ GameContext::GameContext(CasePackage value, QString directory, ResultWriter &eve
 }
 GameContext::~GameContext() = default;
 
+#ifdef GAME_WITH_VISION
+void GameContext::setSharedDetector(std::shared_ptr<DetectorOnnx> detector) {
+  m_sharedDetector = std::move(detector);
+}
+#endif
+
 void GameContext::initialize(const QString &imageOverride) {
   live = false;
   m_imagePath.clear();
+  screen.reset();
+  m_input.reset();
   const auto source = package.config["source"].toObject();
+  const QString type = source["type"].toString();
   if (!imageOverride.isEmpty())
     m_imagePath = imageOverride;
-  else if (source["type"] == "image")
+  else if (type == "image")
     m_imagePath = package.resolve(source["path"].toString());
-  else if (source["type"] == "window")
+  else if (type == "window" || type == "adb" || type == "vm") {
     live = true;
-  else if (source["type"] != "none")
-    throw Error(ExitPackage, "package", "source.type must be none, image or window");
+    screen = createCaptureBackend(source);
+    m_input = createInputBackend(source);
+  } else if (type != "none")
+    throw Error(ExitPackage, "package", "source.type must be none, image, window, adb or vm");
   if (live) {
-    const auto info = screen.bind(package.manifest["target"].toObject());
+    QJsonObject target;
+    if (type == "adb")
+      target = source["adb"].toObject();
+    else if (type == "vm")
+      target = source["vm"].toObject();
+    else
+      target = package.manifest["target"].toObject();
+    const auto info = screen->bind(target);
     const auto guards = package.manifest["guards"].toObject();
     for (const auto &dimension : {"w", "h"})
       if (guards.contains(dimension) && guards[dimension].toInt() != info[dimension].toInt())
@@ -48,13 +66,14 @@ void GameContext::initialize(const QString &imageOverride) {
       throw Error(ExitEnvironment, "environment", "DPI does not match configured profile");
   }
   environment["profile"] = package.config.value("profile");
+  if (screen) environment["captureBackend"] = screen->name();
   if (!m_imagePath.isEmpty() || live) capture();
 #ifdef GAME_WITH_VISION
   if (!package.config.value("detector").toObject().isEmpty()) {
     QElapsedTimer loadClock;
     loadClock.start();
-    const bool loaded = !m_detector;
-    if (loaded) {
+    const bool loaded = !m_detector && !m_sharedDetector;
+    if (!m_sharedDetector && !m_detector) {
       auto detectorPackage = package;
       if (!live) detectorPackage.config["source"] = QJsonObject{{"type", "image"}};
       m_detector = std::make_unique<DetectorOnnx>(detectorPackage);
@@ -62,10 +81,12 @@ void GameContext::initialize(const QString &imageOverride) {
     recordTiming("modelLoad", loadClock.nsecsElapsed() / 1e6);
     const int warmups = package.config.value("detector").toObject().value("warmupRuns").toInt(3);
     if (warmups < 0 || warmups > 50) throw Error(ExitPackage, "package", "warmupRuns must be 0..50");
-    for (int index = 0; index < (loaded ? warmups : 0); ++index) {
-      checkpoint();
-      m_detector->run(frame, {});
-    }
+    // 共享检测器由 multi runner 预热一次，避免每个 lane 重复跑 warmup。
+    if (!m_sharedDetector)
+      for (int index = 0; index < (loaded ? warmups : 0); ++index) {
+        checkpoint();
+        m_detector->run(frame, {});
+      }
     capture();
   }
 #endif
@@ -138,9 +159,9 @@ QJsonObject GameContext::capture() {
   const qint64 previousId = frame.id;
   const qint64 previousTime = frame.capturedAt;
   if (live)
-    frame = screen.capture();
+    frame = screen->capture();
   else if (!m_imagePath.isEmpty())
-    frame = DesktopCapture::readImage(m_imagePath);
+    frame = decodeImageFile(m_imagePath);
   else
     throw Error(ExitEnvironment, "environment", "Case has no image source");
   frame.id = frame.updated || previousId == 0 ? ++m_frameCounter : previousId;
@@ -269,6 +290,7 @@ QJsonObject GameContext::findTemplate(const QJsonObject &args, bool all) {
   QJsonObject result{{"found", !items.isEmpty()},
                      {"items", items},
                      {"conf", best},
+                     {"name", name},
                      {"frameId", frame.id},
                      {"ageMs", timer.elapsed() - frame.capturedAt},
                      {"costMs", clock.nsecsElapsed() / 1e6}};
@@ -302,8 +324,8 @@ QJsonObject GameContext::detect(const QJsonObject &args, bool cached) {
     result["ageMs"] = timer.elapsed() - frame.capturedAt;
     return result;
   }
-  if (!m_detector) m_detector = std::make_unique<DetectorOnnx>(package);
-  auto result = m_detector->run(frame, args);
+  if (!m_detector && !m_sharedDetector) m_detector = std::make_unique<DetectorOnnx>(package);
+  auto result = m_sharedDetector ? m_sharedDetector->run(frame, args) : m_detector->run(frame, args);
   result["cached"] = false;
   result["frameId"] = frame.id;
   result["ageMs"] = timer.elapsed() - frame.capturedAt;
@@ -326,7 +348,7 @@ QString GameContext::evidence(const QString &tag) {
   safe = safe.left(64);
   const QString relative = QString("evidence/%1-%2.png").arg(m_evidenceCount).arg(safe);
   QDir().mkpath(QDir(output).filePath("evidence"));
-  DesktopCapture::saveImage(frame, QDir(output).filePath(relative));
+  encodeImagePng(frame, QDir(output).filePath(relative));
   QJsonObject artifact{{"path", relative}, {"frameId", frame.id}, {"tag", tag.left(256)}};
   artifacts.append(artifact);
   writer.event(Protocol::kArtifact, artifact);
@@ -341,27 +363,30 @@ void GameContext::acknowledge(qint64 ticket) {
 
 void GameContext::input(QJsonObject command) {
   checkpoint();
-  if (!live || !allowInput)
-    throw Error(ExitEnvironment, "environment", "Real input requires window source and --allow-input");
-  NativeInput::validate(command);
-  const auto window = screen.windowInfo(true);
+  if (!live || !allowInput || !m_input)
+    throw Error(ExitEnvironment, "environment",
+                "Real input requires window/adb/vm source and --allow-input");
+  m_input->validate(command);
+  const auto window = screen->windowInfo(m_input->requiresForeground());
   if (window["w"].toInt() != frame.width || window["h"].toInt() != frame.height)
     throw Error(ExitEnvironment, "environment", "Client size changed since observation; input stopped");
-  const QString device = command["device"].toString();
-  const bool stateful = device == "key" || device == "button";
+  const QString key = m_input->stateKey(command);
+  const bool stateful = !key.isEmpty();
   if (stateful && command["down"].toBool()) {
     const qint64 ticket = ++m_inputTicket;
     writer.event("inputState", {{"command", command}, {"ticket", ticket}});
-    std::unique_lock lock(m_ackMutex);
-    if (!m_ackCondition.wait_for(lock, std::chrono::seconds(2),
-                                 [&] { return m_ackTicket >= ticket; }))
-      throw Error(ExitInternal, "protocol", "Input ledger acknowledgement timed out");
-    m_pressed[NativeInput::stateKey(command)] = command;
+    if (!localInputAck) {
+      std::unique_lock lock(m_ackMutex);
+      if (!m_ackCondition.wait_for(lock, std::chrono::seconds(2),
+                                   [&] { return m_ackTicket >= ticket; }))
+        throw Error(ExitInternal, "protocol", "Input ledger acknowledgement timed out");
+    }
+    m_pressed[key] = command;
   }
-  screen.windowInfo(true);
-  NativeInput::send(command);
+  screen->windowInfo(m_input->requiresForeground());
+  m_input->send(command);
   if (stateful && !command["down"].toBool()) {
-    m_pressed.remove(NativeInput::stateKey(command));
+    m_pressed.remove(key);
     writer.event("inputState", {{"command", command}, {"ticket", 0}});
   }
   // 操作后旧帧不能用于下一次点击/推理，必须重新观测。
@@ -370,9 +395,10 @@ void GameContext::input(QJsonObject command) {
 }
 
 void GameContext::releaseInputs() {
+  if (!m_input) return;
   for (auto command : std::as_const(m_pressed)) {
     command["down"] = false;
-    NativeInput::send(command);
+    m_input->send(command);
     writer.event("inputState", {{"command", command}, {"ticket", 0}});
   }
   m_pressed.clear();
@@ -391,8 +417,7 @@ void GameContext::recordTiming(const QString &name, double milliseconds) {
   ++count;
 }
 
-QJsonObject GameContext::timingSummary() const {
-  QJsonObject result;
+QJsonObject GameContext::timingSummary() const {  QJsonObject result;
   for (auto it = samples.begin(); it != samples.end(); ++it) {
     auto values = it.value();
     if (values.isEmpty()) continue;

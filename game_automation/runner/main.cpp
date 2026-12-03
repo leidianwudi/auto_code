@@ -14,6 +14,7 @@
 #include "game_automation/capability/game_api.h"
 #include "game_automation/capability/screen/dxgi_capture.h"
 #include "game_types.h"
+#include "multi_runner.h"
 #include "probe_session.h"
 #include "protocol_keys.h"
 #include "result_writer.h"
@@ -49,10 +50,10 @@ int main(int argc, char **argv) {
     QSet<QString> flags;
     const QSet<QString> valueOptions{"--run",         "--worker", "--probe",        "--output",
                                      "--models-root", "--image",  "--run-id",       "--attempt-id",
-                                     "--attempt",     "--repeat", "--probe-session"};
+                                     "--attempt",     "--repeat", "--probe-session", "--targets"};
     const QSet<QString> flagOptions{"--list-adapters", "--version", "--list-capabilities",
                                     "--json",          "--vm",      "--allow-input",
-                                    "--recovery-only", "--help"};
+                                    "--recovery-only", "--help",    "--multi"};
     for (int index = 0; index < args.size(); ++index) {
       const QString arg = args[index];
       if (valueOptions.contains(arg)) {
@@ -94,11 +95,15 @@ int main(int argc, char **argv) {
       std::puts(
           "game_runner --run <case-or-suite> --output <dir> [--repeat N] [--vm]\n"
           "            [--models-root <dir>] [--image <file>] [--allow-input]\n"
+          "game_runner --run <case> --multi --targets <targets.json> --output <dir>\n"
+          "            [--repeat N] [--allow-input]\n"
           "game_runner --probe <case> --image <file> --output <dir>\n"
           "game_runner --probe-session <case> [--models-root <dir>]\n"
           "game_runner --version --json | --list-capabilities --json");
       return 0;
     }
+    if (flags.contains("--multi") && !values.contains("--run"))
+      throw GameTest::Error(GameTest::ExitPackage, "package", "--multi requires --run and --targets");
     const int modes = int(values.contains("--run")) + int(values.contains("--worker")) +
                       int(values.contains("--probe")) + int(values.contains("--probe-session"));
     if (modes != 1) throw GameTest::Error(GameTest::ExitPackage, "package", "Choose exactly one run mode");
@@ -131,6 +136,21 @@ int main(int argc, char **argv) {
     options.image = values["--image"];
     options.allowInput = flags.contains("--allow-input");
     options.useVm = flags.contains("--vm");
+    options.multi = flags.contains("--multi");
+    options.targets = values["--targets"];
+    if (options.multi) {
+      if (options.targets.isEmpty())
+        throw GameTest::Error(GameTest::ExitPackage, "package", "--multi requires --targets");
+      if (!options.image.isEmpty())
+        throw GameTest::Error(GameTest::ExitPackage, "package", "--multi does not support --image");
+      bool validMulti = false;
+      options.repeat = values.value("--repeat", "1").toInt(&validMulti);
+      if (!validMulti || options.repeat < 1 || options.repeat > 1000)
+        throw GameTest::Error(GameTest::ExitPackage, "package", "--repeat must be 1..1000");
+      return GameTest::runMulti(options, g_cancelled);
+    }
+    if (!options.targets.isEmpty())
+      throw GameTest::Error(GameTest::ExitPackage, "package", "--targets requires --multi");
     bool valid = false;
     options.repeat = values.value("--repeat", "1").toInt(&valid);
     if (!valid || options.repeat < 1 || options.repeat > 1000)
