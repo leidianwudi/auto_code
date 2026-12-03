@@ -72,3 +72,8 @@ compile_commands.json
 
 # Trae 本地规格草稿（工作记录，不入库）
 .trae/specs/
+
+# Game framework local outputs and Python caches
+/game-results/
+__pycache__/
+*.pyc

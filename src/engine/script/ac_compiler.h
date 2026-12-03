@@ -71,6 +71,7 @@ private:
   AcModule *m_module = nullptr;
   AcFuncUnit *m_cur = nullptr;  ///< 当前正在生成的函数单元
   QString m_error;
+  QString m_emissionFile;
   AcDiagCollector *m_diagCollector = nullptr;  ///< 结构化诊断收集器（编译失败时产出）
 
   /// 函数名 → 函数单元下标（方法名为 "类名.方法名"）

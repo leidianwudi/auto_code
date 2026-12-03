@@ -1,0 +1,10 @@
+{
+  "schemaVersion": 1,
+  "engineApiVersion": 1,
+  "capabilityVersion": 1,
+  "gameId": "synthetic",
+  "id": "template_smoke",
+  "name": "离线模板与物理像素坐标",
+  "entry": "main.ac",
+  "timeouts": {"entry": 30000, "attempt": 60000}
+}

@@ -1,0 +1,8 @@
+{
+  "schemaVersion": 1, "engineApiVersion": 1, "capabilityVersion": 1,
+  "gameId": "world_of_warcraft", "id": "input_roundtrip",
+  "name": "魔兽世界：自定义界面切换与恢复", "entry": "main.ac",
+  "skip": true,
+  "target": {"title":"魔兽世界","match":"contains","activate":true},
+  "timeouts": {"entry":30000,"attempt":45000}
+}

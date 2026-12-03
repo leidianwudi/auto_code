@@ -13,6 +13,7 @@
 #include <QByteArray>
 #include <QString>
 #include <QUuid>
+#include <mutex>
 
 #include "../ac_language.h"
 #include "fun_mgr.h"
@@ -51,7 +52,10 @@ void FunDb::init() {
   // 显式初始化 MySQL 客户端库：若不显式调用，首个 mysql_init 会隐式初始化，
   // 而隐式初始化非线程安全 —— 并行 worker 首次 new DB() 并发触发会竞态。
   // 必须在应用启动期（单线程阶段）完成；重复调用为幂等 no-op
-  mysql_library_init(0, nullptr, nullptr);
+  static std::once_flag s_initialized;
+  std::call_once(s_initialized, [] { mysql_library_init(0, nullptr, nullptr); });
+  FunMgr::ins().registerLifecycle(
+      QStringLiteral("db"), [] { return std::make_shared<ConnectionScope>(); }, cleanup);
 
   // 注册原生类 DB 的构造器（纯参数，new DB({...}) 时调用）
   FunMgr::ins().registerFuncs(QString::fromLatin1(AcDB::kClassName),

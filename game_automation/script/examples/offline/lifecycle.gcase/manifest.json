@@ -1,0 +1,6 @@
+{
+  "schemaVersion": 1, "engineApiVersion": 1, "capabilityVersion": 1,
+  "gameId": "framework_demo", "id": "lifecycle", "name": "跨阶段生命周期",
+  "setup": "setup.ac", "entry": "main.ac", "teardown": "teardown.ac",
+  "timeouts": {"entry": 5000, "attempt": 10000}
+}

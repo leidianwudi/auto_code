@@ -10,7 +10,12 @@ if(NOT DEFINED CMAKE_PREFIX_PATH)
     endif()
 endif()
 
-find_package(Qt6 6.5 REQUIRED COMPONENTS Core Widgets Sql Network Svg Concurrent)
+option(AC_BUILD_IDE "Build the code generation IDE and its database extension" ON)
+option(AC_BUILD_GAME_TESTS "Build the standalone game test framework" ON)
+find_package(Qt6 6.5 REQUIRED COMPONENTS Core Network)
+if(AC_BUILD_IDE)
+  find_package(Qt6 6.5 REQUIRED COMPONENTS Widgets Sql Svg Concurrent)
+endif()
 
 qt_standard_project_setup()
 
@@ -25,133 +30,11 @@ set(CMAKE_AUTOUIC OFF)
 #  auto_code_tests 直接链接同一份库，消除手工摘抄源文件的双份维护。
 # ════════════════════════════════════════════════════════════
 
-add_library(ac_core STATIC
-    src/core/json/ac_json_value.h
-    src/core/json/ac_json_value.cpp
-    src/core/json/ac_json_parse.cpp
-    src/core/json/ac_json_write.cpp
-)
-target_include_directories(ac_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
-target_link_libraries(ac_core PUBLIC Qt::Core)
+add_subdirectory(src/core)
+add_subdirectory(src/engine)
+add_subdirectory(game_automation)
 
-add_library(ac_engine STATIC
-    # ── 脚本引擎 ──
-    src/engine/script/ac_type.h
-    src/engine/script/ac_type.cpp
-    src/engine/script/ac_diagnostic.h
-    src/engine/script/ac_diagnostic.cpp
-    src/engine/script/ac_lexer.h
-    src/engine/script/ac_lexer.cpp
-    src/engine/script/ac_parser.h
-    src/engine/script/ac_parser.cpp
-    src/engine/script/ac_parser_expr.cpp
-    src/engine/script/ac_parser_stmt.cpp
-    src/engine/script/ac_interpreter.h
-    src/engine/script/ac_interpreter.cpp
-    src/engine/script/ac_interpreter_expr.cpp
-    src/engine/script/ac_interpreter_stmt.cpp
-    src/engine/script/ac_debugger.h
-    src/engine/script/ac_debugger.cpp
-    src/engine/script/ac_builtin_eval.h
-    src/engine/script/ac_builtin_eval.cpp
-    src/engine/script/ac_object_manager.h
-    src/engine/script/ac_object_manager.cpp
-    src/engine/script/ac_executor.h
-    src/engine/script/ac_executor.cpp
-    src/engine/script/ac_type_checker.h
-    src/engine/script/ac_type_checker.cpp
-    src/engine/script/ac_engine.h
-    src/engine/script/ac_engine.cpp
-    src/engine/script/ast_visitor.h
-    src/engine/script/ast_visitor.cpp
-    src/engine/script/undeclared_ident_validator.h
-    src/engine/script/undeclared_ident_validator.cpp
-    src/engine/script/ac_validator.h
-    src/engine/script/ac_validator.cpp
-    src/engine/script/ac_compiler.h
-    src/engine/script/ac_compiler.cpp
-    src/engine/script/ac_opcode.h
-    src/engine/script/ac_vm.h
-    src/engine/script/ac_vm.cpp
-    src/engine/script/ac_module_io.h
-    src/engine/script/ac_module_io.cpp
-    src/engine/script/ac_bytecode_cache.h
-    src/engine/script/ac_bytecode_cache.cpp
-    src/engine/script/ac_semantic_service.h
-    src/engine/script/ac_semantic_service.cpp
-    src/engine/script/ac_builtin_loader.h
-    src/engine/script/ac_builtin_loader.cpp
-    src/engine/script/ac_symbol_table.h
-    src/engine/script/ac_symbol_table.cpp
-    # ── 模板引擎 ──
-    src/engine/tpl/tpl_engine.h
-    src/engine/tpl/tpl_engine.cpp
-    src/engine/tpl/tpl_validator.h
-    src/engine/tpl/tpl_validator.cpp
-    src/engine/tpl/tpl_ast.h
-    src/engine/tpl/tpl_lexer.h
-    src/engine/tpl/tpl_lexer.cpp
-    src/engine/tpl/tpl_parser.h
-    src/engine/tpl/tpl_parser.cpp
-    src/engine/tpl/tpl_renderer.h
-    src/engine/tpl/tpl_renderer.cpp
-    # ── 校验 / 重命名 / 语义 ──
-    src/engine/schema_validator.h
-    src/engine/schema_validator.cpp
-    src/engine/validation_result.h
-    src/engine/json_validator.h
-    src/engine/json_validator.cpp
-    src/engine/rename/symbol_rename.h
-    src/engine/rename/symbol_rename.cpp
-    src/engine/semantic/workspace_index.h
-    src/engine/semantic/workspace_index.cpp
-    # ── 内置函数 ──
-    src/engine/function/fun_str.h
-    src/engine/function/fun_str.cpp
-    src/engine/function/fun_db.h
-    src/engine/function/fun_db.cpp
-    src/engine/function/fun_file.h
-    src/engine/function/fun_file.cpp
-    src/engine/function/fun_json.h
-    src/engine/function/fun_json.cpp
-    src/engine/function/fun_mgr.h
-    src/engine/function/fun_mgr.cpp
-    src/engine/function/fun_args.h
-    src/engine/function/fun_builtin.h
-    src/engine/function/fun_builtin.cpp
-    src/engine/ac_language.h
-    # ── 非界面工具（util/common）──
-    src/util/common/util_json.h
-    src/util/common/util_json.cpp
-    src/util/common/util_file.h
-    src/util/common/util_file.cpp
-    src/util/common/path_resolver.h
-    src/util/common/path_resolver.cpp
-    src/util/common/http_client.h
-    src/util/common/http_client.cpp
-    src/util/common/ac_log.h
-    src/util/common/workspace_diag.h
-    src/util/common/workspace_diag.cpp
-    src/util/common/workspace_iter.h
-)
-target_include_directories(ac_engine PUBLIC
-    ${CMAKE_CURRENT_SOURCE_DIR}
-    ${CMAKE_CURRENT_SOURCE_DIR}/third_party/mysql-connector-c/include
-)
-target_compile_definitions(ac_engine PUBLIC
-    PROJECT_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}"
-    # 调试模式宏：需要调试 ac 引擎 / 模板引擎日志时取消注释
-    # AC_DEBUG
-)
-target_link_libraries(ac_engine
-    PUBLIC
-        ac_core
-        Qt::Core
-        Qt::Network
-    PRIVATE
-        ${CMAKE_CURRENT_SOURCE_DIR}/third_party/mysql-connector-c/lib/libmysql.lib
-)
-
+if(AC_BUILD_IDE)
 add_library(ac_ui STATIC
     # ── UI 工具层（src/util/ui + util/design）──
     src/util/ui/code/tree_dir.h
@@ -388,6 +271,7 @@ target_link_libraries(ac_ui
     PUBLIC
         ac_core
         ac_engine
+        ac_engine_db
         Qt::Widgets
         Qt::Sql
         Qt::Svg
@@ -398,6 +282,10 @@ target_link_libraries(ac_ui
 # 界面对象只编译一次，主程序与界面回归测试共享相同实现。
 qt_add_executable(auto_code WIN32 MACOSX_BUNDLE main.cpp res/app_icon.rc)
 target_link_libraries(auto_code PRIVATE ac_ui)
+if(TARGET ac_ui_game)
+  target_link_libraries(auto_code PRIVATE ac_ui_game)
+  target_compile_definitions(auto_code PRIVATE AC_GAME_WORKSPACE=1)
+endif()
 
 # 本地图标集（与 shop IconSelect 同源）：图标选择器离线渲染，不依赖在线 Iconify API
 qt_add_resources(auto_code "icon_resources"
@@ -531,6 +419,7 @@ target_compile_definitions(auto_code_tests PRIVATE
 target_link_libraries(auto_code_tests PRIVATE
     ac_core
     ac_engine
+    ac_engine_db
     Qt::Core
 )
 
@@ -551,3 +440,5 @@ target_link_libraries(ac_bench PRIVATE
     ac_engine
     Qt::Core
 )
+
+endif() # AC_BUILD_IDE

@@ -1,0 +1,49 @@
+#include "result_writer.h"
+
+#include <QDir>
+#include <QFileInfo>
+#include <QJsonDocument>
+#include <QSaveFile>
+#include <cstdio>
+
+#include "console_output.h"
+#include "game_types.h"
+
+namespace GameTest {
+ResultWriter::ResultWriter(QString runId, QString attemptId)
+    : m_runId(std::move(runId)), m_attemptId(std::move(attemptId)) {}
+
+void ResultWriter::event(const QString &type, QJsonObject data) {
+  std::lock_guard lock(m_mutex);
+  data["protocolVersion"] = kProtocolVersion;
+  if (!m_runId.isEmpty() || !data.contains("runId")) data["runId"] = m_runId;
+  if (!m_attemptId.isEmpty() || !data.contains("attemptId")) data["attemptId"] = m_attemptId;
+  data["seq"] = ++m_sequence;
+  data["type"] = type;
+  publishConsoleEvent(data);
+}
+
+void ResultWriter::save(const QString &path, const QJsonObject &result) {
+  if (!QDir().mkpath(QFileInfo(path).absolutePath()))
+    throw Error(6, "protocol", "Cannot create result directory: " + path);
+  QSaveFile file(path);
+  const auto bytes = QJsonDocument(result).toJson(QJsonDocument::Indented);
+  if (!file.open(QIODevice::WriteOnly) || file.write(bytes) != bytes.size() || !file.commit())
+    throw Error(6, "protocol", "Cannot commit result: " + path);
+}
+
+QJsonObject ResultWriter::result(const QString &caseId, int attempt, int code,
+                                 const QJsonObject &failure, qint64 durationMs) const {
+  return {{"resultSchemaVersion", kResultVersion},
+          {"runId", m_runId},
+          {"caseId", caseId},
+          {"attemptId", m_attemptId},
+          {"attempt", attempt},
+          {"status", statusFor(code)},
+          {"exitCode", code},
+          {"durationMs", durationMs},
+          {"failure", failure.isEmpty() ? QJsonValue(QJsonValue::Null) : QJsonValue(failure)},
+          {"cleanupFailure", QJsonValue(QJsonValue::Null)},
+          {"retried", attempt > 1}};
+}
+}  // namespace GameTest

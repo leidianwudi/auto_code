@@ -1,0 +1,54 @@
+name: Interactive game validation
+on:
+  workflow_dispatch:
+    inputs:
+      allow_input:
+        description: Allow input on the dedicated logged-in game-test desktop
+        type: boolean
+        required: true
+        default: false
+permissions:
+  contents: read
+jobs:
+  game:
+    runs-on: [self-hosted, Windows, X64, game-test]
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate dedicated machine configuration
+        shell: pwsh
+        run: |
+          foreach($key in @('GAME_TEST_RUNNER','GAME_TEST_SUITE','GAME_TEST_MODELS')) {
+            $value = [Environment]::GetEnvironmentVariable($key)
+            if(!$value -or !(Test-Path -LiteralPath $value)) { throw "Configure machine variable $key" }
+          }
+          & $env:GAME_TEST_RUNNER --version --json
+          if($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $env:GAME_TEST_RUNNER --list-adapters --json
+      - name: Run configured game suite
+        shell: pwsh
+        run: |
+          $arguments = @('--run',$env:GAME_TEST_SUITE,'--models-root',$env:GAME_TEST_MODELS,
+            '--output','game-results','--repeat','10')
+          if('${{ inputs.allow_input }}' -eq 'true') { $arguments += '--allow-input' }
+          & $env:GAME_TEST_RUNNER @arguments
+          exit $LASTEXITCODE
+      - name: Precision regression when a fixed holdout is configured
+        if: success()
+        shell: pwsh
+        run: |
+          if($env:GAME_TEST_DATASET -and $env:GAME_TEST_MODEL_CASE) {
+            $arguments = @('--runner',$env:GAME_TEST_RUNNER,'--package',$env:GAME_TEST_MODEL_CASE,
+              '--models-root',$env:GAME_TEST_MODELS,'--dataset',$env:GAME_TEST_DATASET,
+              '--output','game-results/precision.json')
+            if($env:GAME_TEST_MODEL_BASELINE) { $arguments += @('--baseline',$env:GAME_TEST_MODEL_BASELINE) }
+            python game_automation/tools/evaluate_model.py @arguments
+            exit $LASTEXITCODE
+          }
+          Write-Output 'No fixed holdout configured; precision gate remains unvalidated.'
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: game-results
+          path: game-results/
+          retention-days: 14

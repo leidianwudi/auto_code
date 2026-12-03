@@ -302,6 +302,13 @@
     ],
     "frontend": true,
     "adminQueryMode": "read",
+    "adminPage": {
+      "customSave": true,
+      "saveUrl": "/api/market/goods/edit",
+      "keyField": "id",
+      "editFields": ["revision", "delivery_hours", "auto_receive_hours"],
+      "notice": "平台可编辑商品名称、介绍及交付时限。保存后商品下架并回到草稿，由商户重新送审；规格、价格、库存和历史订单不在此处修改。"
+    },
     "appQuery": false,
     "manualUpdateTime": false,
     "selCols": [
@@ -471,7 +478,7 @@
       {
         "ref": "revision",
         "label": "审核版本",
-        "writable": false,
+        "writable": true,
         "editEditable": false
       },
       {
@@ -483,14 +490,18 @@
       {
         "ref": "delivery_hours",
         "label": "交付时限（小时）",
-        "writable": false,
-        "editEditable": false
+        "writable": true,
+        "editEditable": true,
+        "minValue": 1,
+        "maxValue": 720
       },
       {
         "ref": "auto_receive_hours",
         "label": "自动收货（小时）",
-        "writable": false,
-        "editEditable": false
+        "writable": true,
+        "editEditable": true,
+        "minValue": 0,
+        "maxValue": 720
       },
       {
         "ref": "review_note",
@@ -512,7 +523,7 @@
       }
     ],
     "genAdd": false,
-    "genEdit": false,
+    "genEdit": true,
     "genDelete": false,
     "genDetail": true,
     "i18n": {

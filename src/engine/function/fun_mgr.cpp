@@ -9,7 +9,6 @@
 #include <shared_mutex>
 
 #include "fun_builtin.h"
-#include "fun_db.h"
 #include "fun_file.h"
 #include "fun_json.h"
 #include "fun_str.h"
@@ -34,7 +33,6 @@ void FunMgr::init() {
   static std::once_flag initialized;
   std::call_once(initialized, []() {
     FunStr::init();
-    FunDb::init();
     FunFile::init();
     FunJson::init();
     FunBuiltin::init();
@@ -45,7 +43,34 @@ void FunMgr::init() {
 // cleanup — 全局清理：释放全局资源
 // ============================================================================
 
-void FunMgr::cleanup() { FunDb::cleanup(); }
+void FunMgr::cleanup() {
+  std::vector<std::function<void()>> callbacks;
+  {
+    std::shared_lock lock(ins().m_registryMutex);
+    for (const auto &[name, hooks] : ins().m_lifecycles)
+      if (hooks.cleanup) callbacks.push_back(hooks.cleanup);
+  }
+  for (const auto &callback : callbacks) callback();
+}
+
+void FunMgr::registerLifecycle(const QString &name, ScopeFactory factory,
+                               std::function<void()> cleanup) {
+  std::unique_lock lock(m_registryMutex);
+  m_lifecycles[name] = {std::move(factory), std::move(cleanup)};
+}
+
+std::vector<std::shared_ptr<void>> FunMgr::createExecutionScopes() const {
+  std::vector<ScopeFactory> factories;
+  {
+    std::shared_lock lock(m_registryMutex);
+    for (const auto &[name, hooks] : m_lifecycles)
+      if (hooks.factory) factories.push_back(hooks.factory);
+  }
+  // 工厂可能重入注册表，必须在释放注册锁后创建会话。
+  std::vector<std::shared_ptr<void>> scopes;
+  for (const auto &factory : factories) scopes.push_back(factory());
+  return scopes;
+}
 
 // ============================================================================
 // registerFuncs — 注册一个类的所有函数

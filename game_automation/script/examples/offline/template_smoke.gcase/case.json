@@ -1,0 +1,6 @@
+{
+  "source": {"type": "image", "path": "scene.png"},
+  "rois": {"hud": {"x": 5, "y": 4, "w": 40, "h": 30}},
+  "templates": {"target": {"path": "target.png", "roi": "hud", "threshold": 0.99}},
+  "params": {}
+}

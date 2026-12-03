@@ -1,684 +1,701 @@
-# 游戏自动化测试工具（game_test）开发计划
+# 游戏自动化测试工具（game_automation）开发计划
 
-> 版本 v0.2 · 2026-12-03 · 状态：已定案（Q1 脚本模型、Q2 目标形态已决，见 D9/D10）
+> 版本 v0.6 · 2026-12-03 · 状态：通用工程实现与自动验证已补齐，真实游戏与外部环境验收待用户；离线验证与真实游戏验收分别记录。
 >
-> 前置阅读：[architecture.md](architecture.md)（引擎分层与执行路径）、[ac_language_spec.md](ac_language_spec.md)（语言语义）、[ui_architecture.md](ui_architecture.md)（UI 规范）
+> 前置阅读：[architecture.md](architecture.md)、[ac_language_spec.md](ac_language_spec.md)、[ui_architecture.md](ui_architecture.md)、[code_style.md](code_style.md)。
 >
-> 本计划覆盖两个产物：`auto_code` 新增的**游戏脚本开发工作区**，以及独立可执行 **`game_runner`**。计划中的所有行号/文件引用均基于当前代码实测，不是估算。
+> 两个产物：独立命令行程序 `game_runner`，以及 `auto_code` 内的游戏脚本开发工作区。先交付可复现的测试闭环，再建设开发界面。代码依据见 §13.1；性能数字为设计目标，不代表已有实测结果。
+
+---
+
+## 0. 当前执行约定与进度
+
+用户确认：框架必须支持多个游戏；魔兽世界仅为首个假设示例。先自主完成不依赖真实游戏的功能，由用户后续运行游戏验证。**M0 的游戏/资产缺失不再阻塞 M1–M5 中可独立开发和离线验证的部分；真实游戏发布验收仍须完成原有闸门。**
+
+| 范围 | 当前实现 | 验证边界 |
+|---|---|---|
+| 工程与引擎 | core/engine CMake、可选数据库扩展、通用生命周期钩子、只读诊断出口 | 既有引擎测试与代码生成宿主构建回归 |
+| 多游戏 runner | gameId/id 包隔离、阶段脚本、版本/路径/资产校验、串行多轮、重试、看护、取消、报告 | 合成用例、实际 worker、外部杀进程、20 用例 × 10 轮 |
+| 视觉与输入 | DXGI/WIC、OpenCV、固定契约 ONNX、DirectML、输入账本 | 固定图片/合成模型可验证；真实窗口输入与游戏兼容等待用户 |
+| 开发工作区 | 复用编辑器、配置包、ROI/模板、离线试跑、结果、数据导出 | 无窗口 UI 冒烟与图像坐标；新手效率和真实调参体验待测 |
+| 魔兽世界示例 | 观测冒烟、UI 状态、界面切换骨架 | 无真实模板/训练权重；后两项默认 skip，不能当作通过 |
+| 分发与性能 | 构建/部署脚本、计时/内存数据与报告 | 部署包和离线数据另报；不宣称真实游戏 33ms/12ms、精度或长期稳定性达标 |
+
+正式代码目录采用 game_automation/，其中 tests/ 专门存放框架自身测试；产品文件不再放名为 game_test 的模块。逐项状态见 [交付清单](../game_automation/DELIVERY.md)，兼容范围见 [兼容矩阵](../game_automation/COMPATIBILITY.md)。
+
+当前接口、命令、模型限制及实际构建方式以 [game_automation/README.md](../game_automation/README.md) 为准，离线与部署证据见 [验证记录](../game_automation/VALIDATION.md)。下面仍保留完整目标与后续验收要求，不能仅因代码存在就把整项里程碑标记完成。
 
 ---
 
 ## 1. 目标与边界
 
-### 1.1 目标
+### 1.1 目标与指标
 
-面向**自有或已获授权的游戏**做 UI 层自动化测试与回归，不读内存、不注入、不做反作弊绕过。
+面向自有或已获授权的 3D 游戏，通过 UI 操作完成业务回归。框架同时负责状态准备、操作、业务断言、证据与恢复，不能以“检测到目标并发送点击”代替测试通过。
 
-三条硬指标（来自需求方）：
-
-| 指标 | 目标 | 说明 |
+| 指标 | 设计目标 | 验收口径 |
 |---|---|---|
-| 执行效率 | 单帧闭环 P95 ≤ 33ms（1080p，HUD 模板 + 世界目标检测各一次） | 对应 30fps 稳定运行；3D 形态下 GPU 推理是硬前提（D11） |
-| 内存占用 | 进程基线 ≤ 150MB；含推理会话 ≤ 350MB（不含模型权重） | 模型文件外置，按用例加载/释放 |
-| 可扩展 | 新增一项能力 = 加一个 C++ 函数 + 一条 schema 版本，不改引擎核心 | 经 `FunMgr` 注册，见 §5.3 |
+| 闭环延迟 | 1080p 下单轮 P95 ≤ 33ms | M0 锁定模型、ROI、硬件及游戏负载，按 §9.2 测量；不能据此直接宣称游戏或工具稳定 30fps |
+| 模型推理 | 参考目标稳态 P95 ≤ 12ms（当前测试机为 Arc A750） | 初始候选 batch=1、640 输入；测同步完成的模型执行时间，另报完整检测耗时；EP 和模型未定前不保证达成 |
+| 内存 | 无模型 worker 稳态工作集目标 ≤ 150MB；含模型目标 ≤ 350MB | 包含加载的权重与会话；另报私有提交量、峰值、父进程和进程树总量，显存单列 |
+| 可扩展 | 通过函数注册和契约扩展接入能力 | 不向解释器、VM 添加游戏逻辑；不承诺每项能力只修改一个函数 |
+| 分发体积 | runner 核心压缩包目标 ≤ 60MB | 必需 Qt、OpenCV、推理运行时全部计入；模型和资产单列；M0 制作部署样包后冻结预算 |
+| 既有回归 | 引擎及代码生成工作区零已知回归 | 引擎测试、相关 UI 测试和代码生成冒烟通过 |
 
-另加两条工程指标：
+原有性能、体积目标保留为待验证目标。调整输入尺寸、检测频率或目标范围后，必须重新验收精度与闭环，不得只更新耗时。模型文件外置不等于其运行时内存可以从预算扣除。
 
-| 指标 | 目标 |
-|---|---|
-| 安装包 | ≤ 60MB（不含模型与模板资产） |
-| 回归 | `auto_code_tests` 全绿，代码生成工作区零回归 |
+### 1.2 首期范围
 
-### 1.2 非目标（明确排除，防止范围蔓延）
+- Windows x64，单台测试机、单个交互桌面；真实输入用例串行。
+- 架构从首期支持多个独立 gameId；真实游戏验收先从魔兽世界的一个版本、1080p、一个 DPI 和无边框窗口化配置开始，再扩展其他游戏与显示配置。
+- runner 首期纯 CLI，使用 `QCoreApplication`；无参显示帮助，不内置薄面板。
+- 脚本采用 `.ac`，通过 `call("game", …)` 调能力；旧可视化任务树封存，不添加游戏专属语法。
+- 不读写游戏内存、不注入、不做驱动模拟、反作弊绕过或商业网游挂机刷资源。
+- 不做 Linux/macOS/移动端、多机调度、录制回放、`.acb` 分发或能力 DLL 插件体系。
+- 不内置训练。前期使用外部标注/训练工具，框架负责采集、导入校验和消费 ONNX；内置数据集工具后置。
+- OCR、通用距离估算、目标追踪、复杂战斗策略按用例需求另行评估。
+- 保留现有解释器/VM 契约验证，以解释器为首期执行基线。
 
-- 不做内存读写、进程注入、驱动级模拟、反作弊对抗。
-- 不做商业网游的挂机刷资源（合规边界见 §11 R1）。
-- 首期只支持 Windows x64，不做 Linux/macOS/移动端。
-- 不做"可视化任务树编排"（`auto_dev` 那套路线封存，理由见 §8）。
-- 不做脚本语言的语法糖（裸名函数）——首期只用 `call("game", …)` 泛化路由。
-- 不做 `.acb` 预编译分发（回归跑量上来后再评估）。
-- **不内置模型训练**：工具只负责"产出数据集 + 消费 ONNX"，训练在外部（Ultralytics/PyTorch）完成，不把训练框架塞进 Qt 工程。
+### 1.3 成功标准
 
-### 1.3 成功标准（可验证）
-
-1. 拿 3 个真实用例，从空包到跑通 ≤ 10 分钟（新手路径实测计时）。
-2. 20 条用例 headless 连跑 10 轮，无崩溃、无漏跑、退出码正确。
-3. 故意让某用例死循环/触发崩溃，runner 存活且其余用例正常完成。
-4. 30 分钟 soak，RSS 增长 < 5%。
-5. 脚本层耗时占单帧 < 5%（插桩实测，而非估算）。
-6. 3D 检测：留出集 `mAP50 ≥ 0.75`（自建数据集，目标类别 ≥ 3 类）；单帧推理 P95 ≤ 12ms（A770 + DirectML）。
-7. 同一用例在 1080p 与 2K 下判定一致率 ≥ 95%（允许的阈值差异须记录在 `guards`）。
-
----
-
-## 2. 已定架构决策
-
-| 编号 | 决策 | 理由 | 不可违反的约束 |
-|---|---|---|---|
-| D1 | 两个产物：`auto_code`（含代码生成 + 游戏开发两个工作区）、`game_runner`（独立 exe） | runner 要能上测试机/进 CI，不能被 IDE 绑架 | runner 绝不依赖 `ac_ui` |
-| D2 | 引擎共用同一个 `ac_engine` target，**不复制源码** | 语言仍在活跃迭代，复制必然漂移 | 跨项目只共享库，不共享源文件副本 |
-| D3 | 能力层通过 `FunMgr::registerFuncs` 注册，不改引擎解释器/编译器 | 接口已公开，`shared_mutex` 保护，线程安全 | 不在 `ac_vm.cpp` / `ac_interpreter_*.cpp` 里加游戏逻辑 |
-| D4 | 首期脚本用 `call("game", …)`，**不动 `ac_language.h`** | 裸名函数需进 `AcBuiltin::kAll`，且 `UndeclaredIdentValidator` 会拦截（`undeclared_ident_validator.cpp:211`） | 语言层改动只由 `auto_code` 提交 |
-| D5 | 三层分离：数据 JSON / 逻辑 `.ac` / 能力 C++ | 纯 JSON 会退化成没有解析器的 DSL（无法表达条件与重试） | 像素、句柄、`cv::Mat` 禁止进入脚本值模型 |
-| D6 | Dev 的"运行"一律启动 `game_runner` 子进程 | 避免两套执行路径漂移 | Dev 不得在自己进程内"预览执行"当做真实结果 |
-| D7 | 设置按工作区加前缀分区 | 共用窗口几何/最近打开会互相覆盖 | `codegen/*` 与 `gamedev/*` 不交叉读 |
-| D8 | runner 单二进制双模式：参数为空→薄面板，`--run`→headless | 少一个二进制就少一份版本同步 | headless 不加载 GUI 平台插件 |
-| D9 | **定案**：脚本模型为 `.ac` 文本，可视化任务树封存 | 表达力完整、可 diff、可 import 复用、有行号诊断 | `Core/Game/Task` 与 `DevLoop*` 不进新工程 |
-| D10 | **定案**：目标为 3D → 检测分两路：HUD/UI 走模板，世界目标走检测模型 | 3D 目标有姿态/尺度/遮挡变化，纯模板必失效；HUD 又是准静态的，用模板最省 | 不承诺"一个模型包打天下"；两路各自有阈值与证据 |
-| D11 | GPU 推理为硬前提：ONNX Runtime + DirectML（备选 OpenVINO EP） | CPU EP 在 640 输入下通常 40–80ms，直接击穿 33ms 预算 | 无可用 GPU 时 runner 报环境不满足（退出码 5），不静默降级 |
+1. 三个真实用例有已知初始状态、业务断言和恢复流程，可重复执行，不依赖人工修复现场。
+2. 20 条用例串行运行 10 轮，无漏跑；每次尝试都有终态和退出码。
+3. 注入死循环、worker 崩溃、按键按住后强杀：父进程存活、输入释放；恢复成功后继续，不能恢复则停止该桌面的后续真实输入。
+4. 单 worker 暖机后运行 30 分钟，工作集、私有提交量目标增长 < 5%，无持续上升趋势，并检查句柄和显存；父进程跨轮调度另测，不能靠进程退出掩盖泄漏。
+5. 脚本占闭环耗时目标 < 5%，与冷启动、模型加载分开统计。
+6. 三类世界目标独立留出集初始目标 `mAP50 ≥ 0.75`、每类召回 ≥ 0.70；结合真实用例误检/漏检代价在 M0/M2 冻结阈值。
+7. M4 交付后，具备游戏环境及已验证模型/模板的新用户，用预置示例从配置到首次通过目标 ≤ 10 分钟；安装游戏、采集数据、训练模型另行计时。
 
 ---
 
-## 3. 总体架构
+## 2. 架构决策
 
-### 3.1 进程与依赖
+| 编号 | 决策 | 约束与理由 |
+|---|---|---|
+| D1 | 两个产物：开发工作区、runner CLI | runner 不依赖 `ac_ui` 或 Qt Widgets；GUI 通过进程协议调用 |
+| D2 | 共用 `ac_core`、`ac_engine` target | 不复制引擎源码；首期同仓库、同工具链构建 |
+| D3 | `FunMgr::registerFuncs` 接入 | 注册表线程安全不等于能力状态线程安全；每个 worker 独立上下文 |
+| D4 | 首期用 `call("game", …)` | 不修改 `ac_language.h` 词表；API 版本放独立头文件 |
+| D5 | JSON 数据 / .ac 流程 / C++ 能力 | 像素、原生句柄、`cv::Mat` 不进入脚本值模型 |
+| D6 | 执行、试匹配、模型试跑均在 worker | IDE 不创建推理会话、不直接发送游戏输入；未来调试沿用 worker |
+| D7 | 工作区设置分区 | `codegen/*`、`gamedev/*` 独立；真正全局主题共用，不批量改写旧设置键 |
+| D8 | 首期 runner 纯 CLI | 无参显示帮助；薄面板后置，如增加则保持 GUI/headless target 隔离 |
+| D9 | .ac 文本模型已定案 | 不迁移旧 Task/DevLoop 执行体系 |
+| D10 | HUD 以模板为主，世界目标以检测为主 | 根据外观变化和验证结果选择，不把“是否运动”当作绝对边界 |
+| D11 | ONNX Runtime 后端可替换 | 当前 A750 先验证 DirectML，备选 OpenVINO；需 GPU 的配置不静默回落 CPU，CPU 离线基准明确标记 |
+| D12 | 同桌面独占输入、用例串行 | 多个 runner 共享跨进程桌面租约；真实并发需独立验证的机器/交互会话 |
+| D13 | runner 管理生命周期与尝试结果 | 重试重新准备状态；保留首次失败，区分业务失败和基础设施错误 |
+| D14 | 包只读，结果独立输出 | 按 run/case/attempt 隔离证据，不反复写入用例包 |
 
+允许修改既有通用装配代码：构建边界、数据库注册解耦、必要的只读诊断出口等，须独立验证。禁止的是把游戏逻辑写入语言执行核心，不是禁止改动所有引擎文件。
+
+---
+
+## 3. 总体架构与生命周期
+
+### 3.1 进程模型
+
+```text
+auto_code.exe（QApplication，代码生成工作区 + 游戏开发工作区）
+  └─ QProcess / JSONL → game_runner.exe（QCoreApplication）
+                        ├─ 父进程：校验、桌面租约、调度、看护、结果
+                        └─ --worker：每次用例尝试一个子进程
+                            ├─ AcEngine / FunMgr / GameContext
+                            ├─ DXGI / 模板 / ONNX / SendInput
+                            └─ 阶段事件、证据、最终结果
 ```
-┌─────────────────────────────── auto_code.exe（QApplication）───────────────────────────────┐
-│  Qt Widgets + ac_ui_codegen                                                                 │
-│                                                                                             │
-│  ┌ 工作区 A：代码生成（现有 MainDevUi，一行不改）┐   ┌ 工作区 B：游戏脚本开发（GameDevUi）┐ │
-│  │ 文件树 / 编辑器 / 输出 / 问题 / 调试          │   │ 用例树 / 编辑器 / 预览标注 / 结果   │ │
-│  └───────────────────────────────────────────────┘   └────────────────────────────────────┘ │
-│                            │ 菜单「工作区」切换（hide ⇄ show，同进程）                        │
-│                            ▼                                                                 │
-│                   ac_engine（Qt::Core 静态库）  +  可选能力模块（DLL，进 B 才加载）            │
-└─────────────────────────────────────────────────────────────────────────────────────────────┘
-                                      │ QProcess 启动
-                                      ▼
-┌─────────────────────────────── game_runner.exe（console 子系统）───────────────────────────┐
-│  无参 → 薄面板（QApplication）        --run <case> → headless（QCoreApplication）            │
-│                                                                                             │
-│  父进程：用例调度（进程池 N=1..4）、超时强杀、结果汇总                                        │
-│  子进程：capability 注册 game 类 → AcEngine 执行 .ac → stdout 输出 JSON 行                    │
-│            capability：DXGI 抓帧 / 模板+ONNX 检测 / SendInput / 资产                        │
-└─────────────────────────────────────────────────────────────────────────────────────────────┘
-```
+
+`--worker` 是内部模式，不能递归进入用户的 `--run` 调度。父子进程使用同一个 exe 时，推理依赖必须延迟或显式加载，避免父进程在分支前就加载 GPU 运行时。IDE 不链接 `game_capability`。
 
 ### 3.2 分层职责
 
-| 层 | 归属 | 内容 | 不许做的事 |
-|---|---|---|---|
-| 语言层 | `auto_code/src/engine` | 词法/语法/类型检查/诊断/解释器/VM/`FunMgr`/`AcEngine` | 不出现任何 DXGI/OpenCV/游戏概念 |
-| 能力层 | `game_test/capability` | 抓帧、HUD 模板匹配、ONNX 检测、输入、资产、DPI 换算 | 不解析脚本、不写业务判断；推理会话只存在于 runner 子进程 |
-| 用例层 | 用例包（`.ac` + JSON） | 流程、重试、断言、参数 | 不持有像素/句柄 |
-| 编排层 | `game_test/runner` | 包校验、进程池、超时、结果 | 不外泄内部句柄给 UI |
-| 展示层 | `auto_code` 工作区 B + runner 薄面板 | 标注、预览、结果渲染 | 不自己执行脚本（除调试） |
+| 层 | 职责 | 边界 |
+|---|---|---|
+| 语言 | 解析、类型检查、诊断、解释器、VM、注册 | 无游戏、DXGI、OpenCV 概念 |
+| 能力 | 抓帧、输入、模板、推理、资产、坐标 | 不解析脚本、不决定游戏任务是否成功 |
+| 用例 | 准备、业务步骤、业务断言、恢复 | 不持有原生句柄，不依赖前一条用例的偶然状态 |
+| 编排 | 生命周期、看护、取消、超时、结果 | 不做图像推理；异常时可调用最小输入释放逻辑 |
+| 展示 | 编辑、标注、预览、结果 | 执行与试跑均通过 worker |
 
-### 3.3 为什么头部要"同进程双窗口"
+场景、血条等能力只提供观测结果；“战斗胜利”“任务完成”的含义由用例定义。
 
-- 切换成本：`hide` / `show`，毫秒级；不影响主题、日志、单例状态。
-- 零重构：`MainDevUi` 是硬编码布局的 `QMainWindow`（`main_dev_ui.h:39`），改造成可插拔工作区要动 `main_dev_mgr` 七个分文件，风险远大于新建窗口。
-- 代价：任务栏出现两个入口按钮（可接受，标题区分明显）。
+### 3.3 生命周期契约
+
+```text
+包校验 → 桌面租约 → 环境检查 → setup → 等待就绪
+      → entry（步骤 + 业务断言）→ 保存证据 → teardown → 结果落盘
+```
+
+- `setup`、`teardown` 为可选 .ac 入口，游戏相关载入存档、回到菜单优先放共享脚本库。
+- 每次尝试一个 `GameContext`；阶段可使用独立 `AcEngine`，脚本局部变量不跨入口共享。阶段间通过显式参数和上下文配置传递。
+- 启动、setup、entry、teardown 各有预算，并受整个尝试截止时间约束；冷启动和模型加载另计。
+- setup 失败不执行主体；只运行当前条件下安全、幂等的清理。清理失败单列 `cleanupFailure`，不能覆盖原始失败或使失败变通过。
+- 崩溃/强杀后，父进程先释放输入，再用新恢复 worker 重建基线；恢复失败标记桌面不健康，停止后续输入。
+- 用例级重试默认关闭，最多一次，仅对声明的可恢复原因开启；重新执行环境检查和 setup。
+- 示例必须有动作后的业务断言，例如任务计数变化或成功界面；`assertFound` 本身只证明一个视觉条件。
+
+### 3.4 开发工作区
+
+新建 `GameDevUi`，与现有窗口同进程切换，避免首期重构整套窗口布局。入口、菜单、关闭行为及设置读写可能需要少量修改现有代码，不宣称“一行不改”。
+
+验收覆盖切换、最后窗口关闭、退出时 worker 清理、未保存提示与既有工作区状态。任务栏行为以实测为准，不预设必然两个按钮。GUI 抽取与集成放到 M4。
 
 ---
 
-## 4. 目录与文件规划
+## 4. 目录与构建规划
 
-### 4.1 新增顶层目录
+### 4.1 建议目录
 
-```
-D:\work\github\auto_code\
-├── game_test\                         ← 新增，独立 CMake 子工程
-│   ├── CMakeLists.txt                 ← 目标：game_runner、game_capability（静态库/可选 DLL）
-│   ├── README.md                      ← 构建与运行说明
-│   ├── runner\
-│   │   ├── main.cpp                   ← 分支入口：--run / 无参
-│   │   ├── case_package.h/.cpp        ← manifest 解析与三元组校验
-│   │   ├── case_executor.h/.cpp       ← 子进程内：注册 game + AcEngine 执行
-│   │   ├── process_pool.h/.cpp        ← 调度、超时、TerminateProcess、孤儿清理
-│   │   ├── result_writer.h/.cpp       ← 结果 JSON / 退出码
-│   │   └── panel\                     ← 薄面板（用例列表、运行、结果）
-│   ├── capability\
-│   │   ├── game_api.h/.cpp            ← 向 FunMgr 注册 "game" 类
-│   │   ├── screen\dxgi_capture.h/.cpp ← Desktop Duplication + 窗口裁剪
-│   │   ├── screen\window_enum.h/.cpp  ← 迁移自 auto_dev WinScreen
-│   │   ├── screen\frame_buffer.h/.cpp ← 环形帧缓冲（2–3 帧）
-│   │   ├── input\send_input.h/.cpp    ← SendInput 封装
-│   │   ├── detect\template_match.h/.cpp ← HUD/UI 用（准静态元素）
-│   │   ├── detect\detector_onnx.h/.cpp  ← 世界目标检测（ONNX Runtime + DirectML EP）
-│   │   ├── detect\preprocess.h/.cpp     ← letterbox / 归一化 / 通道转换
-│   │   ├── detect\postprocess.h/.cpp    ← 解码 + NMS + 类别映射
-│   │   ├── detect\scene_state.h/.cpp    ← 加载/战斗/死亡判定（HUD 组合）
-│   │   ├── assets\asset_store.h/.cpp    ← 模板/ROI/模型清单缓存
-│   │   └── util\{dpi.h/.cpp, img_convert.h/.cpp}
-│   ├── ui\                            ← 仅被 auto_code 工作区 B 链接
-│   │   ├── game_dev_ui.h/.cpp/.ui
-│   │   ├── annotator\roi_scene.h/.cpp ← 迁移自 auto_dev CutImgScene
-│   │   ├── annotator\template_pick.h/.cpp
-│   │   ├── annotator\dataset_export.h/.cpp ← 检测框标注 → YOLO 数据集导出
-│   │   ├── panel\preview_panel.h/.cpp
-│   │   ├── panel\result_panel.h/.cpp
-│   │   └── workspace_switch.h/.cpp    ← 工作区切换 + 单实例
-│   ├── models\                        ← ONNX 模型 + classes.json（不入安装包）
-│   ├── dataset\                       ← 导出的 YOLO 数据集（images/ labels/ data.yaml）
-│   ├── script\examples\               ← 示例用例包（3 个）
-│   └── tests\                         ← 能力层单测 + 单帧 bench
-├── src\engine\ac_api_version.h        ← 新增：引擎脚本 API 版本常量（见 §5.4）
-└── docs\game_test_tool_plan.md        ← 本文件
+```text
+game_automation/
+  CMakeLists.txt                 # game_runner、game_capability、ac_ui_game
+  README.md
+  runner/
+    main.cpp                    # --run / --worker / --probe
+    case_package.h/.cpp         # 包、路径、版本和资产
+    case_executor.h/.cpp        # 生命周期、引擎装配
+    case_context.h/.cpp         # 参数、截止时间、取消和错误分类
+    desktop_lease.h/.cpp        # 跨进程桌面租约
+    worker_supervisor.h/.cpp    # Job Object、取消、强杀、恢复
+    result_writer.h/.cpp        # JSONL、原子提交、汇总
+  capability/
+    game_api.h/.cpp
+    game_context.h/.cpp
+    screen/{dxgi_capture,window_enum,frame_buffer}.h/.cpp
+    input/{send_input,input_ledger}.h/.cpp
+    detect/{template_match,detector_onnx,preprocess,postprocess}.h/.cpp
+    assets/asset_store.h/.cpp
+    util/dpi.h/.cpp
+  ui/
+    game_dev_ui.h/.cpp
+    annotator/{roi_scene,template_pick,img_convert}.h/.cpp
+    panel/{preview_panel,result_panel}.h/.cpp
+    workspace_switch.h/.cpp
+  script/examples/              # 三个真实示例包和共享脚本
+  tests/                        # 契约、能力、故障注入、bench
+src/engine/ac_api_version.h     # 新增通用 API 版本常量
 ```
 
-### 4.2 需要改动的既有文件
+按现有工程手写 Widgets 和主题规范实现，不因旧代码迁移重新引入 .ui/AutoUic。数据集标注/导出器按 M4 后半阶段需求新增。
 
-| 文件 | 改动 | 风险 |
+模型、数据集和运行输出默认位于用户数据目录，通过 `--models-root`、`--output` 指定；仓库只保留清单及少量许可允许的测试样本，不能依赖开发机绝对路径。
+
+### 4.2 构建与既有代码改动
+
+| 范围 | 改动 | 验证 |
 |---|---|---|
-| `CMakeLists.txt` | 把 `ac_core` / `ac_engine` / `ac_ui` 的 target 定义下沉到 `src/*/CMakeLists.txt`，顶层只保留 app 编排、install、windeployqt | 中（构建脚本回归） |
-| `src/ui/main_dev/*` | **不改** | 无 |
-| `src/ui`（新入口） | 增加"工作区"菜单项与单实例转发 | 低 |
-| `src/engine/ac_language.h` | 仅新增版本常量（不改函数名列表） | 低 |
-| `docs/architecture.md` | M5 更新 §3 目录树与 §4 执行链路 | 低 |
+| 顶层、core/engine CMake | 整理 target，支持 runner-only | runner-only 配置不要求 Widgets、Sql、Svg、MySQL 或 windeployqt，默认构建保持 |
+| FunMgr/数据库装配 | 移出硬编码 `FunDb::init/cleanup`，主程序显式装配数据库扩展 | 原数据库脚本可用；runner 无数据库符号/运行时依赖 |
+| ac_ui | M4 再按实际依赖抽取共享 UI | 编辑器、高亮、主题、代码生成冒烟 |
+| AcEngine | 必要时增加通用只读诊断出口，复用 `AcExecutor::diagnostics()` | 不解析错误字符串猜位置，验证导入脚本定位 |
+| 主入口、菜单、设置 | M4 接入工作区和关闭策略 | 既有工作区状态回归 |
+| 文档 | 每个里程碑同步对应接口/架构 | 参数、路径与实现一致 |
 
-### 4.3 关键约束
-
-- `game_test` **不得** include `src/ui/main_dev` 下任何头文件。
-- `game_runner` 链接 `ac_core` + `ac_engine` + `game_capability` + `Qt::Core`，**不链** `Qt::Widgets`、`ac_ui`。
-- 能力模块若做 DLL：`game_runner` 与 `auto_code` 必须使用**同一个 Qt 版本、同一编译器、同一种 CRT**（`/MD`），接口面只暴露工厂函数，不跨边界传所有权。
-- **推理会话只在 `game_runner` 子进程里创建**；`auto_code` 工作区 B 只做"试跑一帧"的短生命周期会话，用完即释放（显存与句柄都不便宜）。
-- `onnxruntime.dll` / `DirectML.dll` 随能力模块分发，`auto_code` 主程序**不静态链接**；否则 IDE 一启动就要求 GPU 环境，违背"代码生成工作区独立可用"。
+`game_capability` 首期为内部静态库，不急于 DLL 化。runner 可传递依赖 Qt Core/Network、Win32 库，不依赖 Qt Gui/Widgets；图像编码使用无 GUI 依赖实现，QPixmap 和展示图像转换留在 UI target。
 
 ---
 
 ## 5. 接口契约
 
-### 5.1 用例包格式（`.gcase` = 目录）
+### 5.1 用例包与模型
 
+.gcase 首期是目录后缀：
+
+```text
+battle_smoke.gcase/
+  manifest.json
+  case.json
+  setup.ac                     # 可选
+  main.ac
+  teardown.ac                  # 可选
+  lib/
+  assets/tpl/*.png
 ```
-battle_loop/
-├── manifest.json        元数据与版本（含模型 id 与 hash）
-├── main.ac              入口脚本
-├── case.json            ROI / HUD 模板 / 检测器配置 / 窗口绑定
-├── assets/tpl/*.png     HUD 模板图片
-├── assets/samples/      训练/失败样本（可选）
-└── evidence/            运行时生成（截图、日志）
-```
 
-`manifest.json`：
+| manifest 字段 | 约定 |
+|---|---|
+| schemaVersion | 包格式，初始为 1 |
+| engineApiVersion / capabilityVersion | 所需 API 版本，兼容策略见 §5.5 |
+| id / name / entry | 稳定用例 ID、显示名、包内入口相对路径 |
+| setup / teardown | 可选阶段入口 |
+| target | 标题/类名规则及可选进程身份筛选；零匹配、多匹配均明确报错 |
+| guards | 已验证客户区尺寸、DPI、窗口模式、交互会话及 GPU 条件 |
+| timeouts | 启动、各阶段、整个尝试和取消宽限预算 |
+| retry | 默认次数 0，最多 1，并列出允许重试原因 |
+| models | 按别名引用 ID、内容 hash、模型契约版本；仅模板用例可不填 |
 
-| 字段 | 类型 | 必填 | 说明 |
-|---|---|---|---|
-| `schemaVersion` | int | 是 | 包格式版本 |
-| `engineApiVersion` | int | 是 | 引擎脚本 API 版本，见 §5.4 |
-| `capabilityVersion` | int | 是 | `game` 能力 schema 版本 |
-| `name` | string | 是 | 用例名 |
-| `entry` | string | 是 | 入口脚本相对路径 |
-| `target` | object | 是 | `{title, className, match: "contains"\|"exact"}` |
-| `guards` | object | 否 | `{minWidth, dpiScale:[...]}` 环境断言 |
-| `models` | object | 3D 必填 | `{detector: {id, hash}}`；包内不存权重，只存引用与校验值 |
+case.json 不重复 target：
 
-`case.json`：
+| 字段 | 约定 |
+|---|---|
+| profiles | 已验证分辨率/DPI 配置，记录客户区基准与游戏 UI 缩放 |
+| rois | 命名客户区物理像素矩形，绑定 profile |
+| templates | 相对包根 path、threshold、roi?、scale? |
+| detector | 模型别名、类别、conf、iou、inputSize、roi?、可选最小框过滤 |
+| params | 业务参数，不保存原生句柄 |
 
-| 段 | 结构 | 说明 |
-|---|---|---|
-| `window` | 同 `manifest.target` | 冗余存一份，便于标注器单独打开 |
-| `rois` | `{名字: {x,y,w,h}}` | 坐标=窗口客户区物理像素 |
-| `templates` | `{名字: {path, threshold, roi?, scale?}}` | `path` 相对包根；仅用于 HUD/UI |
-| `detector` | `{model, classes, conf, iou, inputSize, roi?, minBoxPx?}` | 世界目标检测；`model` 引用 `game_test/models/` 下的 id |
+入口、模板和 import 依赖规范化后校验存在性；拒绝非法包路径，包外库须显式配置。该规则保障资产一致性与可移植性，不把受信任 .ac 执行环境宣称为安全沙箱。
 
-**ROI 与模板一律按名字引用**，坐标不写进脚本——这是"改参数不用改代码"的前提。
+模型 meta.json 必须声明输入布局、颜色顺序、归一化、letterbox、输出张量/解码格式、是否内置 NMS、类别映射、opset、精度和内容 hash。首期只支持内嵌权重，流式检查 ONNX 结构并拒绝外置数据；未来支持外置权重时须一并校验，不能把任意 ONNX 都当作同一种检测器。
 
-**两路检测的边界**：`templates` 只用于**准静态**元素（血条、技能图标、小地图边框、按钮）；`detector` 只用于**会动**的世界目标（怪物、NPC、掉落物）。混用会同时牺牲准确率和帧时间。
+普通文件扩展名关联不适用于目录包。首期通过 IDE 打开目录或 `--open <目录>`；压缩包与 Shell 目录菜单另行设计。
 
-### 5.2 结果 JSON
+### 5.2 结果与退出码
+
+每次尝试独立保存结果，例如：
 
 ```json
 {
-  "case": "battle_loop",
-  "status": "pass",
-  "exitCode": 0,
+  "resultSchemaVersion": 1,
+  "runId": "run-20261203-001",
+  "caseId": "battle-smoke",
+  "attemptId": "battle-smoke-1",
+  "attempt": 1,
+  "status": "failed",
+  "exitCode": 1,
   "durationMs": 12340,
-  "timings": { "capture": 3100, "template": 1200, "infer": 9400, "input": 420, "script": 22 },
-  "steps": [ { "index": 1, "name": "detect(monster)", "costMs": 9.4 } ],
-  "failure": null,
-  "logs": []
+  "environment": {"profile": "1080p-100", "modelVersion": "detector-v1"},
+  "timings": {"unit": "ms", "scope": "attemptTotals", "capture": 3100, "detect": 5200},
+  "failure": {
+    "kind": "assertion",
+    "phase": "entry",
+    "file": "main.ac",
+    "line": 18,
+    "message": "任务完成界面未出现",
+    "frameId": 120,
+    "screenshot": "evidence/failure.png"
+  },
+  "cleanupFailure": null,
+  "artifacts": [],
+  "retried": false
 }
 ```
 
-失败时 `failure` 结构：`{line, message, screenshot, roi, confidence, modelVersion}`。脚本错误必须带**行号**（来自 `AcLoc`，见 `ac_type.h` 的定位字段）。`modelVersion` 仅在检测失败时出现，用于区分"模型换坏了"还是"脚本写错了"。
+status 为 `passed / failed / error / timeout / skipped / cancelled`；failure.kind 区分 assertion、script、package、environment、capability、worker_crash、protocol、recovery。位置不可得时为 null，不能编造行号。视觉失败证据补充 ROI、分数、阈值、模型/hash、输入尺寸、EP 和帧年龄；截图不可得须记录原因。
 
-退出码约定（父进程与 CI 都依赖）：
-
-| 码 | 含义 |
+| 退出码 | 含义 |
 |---|---|
-| 0 | pass |
-| 1 | 断言/用例失败 |
-| 2 | 脚本错误（解析/类型/运行时） |
-| 3 | 超时被杀 |
-| 4 | 版本三元组不匹配 / 包结构非法 |
-| 5 | 环境不满足（窗口未找到、分辨率/DPI 守卫失败） |
+| 0 | 成功；显式 skipped 不算失败，但必须汇报数量 |
+| 1 | 业务断言失败，status=failed |
+| 2 | 脚本解析、类型或未处理运行时错误，status=error |
+| 3 | 截止时间到期，status=timeout |
+| 4 | 包、资产、版本或 CLI 参数非法，status=error |
+| 5 | 环境不满足，如窗口、桌面、GPU、焦点，status=error |
+| 6 | 能力内部错误、worker 崩溃、协议异常或恢复失败，status=error |
+| 7 | 用户/上游取消，status=cancelled |
 
-### 5.3 `game` 能力函数表（首期）
+批量退出码按 `6 > 4 > 5 > 3 > 2 > 1 > 7 > 0` 选最高优先级原因；已发生的失败不能被后续取消覆盖。没有可执行用例为配置错误 4。默认严格重试策略：重试通过仍保留本轮失败退出码，汇总标记 flaky=true；未来宽松策略须显式启用。
 
-参数均为一个对象值（`AcJsonValue`），返回值亦为对象；失败一律 `FunMgr::setError`，脚本在调用行中止。
+输出为 `<output>/<runId>/<caseId>/<attemptId>/`，截图路径相对 attempt。父进程先持久化调度记录；终态使用临时文件加原子替换提交，worker 未提交、崩溃、被杀时由父进程补写结果，尽量保留已落盘证据。
 
-3D 场景的分工：`findTemplate` 只查 HUD，世界目标一律走 `detect`；不要拿模板去匹配会动的东西。
+### 5.3 进程协议
 
-| 函数 | 参数 | 返回 | 备注 |
-|---|---|---|---|
-| `capture` | `{roi?}` | `{ok,w,h,ts,costMs}` | 抓帧进能力层缓冲，**不返回像素** |
-| `findTemplate` | `{name, roi?, threshold?, scale?}` | `{found,x,y,w,h,conf,costMs}` | 坐标=客户区物理像素 |
-| `findAll` | `{name, roi?, threshold?, maxCount?}` | `{items:[{x,y,w,h,conf}]}` | 多目标 |
-| `click` | `{x,y,button?,holdMs?}` | `{ok}` | 立即 + 可选位移抖动 |
-| `clickOn` | `{name,index?,offsetX?,offsetY?}` | `{ok,x,y}` | 识别+点击一次完成，减少脚本往返 |
-| `key` | `{code,holdMs?}` | `{ok}` | `code` 支持 `"VK_F1"` / `"A"` / `"Enter"` |
-| `moveTo` | `{x,y,durationMs?}` | `{ok}` | 平滑移动 |
-| `sleep` | `{ms}` | `{ok}` | 脚本阻塞；runner 内为单线程，安全 |
-| `waitFor` | `{name,timeoutMs,intervalMs?}` | `{found,elapsedMs}` | 轮询到命中或超时 |
-| `log` | `{text}` | `{ok}` | 进结果 `logs` |
-| `windowInfo` | `{title?,className?}` | `{hwnd,rect,clientRect,dpiScale}` | 调试与守卫用 |
-| `saveEvidence` | `{tag}` | `{path}` | 保存当前帧到 `evidence/` |
-| `assertFound` | `{name,threshold?}` | `{ok}` | 失败即中止并附证据 |
-| `detect` | `{conf?,iou?,roi?,classes?,maxCount?}` | `{items:[{cls,x,y,w,h,conf}],costMs}` | 世界目标；输入固定 640，坐标已映射回客户区 |
-| `detectCached` | `{maxAgeMs?}` | 同 `detect` | 帧时间戳未变则复用上次结果，省一次推理 |
-| `selectTarget` | `{cls?,strategy?}` | `{found,x,y,w,h,conf,distPx}` | `strategy: nearest\|center\|largest`，默认 center |
-| `hudState` | `{name}` | `{state}` | 加载/战斗/死亡等场景判定，先判场景再检测 |
-| `hpRatio` | `{roi}` | `{ratio}` | 血条颜色占比 0–1，用于脱战/撤退判断 |
-| `waitStable` | `{timeoutMs,diffThreshold?}` | `{stable,elapsedMs}` | 等画面稳定，跳过镜头旋转的糊帧 |
-| `keyDown` | `{code}` | `{ok}` | 3D 移动/转向常需按住 |
-| `keyUp` | `{code}` | `{ok}` | 与 `keyDown` 配对，用例结束必须兜底释放 |
-| `mouseMoveRel` | `{dx,dy}` | `{ok}` | 相对移动（视角旋转）；需游戏支持原始输入 |
+- stdout 仅 UTF-8 JSONL；stderr 为 Qt/推理库等诊断。脚本 printLog/printError 和 game.log 经回调转为协议事件。
+- 事件包含 protocolVersion/runId/attemptId/seq/type；至少有 ready、phase、step、log、artifact、inputState、result。限制单行、日志总量、输出队列与截图频率。
+- 父进程异步消费两条管道，处理分包、半行、退出后尾部和非法事件，避免日志填满造成假超时。
+- stdin JSONL 为控制通道，由独立控制线程接收取消；脚本阻塞时也能设置原子取消标志。失联仍受硬超时保护。
+- 输入 down 前将待释放状态通知看护端并确认，再发送；完成 up 后移除。崩溃边界允许补发一次多余 up，仅用于专用测试桌面。
+- 预览传有界频率的截图工件路径，不把原生句柄或大像素数组放进 JSONL。
 
-脚本调用形式（首期）：
+### 5.4 game 函数与错误语义
 
-```
-let r = call("game", "findTemplate", {name: "hp_bar", roi: "hud", threshold: 0.86})
-let m = call("game", "detect", {classes: "monster", conf: 0.45})
-```
+脚本形式：`call("game", "findTemplate", {name: "ready", roi: "hud"})`。现有引擎存在两条路径：表达式式 call 将第三个及后续实参包装成数组，参数对象在 args[0]；语句式 call 将第三个值直接传给 FunMgr。game 适配器兼容两条既有路径，不改变旧脚本语义。
 
-3D 等待目标出现不进新函数：用 `while` + `detectCached` 轮询，超时自己 `break`——保持函数表最小。
-
-**关于裸名 `findTemplate(...)`**：当前不可用。`AcExecutor::execute()` 里无条件执行 `UndeclaredIdentValidator`（`ac_executor.cpp:268-273`），它只认 `AcBuiltin::kAll` 里的名字（`undeclared_ident_validator.cpp:211`）。要支持裸名必须改 `ac_language.h`（加常量 + 进 `kAll`）并在 `builtin.d.ac` 加声明——这属于语言层变更，放到 v2 再评估。
-
-**关于错误处理**：当前关键字表里没有 `try/catch`，错误即中止脚本。重试逻辑写在脚本的 `for/while` 循环里，或由 runner 做用例级重试（最多 1 次，见 M3）。
-
-### 5.4 版本三元组
-
-| 版本 | 维护位置 | 何时递增 |
+| 阶段 | 函数 | 主要契约 |
 |---|---|---|
-| `schemaVersion` | `game_test/runner/case_package.cpp` 常量 | 包结构变化 |
-| `engineApiVersion` | `src/engine/ac_api_version.h`（新增） | 语言语义、`AcJsonValue` 形态、内置函数签名变化 |
-| `capabilityVersion` | `game_test/capability/game_api.cpp` 常量 | `game` 函数增删、返回值字段变化、检测结果结构变化 |
+| MVP | capture | 发布当前帧，返回 frameId、尺寸、采集时间、是否更新、耗时；不返回像素 |
+| MVP | findTemplate / findAll | 命名模板/ROI/阈值，返回 found/items、框、分数、frameId、帧年龄；items 有硬上限 |
+| MVP | detect / detectCached | 消费当前帧；返回类别/框/分数、帧与模型版本、耗时；见 §7.4 |
+| MVP | click / clickOn / key | 确认焦点、输入发送成功；clickOn 检查结果时效 |
+| MVP | keyDown / keyUp / mouseMoveRel | 纳入输入账本；相对移动需验证游戏兼容性 |
+| MVP | sleep / waitFor | 可取消、受阶段截止时间约束；waitFor 每轮主动更新帧，超时返回 found=false |
+| MVP | windowInfo | 标题、客户区尺寸、DPI、profile；不返回 hwnd |
+| MVP | log / saveEvidence | 有界输出，证据仅写 attempt 内，不接受任意写出路径 |
+| MVP | assertFound / assert | 前者视觉条件，后者接收 condition/message；失败写粘性 assertion 与证据 |
+| 后置 | moveTo / waitStable / hudState / hpRatio / selectTarget | 按真实脚本重复逻辑决定下沉；目标选择先放脚本库 |
 
-runner 启动先校验三者，不匹配直接退出码 4 并打印期望值/实际值。
+普通未命中返回 found=false/空 items，不调用 setError。参数、资产、环境和能力异常在上下文记录类型，再经 FunMgr::setError 交给引擎定位；不靠中文错误串推断退出码。
 
-> 注意：现有 `AcBytecodeCache::engineCacheVersion()` 当前为 3（`ac_bytecode_cache.h:22`），它只用于字节码缓存失效，**不能**当作脚本 API 版本使用。
+当前 .ac 已有 try/catch/finally/throw，可处理可恢复错误。没有能力错误分类记录的未处理脚本错误归退出码 2；由能力调用产生的未处理异常按上下文归包/资产 4、环境 5、内部错误 6，并附引擎源码定位。已处理的非致命能力错误不自动算失败；各次调用的原因记录须关联调用 ID，不把已处理的旧错误误用于最终分类。断言失败、框架故障、桌面失效为独立粘性记录，不能被 catch 吞成通过。runner 仍负责编排清理，不依赖 finally 在取消或强杀时必然执行。
 
-**模型版本独立于三元组**：`models/<id>/meta.json` 记录 `modelVersion`、输入尺寸、类别表；检测结果里带 `modelVersion`，失败回溯时能确定"这次用的到底是哪版模型"。
+### 5.5 版本与发现
 
----
+| 版本 | 维护与兼容 |
+|---|---|
+| 包 schema | case_package；不支持的结构拒绝，可选扩展与破坏变更分开记录 |
+| 引擎 API | 新增 ac_api_version.h；声明经契约回归证明的支持集合/范围，初始一个版本 |
+| capability API | game_api；兼容增量可保留旧版本支持，破坏变更升级 |
+| protocol / result schema | 独立版本，IDE 和父子进程握手检查 |
+| 模型 | 解码契约、类别映射、内容 hash 独立校验，不只比较显示版本 |
 
-## 6. 里程碑计划
-
-> 工期为单人粗估，含联调与自测，不含需求变更。**3D 形态下合计约 60 人日**（较 2D 版 +13：M2 +7、M4 +4、M5 +2）。
-
-### M0 工程解耦（4 人日）
-
-**目标**：让"新工程能干净地链引擎"，且 `auto_code` 零回归。
-
-| ID | 任务 | 产出 | 估算 |
-|---|---|---|---|
-| M0-1 | 顶层 CMake 拆分：`src/core/CMakeLists.txt`、`src/engine/CMakeLists.txt` 承载 target，顶层仅编排 | 构建通过，target 名不变 | 1.0 |
-| M0-2 | `ac_ui` 拆分：`ac_ui_core`（编辑器/高亮/面板/组件）与 `ac_ui_codegen`（jsonvue/json_source/main_dev/setting/create/help） | 无符号缺失 | 1.5 |
-| M0-3 | `fun_db` 拆为独立 `ac_engine_db`；`ac_engine` 不再 `PUBLIC` 暴露 mysql 头路径 | 依赖树无 mysql | 0.5 |
-| M0-4 | 统一工具链：`game_test` 使用 Qt 6.12.0（与 `auto_code` 一致）+ 相同 C++ 标准 | 同机可并构建 | 0.5 |
-| M0-5 | `game_test` 骨架：console 子系统 exe，`--run` 空包返回 0 | 可执行 | 0.5 |
-
-**验收**
-- `cmake --build --target auto_code` 成功，`auto_code_tests` 返回 0。
-- `game_runner` 的链接依赖里没有 `libmysql`、没有 `Qt::Widgets`。
-- 增量构建时间无明显上升（记录改造前后一次全量构建耗时对比）。
-
-**风险**：CMake 拆分是本计划唯一"动既有工程"的步骤，必须独立提交、独立验证。
+提供 `--version --json` 和 `--list-capabilities --json`。不假设高版本天然兼容，也不要求全部严格相等；兼容关系须显式声明。`engineCacheVersion()` 只用于字节码缓存失效。
 
 ---
 
-### M1 引擎缝打通（4 人日）
+## 6. 里程碑与交付顺序
 
-**目标**：脚本能调到 C++ 能力，错误能带行号，两个二进制结果一致。
+估算为单人开发与验证区间，不是交付承诺。游戏、模型、数据和测试环境的外部准备单列，M0 完成后按实际结果重估。每个阶段都要留下可运行产物，不以文档或界面替代执行证据。
 
-| ID | 任务 | 产出 | 估算 |
-|---|---|---|---|
-| M1-1 | `game_api` 骨架：`echo`、`now` 两个函数，注册到 `FunMgr::ins().registerFuncs("game", …)` | 可调用 | 0.5 |
-| M1-2 | 脚本验证 `call("game","echo",{...})`；构造一次失败验证行号定位 | 用例 + 结论记录 | 1.0 |
-| M1-3 | `case_executor`：子进程内 `FunMgr::init()` → 注册 `game` → `AcEngine::execute()` → stdout 输出结果行 | 可跑单用例 | 1.5 |
-| M1-4 | 新增 `ac_api_version.h` 与常量；在 `changelog.md` 记录版本语义 | 版本可读 | 0.5 |
-| M1-5 | 解释器 / `--vm` 双模式跑同一脚本，断言结果一致（沿用 `test_ac_vm` 思路） | 对拍结论 | 0.5 |
+### M0 技术验证与最小工程边界（5–8 人日）
 
-**验收**
-- 脚本调用返回值正确；错误消息含行号且与源码一致。
-- 同一脚本 `AC_EXEC_MODE=vm` 与默认解释器结果一致（含错误串）。
-- 单次 `echo` 往返 < 100µs（排除首次加载）。
-
-**关键结论预判**：`AcInterpreter::callBuiltin` 对 `call` 有专门分支，直接走 `FunMgr::ins().call(cls, func, args)`（`ac_interpreter_expr.cpp:803-819`），因此**注册即生效，无需改解析器**。VM 侧需在 `kCallFunc` 的 `c=1` 路径对齐，M1-5 就是对拍这件事。
-
----
-
-### M2 能力层最小闭环（17 人日）
-
-**目标**：抓帧 → HUD 模板 + 世界目标检测 → 点击 → 计时，跑通 3D 单帧闭环并拿到真实性能数据。
-
-| ID | 任务 | 产出 | 估算 |
-|---|---|---|---|
-| M2-1 | 窗口枚举与绑定（迁移 `auto_dev` 的 `EnumWindows` + 标题/类名模糊匹配） | `windowInfo` 可用 | 1.0 |
-| M2-2 | DXGI Desktop Duplication 抓帧 + 按窗口 rect 裁剪 + 黑帧/独占全屏自检 | 1080p 稳定抓帧，异常可判 | 3.0 |
-| M2-3 | 帧缓冲环形队列（2–3 帧）+ 零拷贝包装为 `cv::Mat` | 无深拷贝 | 1.0 |
-| M2-4 | DPI：`PER_MONITOR_AWARE_V2` + 客户区坐标换算工具 | 坐标不偏 | 1.0 |
-| M2-5 | 模板匹配：`matchTemplate(TM_CCOEFF_NORMED)` + ROI + 灰度 + 早退 | `findTemplate` 可用 | 1.5 |
-| M2-6 | 输入：`SendInput` 的 click / key / move | `click`/`key` 可用 | 1.5 |
-| M2-7 | 资产层：模板载入缓存、ROI 解析、模型清单、缺资产报错 | `asset_store` | 1.0 |
-| M2-8 | ONNX Runtime + DirectML EP 接入；模型加载与合法性校验（输入尺寸、类别表、hash） | 推理能跑、能自检 | 2.5 |
-| M2-9 | 预处理（letterbox/归一化/通道转换）+ 后处理（解码 + NMS + 类别映射） | `detect` 可用 | 1.5 |
-| M2-10 | 双路调度：`templates` 与 `detector` 各自 ROI、阈值、缓存键，互不干扰 | HUD 与世界目标分离 | 1.0 |
-| M2-11 | `detectCached`（帧时间戳复用）+ `waitStable`（糊帧跳过） | 降低平均帧时间 | 1.0 |
-| M2-12 | 尺度/距离：框高→距离估算；`selectTarget` 三策略 | 目标选择稳定 | 1.0 |
-
-**验收**
-- 单帧闭环 P50 / P95 / P99 实测数据（不是估算）记入 `game_test/README.md`。
-- **推理耗时**：A770 + DirectML，640 输入，`P95 ≤ 12ms`；CPU EP 数据同时记录，作为"不可用"证据。
-- 连续运行 10 分钟：RSS 增长 < 5%，无帧泄漏。
-- 100 次匹配的坐标抖动为 0（同帧同模板）；静止画面连续 10 帧检测框 IoU ≥ 0.9。
-- 留出集 `mAP50 ≥ 0.75`（≥ 3 类目标，样本 ≥ 500 张）。
-- 若 A770 上 P95 超 12ms：先把输入降到 512/416，或切 OpenVINO EP；仍不达标**不进入 M4**。
-
-**必须避开的两个坑**（详见 §7）：抓屏不能再用 `QScreen::grabWindow`；输入不能用 `PostMessage`。
-
----
-
-### M3 Runner（6 人日）
-
-**目标**：能做 CI、能扛崩溃、结果可机读。
-
-| ID | 任务 | 产出 | 估算 |
-|---|---|---|---|
-| M3-1 | 包加载 + 三元组校验 + 结构校验（缺入口/缺资产/坐标越界） | 退出码 4 | 1.0 |
-| M3-2 | 进程池：并发 1–4、单用例超时、`TerminateProcess`、孤儿清理 | 稳定调度 | 2.0 |
-| M3-3 | 结果 JSON schema + 汇总（通过率、五段耗时分布：capture/template/infer/input/script） | 可供 CI 解析 | 1.0 |
-| M3-4 | CLI：`--run <dir> [--case name] [--jobs N] [--json out]` | CI 可用 | 1.0 |
-| M3-5 | 薄面板：用例列表、启动、进度、结果、打开证据 | 手动可用 | 1.0 |
-
-**验收**
-- 20 用例 × 10 轮：通过/失败的判定与预期一致，无漏跑。
-- 注入"死循环用例"与"崩溃用例"各 1 条：runner 存活，其余用例正常，退出码正确（3 / 1）。
-- 超时设置为 30s，实测强杀时刻误差 < 1s。
-- 孤儿进程检查：连续 3 轮后任务管理器无残留子进程。
-
----
-
-### M4 游戏脚本开发工作区（17 人日）
-
-**目标**：从空包到跑通一条用例 ≤ 10 分钟（含标定）。
-
-| ID | 任务 | 产出 | 估算 |
-|---|---|---|---|
-| M4-1 | 工作区切换：菜单项 + 启动时选择 + `QLocalServer` 单实例转发 | 双向切换 | 1.5 |
-| M4-2 | `GameDevUi` 四区布局（用例树 / 编辑器 / 预览标注 / 结果） | 可用窗口 | 2.0 |
-| M4-3 | 标注器：迁移 `CutImgScene` 拖框，输出 `{name, rect}` 并写 `case.json` | ROI 闭环 | 3.0 |
-| M4-4 | 取模板 + 试匹配 + 阈值建议（复刻 `auto_dev` 的"参数→试算→耗时"顺序） | 模板闭环 | 2.5 |
-| M4-5 | 运行：`QProcess` 调 runner，实时日志 + 结果面板 + 失败证据打开 | 单路径 | 2.0 |
-| M4-6 | 设置分区（`gamedev/*`）+ 会话恢复（上次打开的包） | 不串状态 | 1.0 |
-| M4-7 | DPI/缩放下的标注坐标校验（125%/150% 各测一遍） | 坐标一致 | 1.0 |
-| M4-8 | 数据集标注：世界目标拉框 → `dataset/images` + `labels`（YOLO txt）+ `data.yaml` | 数据集闭环 | 3.0 |
-| M4-9 | 模型试跑：选模型 → 跑一帧 → 叠加检测框/置信度/耗时 → 调阈值或换模型即重跑 | 3D 版"试匹配" | 1.5 |
-
-**验收**
-- 新机器上按 README 从零到跑通一个示例用例 ≤ 10 分钟（计时记录）。
-- 关闭 A 打开 B 再切回 A：编辑器 tab、光标位置、分割器比例均保持。
-- 不加载能力模块时，`auto_code` 内存增量 < 10MB。
-- 标注得到的 ROI 与 `clickOn` 实际点击位置误差 ≤ 1 物理像素。
-- 标注 100 张世界目标图 ≤ 15 分钟（键盘快捷键 + 自动跳到下一张）。
-- 导出的数据集可直接被 Ultralytics 训练脚本读取（`data.yaml` 路径与类别 id 校验通过）。
-
----
-
-### M5 加固与交付（12 人日）
-
-| ID | 任务 | 产出 | 估算 |
-|---|---|---|---|
-| M5-1 | 批量回归：N 次重复的成功率、波动、最慢步骤 Top10 | 回归视图 | 2.0 |
-| M5-2 | 报告导出：JSON + 单页 HTML（含失败截图） | 可交付 | 1.5 |
-| M5-3 | 兼容矩阵：1080p/2K、DPI 100/125/150、窗口化/无边框/全屏 | 矩阵结果表 | 2.0 |
-| M5-4 | CI 接入：runner 退出码 + 结果 JSON 消费 | 流水线 | 1.0 |
-| M5-5 | 性能剖析与优化（ROI 收敛、灰度、线程拆分、模型外置、输入尺寸权衡） | 优化报告 | 1.5 |
-| M5-6 | 打包：`windeployqt`、依赖清单、模型与数据集不进主包 | 可分发包 | 1.0 |
-| M5-7 | 文档：更新 `architecture.md`、`ui_architecture.md`、新增 `game_test/README.md` | 文档同步 | 1.0 |
-| M5-8 | 模型版本与精度回归：`models/<id>/meta.json` + 每次换模型跑固定验证集 | 精度不退化 | 2.0 |
-
-**验收**
-- 安装包 ≤ 60MB；解压即用（不依赖本机 Qt/OpenCV）；模型与数据集单独分发。
-- CI 上 20 用例全绿；失败用例的 `failure.screenshot` 可直接打开。
-- 换一版模型后固定验证集 mAP50 下降 ≤ 2 个百分点，否则阻止发布。
-- 文档覆盖：构建、运行、包格式、能力函数表、退出码。
-
----
-
-## 7. 关键技术要点
-
-### 7.1 DXGI 抓帧（替代 `QScreen::grabWindow`）
-
-- 用 Desktop Duplication（`IDXGIOutputDuplication::AcquireNextFrame`），按窗口 `GetWindowRect` 裁剪。
-- **3D 游戏强制要求"无边框窗口化"**：真独占全屏会让 DDA 返回黑帧或 `ACCESS_LOST`，这一条写进 `guards`（检测到独占全屏直接退出码 5，不静默跑出一堆假失败）。
-- `AcquireNextFrame` 超时正常返回（`DXGI_ERROR_WAIT_TIMEOUT`）不当作错误，静态画面时这是常态；连续超时要降频，不要空转烧 CPU。
-- 黑帧自检：启动时取 3 帧，若全黑且窗口标题匹配，报"抓帧不可用"（常见于独占全屏、受保护内容、远程桌面）。
-- 旋转/多显示器/负坐标要单独处理；输出是 BGRA，注意 stride 与行对齐。
-- 锁屏/切换用户会导致复制会话失效，必须能重建（`DUPLICATIONSTATUS` 变化时重建）。
-
-### 7.2 零拷贝与内存
-
-- staging texture → `Map` → 直接构造 `cv::Mat` 包装（`Mat(rows, cols, CV_8UC4, ptr, stride)`），不做 `QImage` 中转。
-- 只在预览/证据保存时才转 `QImage`，且在工作线程转换后一次性投递。
-- 帧缓冲固定 2–3 帧，不做无界队列；这是 RSS 稳定的关键。
-
-### 7.3 坐标系统（最容易返工的一处）
-
-- 进程启动即设 DPI 感知（Per-Monitor V2），否则 125% 缩放下坐标全错。
-- 统一口径：**窗口客户区 + 物理像素**。所有 ROI、模板坐标、点击坐标都按此约定，写入 `case.json` 前不换算。
-- `click` 前做 `ClientToScreen`，并处理窗口有边框/标题栏的偏移。
-- 标注器显示的是缩放后的图，必须记录 `scaleX/scaleY` 再反算回物理像素。
-
-### 7.4 模板匹配
-
-- `TM_CCOEFF_NORMED` + 灰度化 + ROI 限定；无 ROI 的全屏匹配在 1080p 上通常超 30ms。
-- 阈值经验区间 0.80–0.92；低于 0.75 的匹配结果要视为不可信并记录证据，不要静默通过。
-- 多尺度（`scale`）只在明确需要时开启，否则耗时翻几倍。
-- 模板必须来自**同一 DPI、同一分辨率**的截图；跨分辨率复用导致的误判，应在 `guards` 里拦截。
-
-### 7.5 输入模拟
-
-- 用 `SendInput`，不用 `PostMessage`/`SendMessage`。后者对 DirectInput/Raw Input 的游戏完全无效。
-- 键值用虚拟键码 + 扫描码（`MapVirtualKey`），否则部分游戏只认扫描码。
-- 需要前台焦点的游戏，点击前先 `SetForegroundWindow`；后台消息注入不可靠，别指望。
-- 随机化延迟只用于规避"固定频率导致的抖动误判"，不作为绕过检测的手段。
-- **3D 视角旋转用相对移动**（`mouseMoveRel`）：用 Raw Input 的游戏不认 `SetCursorPos`，绝对坐标会被丢弃；相对位移量按"游戏内灵敏度"标定，不要写死像素/度。
-
-### 7.6 脚本层边界
-
-- 脚本只传"名字 + 阈值 + 超时"，返回只含"坐标/置信度/耗时"的小对象。
-- 禁止把 `cv::Mat`、窗口句柄、文件句柄塞进 `AcJsonValue`。值模型是 COW 的 JSON 形态，塞大对象会直接毁掉内存指标。
-- 若某能力必须返回大数组（如 `findAll` 上限 50 个），先截断再返回。
-
-### 7.7 进程模型与看护
-
-- 每个用例一个子进程；父进程只做调度与聚合。
-- 超时 → `TerminateProcess`，随后检查是否有孙进程残留（游戏本身不归我们管，但不要留下我们启动的东西）。
-- 用例级重试最多 1 次；重试必须在结果里标注 `retried: true`，方便统计真实失败率。
-- 父进程不做任何图像处理，避免把 UI 卡顿和识别耗时混在一起。
-
-### 7.8 单实例与文件关联
-
-- `QLocalServer` + 共享内存做单实例：第二次启动把参数（如 `--open 包路径`）转发给已有实例并激活对应工作区。
-- `auto_code` 关联 `.gcase`（编辑）；`game_runner` 通过右键"用 runner 运行"使用，不抢文件关联。
-
-### 7.9 DLL 边界（v2 再做）
-
-- 能力模块若做 DLL：同 Qt、同编译器、`/MD`；只暴露 `extern "C"` 工厂函数；不跨边界传 `QObject` 所有权；加载一次常驻，**不做热卸载**。
-
-### 7.10 字节码
-
-- 首期不用。`.`ac` 的解析+类型检查在毫秒级，一次用例跑几分钟，收益可忽略。
-- 回归跑量上去（同脚本数百次）后，再评估 `AC_EXEC_MODE=vm` + `.acb` 缓存；注意 `engineCacheVersion()` 只用于缓存失效。
-
-### 7.11 3D 检测管线（与 HUD 分离）
-
-- 两路并行：HUD/UI 用模板（快、稳定、可解释）；世界目标用检测模型（容忍姿态/尺度/遮挡）。
-- 每帧只跑一次推理：先 `capture`，再按需 `detect`；`detectCached` 在帧时间戳未变时直接返回上次结果。
-- letterbox 参数必须回写坐标：模型输出映射回客户区物理像素，误差超过 1px 就是 bug，单测覆盖四边与越界裁剪。
-- 小目标（远处怪）在 640 输入下会丢：`minBoxPx < 8` 的框直接丢弃，别让它污染 `selectTarget`。
-- 检测与模板可以并行跑（两个线程），但**不要**让推理线程碰 `QWidget`。
-
-### 7.12 GPU 推理（DirectML / OpenVINO）
-
-- ONNX Runtime 用 DirectML EP（A770 可用）；备选 OpenVINO EP——Intel GPU 上通常更快，但生态较新，需要单独验证。
-- 会话创建是秒级成本：子进程内建一次，用例结束随进程释放；**不要每帧重建**。
-- 模型固定 batch=1、关闭动态 shape，避免每次输入变化触发图重排。
-- 首次推理有图编译开销（可达数百毫秒）：预热 3 帧后再开始计时与断言，否则第一帧必然超时。
-- EP 自检：启动时跑一张固定图，输出与基准比对；失败直接退出码 5，不静默回落 CPU。
-
-### 7.13 尺度、距离与目标选择
-
-- 3D 目标的框高与距离近似反比：`dist ≈ k / h`，`k` 由已知场景标定一次（不同 FOV 各一组）。
-- 选择优先级：屏幕中心（准星附近）> 最大框（最近）> 置信度。**优先用游戏自带锁定/寻路**，它对坐标精度要求最低，也最稳。
-- 目标框逐帧抖动会让准星来回跳：加死区（位移 < 5px 不重新点击）。
-- 点击落点取框的**下沿中心**（脚部），不要取框中心——3D 里中心往往是身体，容易点到背景。
-
-### 7.14 帧稳定性（3D 特有）
-
-- 镜头旋转/快速移动时帧是糊的，此时检测不可信：`waitStable` 用相邻帧差分阈值判定，糊帧直接跳过。
-- 加载界面、过场动画会短暂出现"同类目标"误检：先用 `hudState` 判场景，再决定是否检测。
-- 帧率波动大的游戏，按"帧时间戳变化"而不是"固定 sleep"驱动主循环，避免越跑越偏。
-
----
-
-## 8. 从 `auto_dev` 迁移清单
-
-> `auto_dev` 实测：手写 C++ 4,844 行、`.ui` 3,410 行；`Protobuf/` 62,605 行为第三方运行时。
-
-| 来源（`D:\work\github\auto_dev`） | 行数 | 动作 | 去向 | 改造点 |
-|---|---|---|---|---|
-| `Ui/Dev/MainDev_CutImg.{h,cpp}` | 240 | **改造迁移** | `game_test/ui/annotator/roi_scene` | 输出 `{name,rect}`；支持缩放与 DPI 反算；叠加识别结果 |
-| `Ui/Dev/DevTouchColorUi` + `DevTouchFindPanMgr` | 573（+1,373 `.ui`） | **改造迁移** | `ui/annotator` + `capability/detect` | 控件改 model/view；把"颜色点"扩展为"模板+阈值"；保留"试算显示耗时"顺序 |
-| `Tool/Img/ToolOpCv.{h,cpp}` | 226 | 直接迁移 | `capability/util/img_convert` | 去掉头文件里的 `using namespace cv;` |
-| `Tool/Str/{Str,ToolStr}` | 396 | 直接迁移 | `capability/util` | 坐标/矩形互转保留；命名统一 |
-| `Tool/App/Windows/WinScreen`（枚举部分） | ~100 | 改造迁移 | `capability/screen/window_enum` | 抓屏替换为 DXGI；去掉静态全局状态 |
-| `Tool/Ui/{ComboView,DvDragTableView,DvMessageBox,DvColorWidget,ToolUi}` | 540 | 选搬 | `game_test/ui` | 按需，避免带上无关依赖 |
-| `Tool/Common/*`、`Tool/Dll` | 170 | 直接迁移 | `capability/util` | 保留 Singleton/日志 |
-| `Tool/Str/JsonHelp` | 138 | 可选 | `capability/util` | `QMetaProperty` 反射可读性一般，新代码建议显式序列化 |
-| `Core/File/{FileIni,WinIni,Face_TitleClass,Pro_KeySycn}` | 145 | 改造 | `capability/assets` | protobuf 换成 JSON |
-| `Tool/App/Windows/WinKey` | 42 | **重写** | `capability/input/send_input` | `PostMessage` 无效；`MAKELPARAM(pos.x, pos.x)` 是 y 用 x 的 bug |
-| `Tool/App/{FileMgr,ScreenMgr}`、`Windows/{WinFile,Gdi}` | 357 | 参考 | — | 结构与职责可借鉴，实现重写 |
-| `Core/Game/Task/*` + `Ui/Dev/DevLoop*` + `DevCellDelegate` | 约 1,200（+1,700 `.ui`） | **封存** | — | D9 已定案走 `.ac` 文本，这套树只作"3D 场景对象关系"的参考，不迁移代码 |
-| `Protobuf/` | 62,605 | **丢弃** | — | 仅为 14 行窗口配置服务，改 JSON |
-
-**净收益估算**：约 1,800 行可直接搬（省 3–5 天），约 1,500 行需改造（省的是"知道坑在哪"的时间），其中真正独有的是标注拖框与取色试算两处交互。
-
-**不建议**把 `auto_dev` 继续当底座的原因：裸指针任务树无所有权管理、protobuf 重依赖、CMake 无 target 边界（`include_directories`/`link_directories` 全局）、Qt 6.10.1 与 `auto_code` 6.12.0 不一致。
-
----
-
-## 9. 测试与验收策略
-
-| 层级 | 方式 | 通过标准 |
+| ID | 工作 | 产物 |
 |---|---|---|
-| 能力单测 | 坐标换算表驱动用例、合成图模板匹配、输入 API 桩 | 全通过；坐标误差 0 |
-| 单帧基准 | `game_test/tests` 内 bench，输出 P50/P95/P99（分 capture/template/infer） | P95 ≤ 33ms；infer P95 ≤ 12ms |
-| 模型精度 | 固定留出集（≥ 500 张）跑 mAP50 与各类召回 | mAP50 ≥ 0.75；每类召回 ≥ 0.70 |
-| EP 自检 | 同一张固定图在 DirectML / OpenVINO / CPU 三路输出比对 | 框坐标差 ≤ 2px，超出即记录并降级告警 |
-| 坐标映射 | letterbox 反变换单测（四边、越界裁剪、缩放比） | 误差 ≤ 1 物理像素 |
-| 双模式对拍 | 同一脚本解释器 / `--vm` 各跑一遍 | 结果串与退出码一致 |
-| 稳定性 | 30 分钟 soak，采样 RSS | 增长 < 5% |
-| 容错 | 死循环、崩溃、缺资产、版本不符各 1 条 | 退出码正确，runner 存活 |
-| 兼容 | 1080p/2K × DPI 100/125/150 × 三种窗口模式 | 坐标与识别全对 |
-| 回归 | `auto_code_tests` | 返回 0 |
+| M0-1 | 固定游戏版本、测试机、显卡/驱动、显示配置和初始状态 | 环境清单、三条候选业务用例 |
+| M0-2 | 最小 runner-only target，复用引擎；数据库初始化/清理解耦 | 不依赖 UI/MySQL 的 CLI，既有程序仍正常 |
+| M0-3 | 同一真实场景验证 DDA 客户区抓帧、SendInput、DPI、焦点丢失和恢复 | 可重复的操作与观测原型 |
+| M0-4 | 选一个契约明确的 ONNX 模型，对比 DirectML 与必要的备选 EP | 精度、冷启动、稳态延迟、游戏帧率影响 |
+| M0-5 | 做最小部署样包，统计依赖、内存、显存、体积 | 基线报告、部署清单、更新后的预算 |
+| M0-6 | 用外部工具准备小规模样本并跑一个业务闭环 | 已知初态 → 操作 → 业务断言 → 恢复 |
 
-**验证原则**：所有性能数字必须来自实测插桩，不接受经验值估算；所有"能跑"的结论必须来自 runner 真实退出码，不接受"界面上看着像跑通了"。
+**进入下一阶段的条件**
+
+- 在授权测试环境中证明确实能抓、能控、能恢复，模型输出格式可解码。
+- 记录闭环和推理 P50/P95/P99，不把原型数据包装为最终达标结论。
+- 真实游戏模型/数据需尽早准备；暂缺时使用合成样本验证通用链路，允许继续独立开发 IDE，但不得据此认定游戏覆盖、模型精度或输入兼容已通过。
+- 最小工程边界改动独立提交并运行既有引擎/代码生成回归。
+
+### M1 引擎契约与执行协议（4–6 人日）
+
+| ID | 工作 | 产物 |
+|---|---|---|
+| M1-1 | 注册 echo/now、统一 args[0] 参数适配，验证 call 路由 | 最小能力契约用例 |
+| M1-2 | 验证 setError、catch、finally、throw、取消及粘性断言 | 错误分类与清理语义记录 |
+| M1-3 | 打通 worker、stdout JSONL、stdin 控制和 stderr 诊断 | 协议握手、分包/退出尾部处理 |
+| M1-4 | 引擎 API、能力发现、结构化定位适配 | 版本输出、文件/行号，不依赖错误串解析 |
+| M1-5 | 解释器/VM 契约对拍 | 确定性桩下结果、错误分类与位置一致 |
+
+**验收**：函数参数和结果正确；导入文件错误可定位；日志不污染协议；执行阻塞时可收取消；不把 finally 当作强杀清理保证。VM 差异先修复或明确限制 VM 模式，不能静默给出不同结果。
+
+### M2 可重复的单用例闭环（12–18 人日）
+
+| ID | 工作 | 产物 |
+|---|---|---|
+| M2-1 | 窗口唯一绑定、客户区抓帧、DPI、变化重绑 | 可用的观测源及环境错误分类 |
+| M2-2 | 帧所有权、版本与缓存、坐标反变换 | 不会跨帧引用失效数据的帧上下文 |
+| M2-3 | 模板和 ONNX 预处理/解码/NMS，模型及资产契约校验 | 两路可观测结果、证据 |
+| M2-4 | 前台确认、键鼠输入账本、持续输入、取消 | 输入能力与看护端释放 |
+| M2-5 | setup/entry/teardown、业务断言、恢复流程 | 三条真实用例和共享脚本 |
+| M2-6 | 固定数据集离线评估、真机端到端剖析 | 精度、误检/漏检、耗时与内存报告 |
+
+**验收**
+
+- 三个用例均可从已知初态执行并恢复；重复 10 轮，结果符合预期。
+- 同一帧重复匹配结果确定；变更 ROI、阈值、类别或模型后不会误用缓存。
+- 坐标变换单测覆盖 letterbox、ROI 偏移、边界裁剪和非整数缩放，误差 ≤ 1 物理像素；不把模型框预测误差算作映射误差。
+- 10/30 分钟持续执行无失控内存增长；同一 worker 内测泄漏。
+- 更新 §1 和 §9 的实测数据；真实游戏不满足预算时优化或调整支持范围，独立 UI 开发不作为性能已达标的证明。
+
+### M3 runner 可靠性与批量回归（8–12 人日）
+
+| ID | 工作 | 产物 |
+|---|---|---|
+| M3-1 | 包、版本、路径、模型与环境预检，跨进程桌面租约 | 明确错误和独占输入 |
+| M3-2 | 每尝试 worker、Job Object、协作取消、超时强杀 | 进程树看护与输入释放 |
+| M3-3 | 故障后恢复、重试、停止不健康桌面 | 不污染下一条用例 |
+| M3-4 | 结果原子提交、崩溃补写、首次失败与 flaky 汇总 | 每次尝试均有可机读终态 |
+| M3-5 | CLI、报告数据、20 条用例多轮执行 | 独立可用的测试框架 MVP |
+
+CLI 规划：
+
+```text
+game_runner --run <suite-or-case-dir> --models-root <dir> --output <dir>
+game_runner --probe <case-dir> --image <image> --models-root <dir> --output <dir>
+game_runner --version --json
+game_runner --list-capabilities --json
+```
+
+首期不提供真实输入的 `--jobs 2..4`。离线 probe 可以另设有界并发，且禁止发送真实输入；实时截图试跑须遵守桌面租约和环境要求。单次 --probe 执行完整用例后退出；--probe-session 提供离线能力会话复用，GUI 单请求看护 30 秒、空闲释放 60 秒。无参显示帮助，参数错误返回 4。
+
+**验收**：20 用例 × 10 轮无漏跑；死循环、崩溃、管道异常、取消、按键按住后强杀、恢复失败均有明确结果；多实例争抢桌面不会同时输入。默认硬超时允许取消宽限，须分别验证软取消点与最终强杀点；最终强杀误差目标 < 1s。退出后无框架拥有的残留 worker。
+
+### M4 开发工作区与资产工具（12–18 人日）
+
+| ID | 工作 | 产物 |
+|---|---|---|
+| M4-1 | 按需抽取共享 UI、工作区切换、设置和关闭策略 | 不破坏代码生成工作区 |
+| M4-2 | 用例树、编辑器、结果、证据导航 | 打开/运行/诊断闭环 |
+| M4-3 | 独立 ROI 标注组件、模板提取、缩放反变换 | 与运行时相同坐标口径 |
+| M4-4 | 试匹配和模型试跑走 probe worker | 同一路径；常驻离线能力 worker 复用模型会话，配置/模板可重载 |
+| M4-5 | 外部数据集导入校验，按需要增加标注/导出 | 类别映射、split、data.yaml 一致 |
+
+**验收**：预置示例首次通过目标 ≤ 10 分钟；切回旧工作区编辑器状态保持；标注到实际输入的坐标变换误差 ≤ 1px；不运行 worker 时 IDE 不加载 GPU 推理依赖。若建设批量标注工具，再实测效率，不预先承诺“100 张/15 分钟”。
+
+### M5 扩展兼容、加固与分发（8–12 人日）
+
+| ID | 工作 | 产物 |
+|---|---|---|
+| M5-1 | 真实游戏测试机 CI，批量通过率、flaky 与慢步骤 | JSON + HTML 报告、证据链接 |
+| M5-2 | 已支持模式下分辨率/DPI/游戏 UI 缩放矩阵 | 明确支持表与 profile |
+| M5-3 | 长稳、日志/证据配额、清理策略、父进程跨轮压力 | 有界资源与保留规则 |
+| M5-4 | 模型更换回归、固定验证集、业务用例回归 | 精度与端到端发布门槛 |
+| M5-5 | 独立部署、依赖/许可清单、文档同步 | 新测试机可运行的完整分发包 |
+
+1080p/2K 判定一致率 ≥ 95% 作为扩展目标，前提是两种 profile 均有已验证模板/模型和相同业务初态；未支持环境应明确拒绝，不能计入兼容通过。独占全屏仅作为探索项，不纳入首期承诺矩阵。
 
 ---
 
-## 10. 待决事项
+## 7. 关键技术约束
 
-> Q1、Q2 已定案（2026-12-03），保留在表中作为决策记录；后续变更走 §2 决策表与 §13.3 维护约定。
+### 7.1 抓帧与环境
 
-| 编号 | 问题 | 影响 | 状态 / 建议 |
-|---|---|---|---|
-| Q1 | 脚本模型：`.ac` 文本脚本，还是可视化任务树？ | 决定 `Core/Game/Task` 与 `DevLoop*` 约 1,200 行是否封存；决定 M4 工作量 | **已定案（D9）**：`.ac` 文本，任务树封存；M4 不含编排分支 |
-| Q2 | 目标游戏形态：2D 固定 UI / 3D 动态场景？ | 决定是否 M2 就引入 ONNX/YOLO | **已定案（D10）**：3D；M2 纳入检测管线（+7 人日） |
-| Q3 | 是否分发给他人使用？ | 决定独立仓库与能力模块 DLL 化（+3 人日） | M0 先按"自用"设计，接口留好 |
-| Q4 | 是否需要 Linux CI runner？ | 需要则要脱离 Qt/QString，成本 +15 人日以上 | 首期不做 |
-| Q5 | 首期是否需要 OCR（背包数量、文本判定）？ | +5 人日（Tesseract 或 PaddleOCR）；3D 下主要用于 HUD 数字 | M5 再评估 |
-| Q6 | 是否需要"录制回放"生成脚本骨架？ | +6 人日，收益在降低首包成本 | 不做，等 M4 反馈 |
+- 首选 Desktop Duplication，按 `GetClientRect + ClientToScreen` 得到客户区屏幕矩形再裁剪，禁止将 GetWindowRect 直接当客户区。
+- DDA 复制显示器图像，窗口区域可能被其他窗口遮挡；前台、可见、未最小化及未锁屏属于首期环境要求。需要更强窗口隔离时再验证 Windows Graphics Capture，不能假设 DDA 只抓目标窗口。
+- 无边框窗口化是首期验证范围选择，不是“DDA 必然无法复制全屏 DirectX 应用”。模式切换可能使复制会话失效，按 HRESULT 重建；失败时明确报环境问题。
+- `DXGI_ERROR_WAIT_TIMEOUT` 可发生于静态画面，复用已持有的有效图像并遵守最大帧年龄；没有首帧不得假装已有画面，循环要有界等待避免空转。
+- 黑帧只作为诊断信号：真实加载/黑场也可能全黑，应结合采集状态、场景就绪条件和超时判断，不以三张黑帧推断独占全屏或反作弊。
+- 处理显示器原点、负坐标、旋转、stride、窗口跨屏/尺寸变化。首期可要求窗口完整位于同一已验证输出；不支持情况明确拒绝。
+- 锁屏、桌面切换、设备丢失、会话断开后停止输入，受限重建并恢复预检；不可无限重试。
+
+### 7.2 帧所有权与内存
+
+staging texture 的 Map 视图包装成 Mat 只避免一次额外 CPU 拷贝，不是整条管线零拷贝；GPU 回读、颜色转换、预处理和输入上传仍需计量。
+
+- Map 返回的指针仅在有效映射期使用，Unmap 后不能继续持有 Mat 数据视图。
+- 同步处理可在映射租约内消费；跨线程/跨帧使用时，选择受控拥有的 CPU 缓冲或显式引用计数的纹理租约。
+- 当前同步帧不跨调用借用 Map 内存；若后续引入 2–3 个帧槽，必须明确空闲/写入/读取状态，消费者释放前不得覆盖，队列保持有界。
+- 预览和证据跨线程传递时必须拥有数据；不能把共享临时缓冲的 QImage 当作独立图像。
+- 性能优化优先遵守所有权，再通过测量减少拷贝，不能把“无深拷贝”作为牺牲正确性的验收项。
+
+### 7.3 坐标与分辨率
+
+- 通过进程清单优先声明 Per-Monitor V2，并在任何窗口创建前确保生效。
+- 统一客户区物理像素；点击前 ClientToScreen，再映射到输入需要的屏幕坐标。绝对鼠标输入处理虚拟桌面范围及负原点。
+- 标注器使用视图/场景完整逆变换，考虑缩放、平移、留白、设备像素比；不能只除一个缩放系数。
+- 框使用明确的边界约定，建议左闭右开；拒绝空/越界 ROI，输出框统一裁剪。
+- 每个 profile 记录客户区大小、DPI、游戏 UI 缩放与资产来源。不直接承诺物理坐标或模板能跨分辨率复用；需要时建立独立 profile 或经验证的锚点变换。
+- 绑定记录窗口进程身份和绑定代次，避免句柄复用；移动、缩放、重绑后更新变换并失效旧结果。
+
+### 7.4 帧一致性与检测缓存
+
+- 能力层持有不可变 FrameContext：frameId、采集时间、内容更新时间、尺寸、ROI 原点、坐标变换、绑定代次。
+- capture 显式发布当前帧；findTemplate/detect 消费当前帧，无帧时报状态错误。waitFor 内部循环主动 capture。
+- 同轮 HUD 与检测消费同一帧；当前同步执行，以单个拥有内存的帧保证生命周期。并行与 2–3 槽环形缓冲后续按剖析需要引入，不能将未实现的并行称作既有能力。
+- detectCached 键包含帧/绑定代次、模型 hash、预处理配置、ROI、类别、conf、iou、maxCount 等影响结果的参数，不能只比较时间戳。
+- maxAge 使用单调时钟限制图像/结果年龄。输入后标记本轮结果不可用于下一动作，下一轮重新 capture；必要时等待新的内容帧或业务状态，静态页面也要有有界超时。
+- clickOn 检查焦点、绑定代次、几何与结果年龄；失败重新观测或报错，不用过期坐标盲点。
+- 区分采集时间与内容更新时间，不把超时复用旧图的时间重置为“新画面”。截图与检测记录引用相同 frameId。
+
+### 7.5 模板与模型评估
+
+- 模板优先 ROI + 适合的匹配方法；灰度可能丢失颜色判别信息，按资产验证。常量模板、模板大于 ROI、空图、透明区均有明确处理。
+- 阈值由正负样本确定，不设适用于所有模板的固定可信区间。findAll 做去重并限制输出，多尺度开启后重新测预算。
+- 不能只按“静态/运动”决定模板或模型：关键是姿态、尺度、遮挡、外观变化及误判成本。
+- 模型输出框按 letterbox 与 ROI 反变换。变换单测使用合成坐标；真实检测框允许模型误差，不能以“框抖动超过 1px”认定映射 bug。
+- 小目标过滤阈值来自任务需求；分远近、光照、遮挡统计召回。不能通过丢弃远处目标让整体指标变好，却声称覆盖远处目标。
+- 框高估距离仅在类别、姿态、FOV 等条件受控时可标定，不作为通用距离。点击点由游戏交互语义决定，不统一规定“脚底中心”。
+- waitStable 若实现，仅表示画面变化趋稳；相邻帧差不能证明画面清晰，也不能保证动态场景会稳定，必须可超时/取消。
+
+### 7.6 输入与看护
+
+- SendInput 是初始实现，不能保证所有 DirectInput/Raw Input 游戏接受合成事件，必须实测授权环境；PostMessage 也不作为通用替代。
+- SetForegroundWindow 后检查实际前台窗口，调用可能被拒绝；焦点失去、窗口身份变化立即停止后续输入。
+- 检查 SendInput 实际发送数量，预检 UIPI/完整性级别等条件；不以接口返回成功代替业务效果确认。
+- 键盘扫描码、扩展键、布局和按键持续时间明确建模。相对鼠标按游戏灵敏度配置校验，不写死通用像素/角度换算。
+- 首期使用固定、可复现的输入时序；如需抖动测试，使用显式参数和记录的随机种子，不默认随机。
+- 看护端维护待释放输入账本；停止、超时、崩溃都执行兜底 up。启动检查已有按键状态，要求专用桌面，避免释放用户正在操作的键。
+- worker 纳入 Job Object，配置框架拥有的进程树清理；先正确加入 Job 再允许运行派生工作，避免启动竞态。
+- 不把用户预先启动的游戏加入可强杀 Job；框架启动的游戏是否随清理关闭由用例明确声明所有权。
+- 先协作取消，再在宽限后强杀。sleep/waitFor/输入等待轮询取消；控制接收不依赖被脚本阻塞的主线程事件循环。
+
+### 7.7 推理运行时
+
+- 将 EP 选择封装在检测器后端，先测试 DirectML，必要时对比 OpenVINO；不写未经验证的“CPU 必然 40–80ms”“某 EP 通常更快”等结论。
+- DirectML 会话关闭 memory pattern，使用 ORT_SEQUENTIAL；同一会话不允许并发 Run。HUD 并行线程不调用同一推理会话。
+- 优先固定 batch/shape；支持的输入尺寸必须与模型契约一致，不能直接将固定 640 模型改参数当作 416 模型。
+- 每 worker 加载一次，不每帧创建；每次正式尝试独立 worker，离线调参通过 --probe-session 复用兼容会话。
+- 暖机次数和稳定条件由基准确定，不固定认为三帧足够；启动/编译/暖机和稳态耗时分别报告。
+- EP 可用、模型建会话成功不等于全部算子上 GPU；用 profiling 检查实际分配与 CPU 节点，定义允许的轻量 CPU 节点及禁止的重计算回落。
+- 自检用固定数据、明确容差和原始输出/匹配后框验证；NMS 边界可能放大微小数值差异，不要求任意模型逐框完全相同。
+- 配置要求 GPU 而实际不满足时返回 5；候选 EP 不合格可由用户/配置明确切换，必须记录实际后端，不静默降级。
+- 当前 DirectML 官方定位为持续维护，新增功能转向 WinML。首期保留 DirectML 便于可控部署，M0 对照实际支持系统、硬件与分发约束复核，不在接口层绑定某一个 EP。
+
+### 7.8 模型、数据、扩展与单实例
+
+- 数据至少按采集场次/地图/场景分组切分，禁止把相邻视频帧随机分散到训练和验证造成泄漏；版本记录采集环境、标注规范、类别映射与 split。
+- 初始独立留出集目标 ≥ 500 张，包含负样本和困难样本；覆盖是否充分按类别/场景报告，不能只靠总张数。
+- 模型发布同时验证精度和真实业务回归；mAP50 下降 ≤ 2 个百分点是初始门槛，关键类别召回和业务成功率仍须达标。
+- IDE 可用 QLocalServer 转发 --open；处理旧 socket、启动竞态、未保存内容和工作区激活。CLI runner 不做全局单实例，以桌面输入租约约束竞争。
+- 自定义能力 DLL、裸名函数、OCR、独占全屏和跨平台都放后续评估。Linux 支持不必然要求去掉 Qt/QString，主要成本还包括平台抓帧、输入和环境适配；不预写固定加价天数。
+- 首期无需新增字节码分发；保留现有 VM 验证，缓存收益等实际跑量和剖析后再决定。
+
+---
+
+## 8. auto_dev 复用清单
+
+来源根目录为 `D:\work\github\auto_dev`。按依赖、所有权和行为选择复用，不以旧行数换算“可直接搬多少天”。不再保留未重新统计的精确行数或净节省承诺。
+
+| 来源 | 动作 | 改造要求 |
+|---|---|---|
+| Ui/Dev/MainDev_CutImg | 参考交互后改造 | 当前直接引用 MainDevUi/取色 UI；改成独立场景组件，通过信号输出命名矩形，处理反向拖拽、缩放和边界 |
+| DevTouchColorUi / DevTouchFindPanMgr | 参考参数→试算→耗时流程 | 展示按新工程组件重建，识别走 worker，避免带入旧面板耦合 |
+| Tool/Img/ToolOpCv | 审查后拆分迁移 | 部分 Mat→QImage 返回共享视图，异步前需拥有数据；QPixmap2CvMat(..., false) 某些路径涉及临时图像生命周期；补齐格式、stride、通道及所有权契约 |
+| Tool/Str/Str、ToolStr | 按具体需要选取 | 优先 Qt/标准库及 auto_code 已有工具，不整体导入自定义字符串封装；坐标序列化统一显式 JSON |
+| Tool/App/Windows/WinScreen | 参考 Win32 API | 去掉静态筛选状态、裸指针结果和隐含全局对象，新增唯一绑定、进程身份与重绑 |
+| Tool/Ui/* | 参考，优先现有 UI | 复用 auto_code 的主题、组件、编辑器与消息框 |
+| Tool/Common、Tool/Dll | 不整包迁移 | auto_code 已有 Singleton/日志等设施；首期不需要旧 DLL 装载体系 |
+| Tool/Str/JsonHelp | 通常不迁移 | manifest/case/model 使用显式序列化和 schema 校验 |
+| Core/File/* | 参考字段与需求 | 去掉 protobuf，合并进明确的配置/资产结构，不保留重复窗口配置 |
+| Tool/App/Windows/WinKey | 重写 | 旧代码使用 PostMessage，且 MAKELPARAM(pos.x, pos.x) 将 y 写成 x；新实现使用已验证的输入适配器 |
+| Tool/App/FileMgr、ScreenMgr、Windows/WinFile、Gdi | 按需参考 | 不作为新能力层底座 |
+| Core/Game/Task、DevLoop、DevCellDelegate | 封存 | 不迁移任务树执行模型 |
+| Protobuf | 不引入 | 新包配置使用 JSON，不为旧配置兼容增加第三方运行时 |
+
+复用代码按 auto_code 的目标 Qt、编译器、CRT 和 C++ 标准重新编译，不把 auto_dev 的二进制依赖直接搬进来；当前工程配置指向 Qt 6.12.0/MSVC，具体构建参数以预设和本机实际环境为准。
+
+---
+
+## 9. 测试与验收
+
+### 9.1 分层验证
+
+| 类型 | 验证内容 | 通过标准 |
+|---|---|---|
+| 引擎契约 | args 数组、错误、catch/throw、取消、导入定位、解释器/VM | 确定性桩下类型、结果、错误分类与位置符合契约 |
+| 生命周期 | setup 失败、业务失败、清理失败、重试、恢复失败 | 原始结果保留，不从污染现场继续 |
+| 能力 | 模板、边界、坐标变换、帧所有权、参数变化缓存失效 | 无越界/悬空引用，变换误差 ≤ 1px |
+| 进程与输入 | 双 runner 抢租约、崩溃、按住后强杀、父进程退出 | 无同时输入，无框架残留 worker；正常看护故障路径完成输入释放 |
+| 协议 | 大日志、分包、非法 JSON、尾部数据、取消 | 不死锁，每次调度均产生终态 |
+| 模型 | 独立留出集、分场景指标、负样本、EP 数值容差 | 记录固定集版本，精度和实际业务均达标 |
+| 长稳 | 单 worker 连续 30 分钟、父进程跨轮调度 | 内存趋势、句柄、显存、队列均受控 |
+| 兼容 | 已支持窗口模式下的分辨率/DPI/profile | 支持项验证通过，未支持项明确拒绝 |
+| 既有回归 | auto_code_tests、相关 UI 测试、代码生成冒烟 | 无新增失败 |
+
+整个父子进程树同时被外部强杀时，进程内逻辑无法保证执行输入清理；交互式测试机的启动预检与环境恢复必须覆盖异常遗留状态。若未来要求该场景也自动恢复，再增加独立于 runner 生命周期的看护服务，不在首期作无限故障覆盖承诺。
+
+### 9.2 性能测量
+
+- 记录 CPU/GPU、驱动、系统、Qt/ORT/EP 版本、游戏构建/场景、显示刷新率、DPI、模型 hash/精度/输入尺寸、ROI 和阈值。
+- 分开测进程启动、模型加载、预热、稳态。稳态基准初始至少 1,000 轮并报告样本量；真实游戏下复测，记录游戏帧率变化。
+- 分项至少有等待/抓帧、回读、预处理、模板、同步推理、后处理、脚本、输入提交、同步日志开销；并行分项注明重叠，不将分项简单相加冒充墙钟时间。
+- 单轮墙钟范围：请求采集开始到本轮输入提交和同步日志入队完成，包含等待/传输；另报图像年龄和决策到输入的延迟。
+- 输入提交不等于游戏已响应。业务响应延迟单独测，从动作提交到可观测业务状态满足；不把按键 holdMs、状态等待硬塞进 33ms 稳态计算预算。
+- 报 P50/P95/P99、最大值及失败/超时数量；缓存命中、未命中分别报告，并给出真实命中率，不用缓存平均耗时替代真实推理指标。
+- 用单调时钟测耗时；GPU 推理计时确保结果已完成，不只测异步提交。
+- 报父进程、单 worker 和进程树工作集/私有提交量，记录加载权重、峰值与显存；压缩包、解压目录、模型、资产体积分别报告。
+
+### 9.3 CI 分层
+
+普通构建 CI 跑包/协议/确定性桩、固定图片、坐标与离线模型验证；需要 GPU 的任务进入指定 GPU 节点。
+
+真实游戏回归使用专用交互测试机：有效登录桌面、显示输出、GPU、明确电源/锁屏策略、无人手动争抢输入。runner 无界面不代表游戏能在无桌面服务会话执行。CI 启动先预检，环境故障单独报告，不伪装成游戏业务缺陷。
+
+---
+
+## 10. 待验证与后续事项
+
+| 编号 | 事项 | 处理时点 |
+|---|---|---|
+| Q1 | .ac 文本模型 | 已定案 D9 |
+| Q2 | 3D，HUD/世界目标分路 | 已定案 D10 |
+| Q3 | 首个游戏、三条业务用例、初态与恢复手段 | M0 开始冻结，是后续验收依据 |
+| Q4 | 模型结构、解码契约、数据来源、A750 驱动及 EP | M0 实测后选择 |
+| Q5 | 性能、显存/内存、分发体积预算 | M0 基线后修订冻结 |
+| Q6 | 是否分发给他人、资产/模型/依赖许可 | 部署样包时检查，公开分发前明确；不由分发需求直接推导必须 DLL 化 |
+| Q7 | OCR、录制回放、数据集内置标注 | M3/M4 基于真实瓶颈决定 |
+| Q8 | 普通窗口、2K、多 DPI、独占全屏 | 分批验证；支持表不得早于实测 |
+| Q9 | 多机并发、跨平台、独立面板 | 首期不做，后续单独评估 |
 
 ---
 
 ## 11. 风险登记
 
-| 编号 | 风险 | 概率 | 影响 | 缓解 |
-|---|---|---|---|---|
-| R1 | 合规/封号：对商业网游做自动化 | 中 | 高 | 仅用于自有游戏或授权测试服；计划内不含任何检测规避实现 |
-| R2 | Qt 版本冲突：`auto_dev` 6.10.1 vs `auto_code` 6.12.0 | 高 | 中 | M0-4 统一；移植代码按目标工程编译，不引入第二套 Qt |
-| R3 | 独占全屏抓不到帧（3D 游戏常见） | 高 | 高 | 3D 用例强制无边框窗口化，写进 `guards`；启动黑帧自检，失败即退出码 5 |
-| R4 | 高 DPI 坐标错位 | 高 | 中 | 物理像素口径 + PerMonitorV2 + M4-7 专项验收 |
-| R5 | 识别鲁棒性不足（光照/分辨率/遮挡/姿态） | 高 | 高 | HUD 走 ROI+阈值证据化；世界目标走模型 + `guards` 拦截环境不符 |
-| R6 | 双程序版本漂移（"开发能跑、测试机跑不了"） | 中 | 高 | 版本三元组 + 模型版本 + runner 强制校验（退出码 4） |
-| R7 | 内存增长（帧泄漏/大图常驻/显存泄漏） | 中 | 中 | 固定帧缓冲 + 会话随进程释放 + 10/30 分钟 soak 硬指标 |
-| R8 | 语言层耦合被低估（想做裸名函数时才发现要改引擎） | 中 | 低 | D4 明确：首期不改；v2 变更走 `auto_code` 仓库单独提交 |
-| R9 | 单人排期风险（60 人日为粗估，3D 联调常被低估） | 高 | 中 | 按里程碑交付，M2 结束先拿到真机数据再决定 M4 投入 |
-| R10 | GPU/驱动/EP 兼容：DirectML 在部分驱动上建会话失败或结果异常 | 中 | 高 | M2 先做 EP 自检（固定图比对输出），失败即退出码 5；备选 OpenVINO EP |
-| R11 | 3D 目标姿态/尺度/遮挡导致召回不足 | 高 | 高 | 分距离段评估召回；小目标丢弃；必要时降检测频率（每 2–3 帧一次） |
-| R12 | 训练数据成本被低估（每类 500+ 样本、多光照/距离/角度） | 高 | 中 | M4-8 数据集工具优先做；先 3 类小范围验证再扩类 |
-| R13 | 3D 在线游戏的反作弊强度与合规风险高于 2D | 高 | 高 | 只在自有/授权测试环境运行；不做注入、不做检测规避 |
+| 编号 | 风险 | 影响 | 缓解 |
+|---|---|---|---|
+| R1 | 测试场景未授权或游戏输入限制 | 高 | 仅自有/授权环境，M0 验证测试配置，不实现绕过 |
+| R2 | 初态不可复现、恢复不完整 | 高 | setup/teardown 与业务断言先行，恢复失败停止后续 |
+| R3 | 多 worker 或用户争抢焦点 | 高 | 桌面租约、串行、焦点复核、专用交互机 |
+| R4 | 抓帧遮挡、黑场、模式/设备切换 | 高 | 正确区分图像与采集错误，受限重建、环境预检 |
+| R5 | DPI/窗口变化导致旧坐标误点 | 高 | 物理客户区、profile、绑定代次、输入前检查 |
+| R6 | 非拥有图像视图跨线程失效 | 高 | 显式帧租约/拥有缓冲、限制队列 |
+| R7 | 强杀遗留输入、进程或污染状态 | 高 | 看护账本、Job Object、新恢复 worker、启动预检 |
+| R8 | 重试掩盖失败、崩溃没有结果 | 高 | 保留每次尝试、严格 flaky 策略、父进程补写 |
+| R9 | GPU 与游戏争用、EP 部分 CPU 执行 | 高 | 同机同场景实测、profiling、自检和显式后端选择 |
+| R10 | 数据泄漏、难样本/关键类召回不足 | 高 | 按场次切分，负样本与分类召回，业务回归 |
+| R11 | CMake/数据库/UI 解耦破坏旧工程 | 中高 | 通用装配独立改动，UI 拆分后置，持续回归 |
+| R12 | 模型/训练、标注与兼容成本低估 | 高 | 数据准备前移并单列预算，里程碑闸门 |
+| R13 | 证据、日志无界增长及敏感画面留存 | 中 | 配额、保留期、输出目录与清理策略 |
+| R14 | 版本/模型/运行时漂移 | 高 | 能力握手、支持范围、hash、环境清单和部署验证 |
 
 ---
 
-## 12. 排期（单人，周为单位）
+## 12. 排期与阶段闸门
 
-| 周 | 内容 | 关键交付 |
+| 阶段 | 单人开发估算 | 必须完成后才能推进的条件 |
 |---|---|---|
-| W1 | M0 工程解耦 | 两个工程可并构建，`auto_code_tests` 绿 |
-| W2 | M1 引擎缝 | 脚本调 `game` 成功，错误带行号 |
-| W3–W5 | M2 能力闭环（含检测管线） | 单帧 P95、infer P95、mAP50 实测数据 |
-| W6–W7 | M3 Runner | 20 用例 10 轮通过 |
-| W8–W10 | M4 工作区（含数据集标注） | 从空包到跑通 ≤ 10 分钟；数据集可训练 |
-| W11–W12 | M5 回归、模型回归与打包 | 批量统计 + 报告 + 安装包 + CI |
-| W13 | 缓冲/文档/复盘 | 文档同步、遗留清单 |
+| M0 技术验证 | 5–8 人日 | 抓帧、输入、模型、恢复可行，有部署和性能基线 |
+| M1 契约与协议 | 4–6 人日 | 调用、定位、错误分类与取消协议成立 |
+| M2 单用例闭环 | 12–18 人日 | 三个业务用例可重复运行，资产与帧语义稳定 |
+| M3 runner 加固 | 8–12 人日 | 批量、崩溃隔离、输入清理、恢复、结果可信 |
+| M4 开发工作区 | 12–18 人日 | 只在前述路径稳定后建设 GUI 与资产工具 |
+| M5 兼容与交付 | 8–12 人日 | 支持矩阵、CI、模型回归、完整部署通过 |
+| 合计 | 49–74 人日 | 开发和验证区间，M0 后重估 |
 
-> 里程碑之间设"止损点"：M2 结束若 P95 明显超 33ms，先解决抓帧与 ROI，不进入 M4；若 GPU 推理不达标，先换 EP 或降输入尺寸，仍不行则回到 D11 重议形态。
+数据采集、标注、训练与迭代另预留 **5–15 人日**，取决于已有模型和数据，不作为可保证上限；游戏准备与外部等待另列。按开发加数据预算再留约 20% 缓冲，完整范围初始约 **65–107 人日（约 13–22 个工作周）**。
 
----
+M0–M3 构成 CLI 测试框架 MVP，开发估算 29–44 人日，另加必要数据准备。原“全部功能 60 人日/13 周”的固定排期撤销，不再承诺未经验证的性能、兼容和训练成果。
 
-## 13. 附录
+阶段闸门：
 
-### 13.1 依据的代码事实（便于复核）
-
-| 事实 | 位置 |
-|---|---|
-| 默认解释器模式 | `src/engine/script/ac_engine.h:73`、`ac_executor.h:118` |
-| 环境变量 `AC_EXEC_MODE=vm` 切 VM | `ac_executor.cpp:117-125` |
-| 字节码分支与缓存 | `ac_executor.cpp:305-323` |
-| `call()` 泛化路由直达 `FunMgr` | `ac_interpreter_expr.cpp:803-819` |
-| 未声明标识符校验只认 `kAll` | `undeclared_ident_validator.cpp:211`、`ac_executor.cpp:268-273` |
-| `FunMgr` 公开注册接口 | `src/engine/function/fun_mgr.h:77-96` |
-| 引擎只依赖 QtCore/Network | `CMakeLists.txt:146-153` |
-| UI 层依赖 Widgets/Sql/Svg/dwmapi | `CMakeLists.txt:387-396` |
-| `MainDevUi` 为硬编码布局的 QMainWindow | `src/ui/main_dev/main_dev_ui.h:39-187` |
-| headless 入口 `--run/--root/--vm` | `src/engine/script/ac_headless_runner.h:35-61` |
-
-### 13.2 术语
-
-| 术语 | 含义 |
-|---|---|
-| 用例包 / `.gcase` | 一个目录：manifest + 脚本 + case.json + 资产 |
-| 能力层 | C++ 实现的抓帧/识别/输入，向 `FunMgr` 注册为 `game` 类 |
-| 三元组 | `schemaVersion` / `engineApiVersion` / `capabilityVersion` |
-| 单帧闭环 | 抓帧→识别→决策→输入→日志的完整一轮 |
-| HUD 路 | 血条/技能/按钮等准静态元素，用模板匹配 |
-| 世界路 | 怪物/NPC/掉落物等动态目标，用 ONNX 检测模型 |
-| 模型包 | `game_test/models/<id>/`：ONNX + classes.json + meta.json |
-
-### 13.3 本文件维护约定
-
-- 里程碑状态变更、决策调整（D1–D11）必须在此文件同步，不留口头约定。
-- 新增 `game` 函数必须同时更新 §5.3 与 `capabilityVersion`。
-- 换模型必须同步 `models/<id>/meta.json` 的 `modelVersion` 与验证集结果（§6 M5-8）。
-- 语言层若有变更（版本常量、`kAll`），同步 `changelog.md` 与 §5.4。
+- M0 若抓帧或输入不可靠，暂停后续界面投资，解决测试环境/适配。
+- M2 若性能或精度未达标，先定位瓶颈，再选择模型/EP/ROI/输入尺寸并重测；修改支持范围须同步本文件。
+- M3 若无法恢复初态、释放输入或保全失败结果，不进入大规模回归。
+- 内置数据集工具可按需求裁剪，但不能因此跳过有效模型与验证数据的准备。
 
 ---
 
-*变更记录：v0.1（2026-12-03）初稿，基于 `auto_code` 与 `auto_dev` 代码实测；v0.2（2026-12-03）Q1/Q2 定案（`.ac` 文本 + 3D），新增 D9–D11、检测管线与数据集工具，总工期 47→60 人日。*
+## 13. 依据与维护
+
+### 13.1 已核对的代码事实
+
+源码路径相对 auto_code 根目录；以文件和符号为依据，避免行号漂移造成“实测精确”的错误印象。
+
+| 事实 | 依据 |
+|---|---|
+| 默认解释器，已有 VM 切换 | src/engine/script/ac_engine.h、ac_executor.cpp；AcExecMode、AC_EXEC_MODE |
+| call 的两条参数路径 | ac_interpreter_expr.cpp 包装实参数组，ac_interpreter_stmt.cpp 语句路径直接传第三个值；VM 表达式路由已补齐 |
+| 注册表与错误通道 | src/engine/function/fun_mgr.h/.cpp；registerFuncs、thread_local setError/takeError |
+| try/catch/finally/throw 已存在 | src/engine/ac_language.h、script/ac_interpreter_stmt.cpp；execTryStmt；docs/ac_language_spec.md |
+| 通用引擎不再直接初始化 DB | FunMgr::registerLifecycle/createExecutionScopes；代码生成宿主显式 FunDb::init |
+| MySQL 为可选独立扩展 | src/engine/CMakeLists.txt；ac_engine_db 由 IDE 装配，runner-only 不创建该 target |
+| AcEngine 保留旧错误串并提供结构化出口 | src/engine/script/ac_engine.h/.cpp；execute、diagnostics |
+| 已有结构化诊断模型 | src/engine/script/ac_diagnostic.h、ac_executor.h；AcDiagnostic、diagnostics |
+| 已有协作取消入口 | src/engine/script/ac_engine.h；requestCancel；阻塞能力仍需自行响应 |
+| 未声明名校验与词表相关 | src/engine/script/undeclared_ident_validator.cpp、src/engine/ac_language.h |
+| 现有 headless 是 header-only | src/engine/script/ac_headless_runner.h；输出含普通文本，不直接复用为新 JSONL 协议 |
+| UI 采用手写布局、AutoUic 关闭 | CMakeLists.txt、src/ui/main_dev/main_dev_ui.h |
+| 已有单例与通用工具 | src/util/design/singleton.h、src/util/common、src/util/ui |
+| 旧图像视图与 UI 耦合 | auto_dev/Tool/Img/ToolOpCv.cpp、Ui/Dev/MainDev_CutImg.cpp |
+| 旧输入的 y 坐标错误 | auto_dev/Tool/App/Windows/WinKey.cpp；mouseLSngClick |
+
+### 13.2 平台与运行时参考
+
+以下是设计依据，实际支持仍需 M0/M5 验证；更新依赖时重新检查版本约束。
+
+- [Desktop Duplication 概述](https://learn.microsoft.com/en-us/windows-hardware/drivers/display/desktop-duplication-api)：支持复制全屏 DirectX 应用，不能将首期窗口模式限制写成 API 必然限制。
+- [Desktop Duplication API](https://learn.microsoft.com/en-us/windows/win32/direct3ddxgi/desktop-dup-api)：显示器图像、更新、旋转与鼠标处理。
+- [D3D11 纹理映射](https://learn.microsoft.com/en-us/windows/win32/direct3d11/default-texture-mapping)：Unmap 后映射指针失效。
+- [SendInput](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-sendinput)、[SetForegroundWindow](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-setforegroundwindow)：输入返回值、UIPI 与前台切换限制。
+- [Job Objects](https://learn.microsoft.com/en-us/windows/win32/procthread/job-objects)：进程组管理、派生进程与清理边界。
+- [ONNX Runtime DirectML EP](https://onnxruntime.ai/docs/execution-providers/DirectML-ExecutionProvider.html)：会话配置、并发限制、固定形状优化及维护状态。
+
+### 13.3 维护约定
+
+- 决策 D1–D14、支持范围、接口、里程碑状态变更同步本文件。
+- 新能力同时更新函数表、契约验证和支持版本；兼容新增不自动强迫所有旧包迁移。
+- 模型变更同步 meta/hash、数据集 split 版本、精度报告及业务回归结果。
+- 通用引擎接口变更同步 docs/changelog.md；语言语义确有变化时才更新语言规范。
+- 性能结论须附基准条件和结果；规划目标与实测成果始终分开。
+- 实现、离线验证、真实游戏验收分别记录，尚未验收的目标不能写成已达标。
+
+### 13.4 变更记录
+
+- v0.1（2026-12-03）：初稿。
+- v0.2（2026-12-03）：确定 .ac 文本与 3D 目标，增加检测/数据集规划；当时估算 60 人日。
+- v0.3（2026-12-03）：补齐生命周期、业务断言、状态恢复、串行输入租约、取消/看护、结果分类和帧契约；纠正 try/catch、GUI 依赖、IDE 推理、窗口句柄、DDA 全屏、零拷贝与迁移收益等旧说明；技术验证和数据准备前移，重排里程碑及预算，统一版本、CI、性能和兼容验收口径。
+
+- v0.4（2026-12-03）：用户确认多游戏通用框架、魔兽世界作为示例、真实游戏验证后置；增加实现进度及验证边界，更正实际显卡为 A750，修正 call 两条参数路径、数据库扩展边界、同步帧与当前模型限制。
+
+- v0.5（2026-12-03）：正式模块更名 game_automation；补常驻 probe、YOLO 导入/样本导航/负样本、诊断跳转、显式 profile、精度回退门槛、CI/保留策略、受控窗口故障回归与单 worker 长稳采样。修复解释器/VM finally 完成语义与导入脚本运行时原始定位，字节码缓存升级失效。真实游戏及新机器验收继续单列，不将工程完成等同验收通过。
+
+
+- v0.6（2026-12-03）：根据复核修复输出背压影响看护、Windows 身份覆盖、类别默认过滤、未导出标注丢失、评估配置不可追溯五项问题。新增慢消费者/身份冲突/草稿异常恢复/配置差异回归；正式产物版本为 0.2.1，真实游戏验收边界不变。

@@ -15,7 +15,7 @@
 
 namespace {
 const char kMagic[4] = {'A', 'B', 'C', '1'};
-const int kIoVersion = 1;  ///< 序列化格式版本（与 AcModule::version 解耦）
+const int kIoVersion = 2;  ///< 序列化格式版本（与 AcModule::version 解耦）
 }  // namespace
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -174,7 +174,7 @@ bool AcModuleIo::save(const AcModule &module, QByteArray &out) {
     // 指令
     ds << qint32(u.code.size());
     for (const auto &ins : u.code) {
-      ds << qint32(ins.op) << ins.a << ins.b << ins.c << ins.line;
+      ds << qint32(ins.op) << ins.a << ins.b << ins.c << ins.line << ins.filePath;
     }
     // try 表
     ds << qint32(u.tryTable.size());
@@ -262,7 +262,7 @@ bool AcModuleIo::load(const QByteArray &in, AcModule &module) {
     for (qint32 k = 0; k < nCode; ++k) {
       qint32 op = 0;
       AcInstr ins;
-      ds >> op >> ins.a >> ins.b >> ins.c >> ins.line;
+      ds >> op >> ins.a >> ins.b >> ins.c >> ins.line >> ins.filePath;
       ins.op = AcOpcode(op);
       if (ds.status() != QDataStream::Ok) return false;
       u.code.append(ins);

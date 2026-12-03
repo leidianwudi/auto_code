@@ -11,7 +11,11 @@
 #include <QApplication>
 #include <QThreadPool>
 
+#include "src/engine/function/fun_db.h"
 #include "src/engine/script/ac_headless_runner.h"
+#ifdef AC_GAME_WORKSPACE
+#include "game_automation/ui/game_dev_ui.h"
+#endif
 #include "src/ui/main_dev/main_dev_mgr.h"
 #include "src/util/ui/aui_window.h"
 #include "src/util/ui/component/aui_combo_box.h"
@@ -25,6 +29,13 @@
  */
 int main(int argc, char *argv[]) {
   QApplication a(argc, argv);
+
+#ifdef AC_GAME_WORKSPACE
+  if (GameTest::forwardGameWorkspace(QApplication::arguments())) return 0;
+#endif
+
+  // 数据库属于代码生成宿主扩展，通用脚本引擎不再隐式加载 MySQL。
+  FunDb::init();
 
   // 设置应用程序级图标（影响 Windows 任务管理器进程图标）
   a.setWindowIcon(QIcon(AuiWindow::appIconPixmap(256)));
@@ -63,6 +74,9 @@ int main(int argc, char *argv[]) {
 
   // 单例创建并打开开发模式主窗口（可重复调用）
   MainDevMgr::ins().open();
+#ifdef AC_GAME_WORKSPACE
+  GameTest::installGameWorkspace(MainDevMgr::ins().window(), QApplication::arguments());
+#endif
 
   int ret = QApplication::exec();
 

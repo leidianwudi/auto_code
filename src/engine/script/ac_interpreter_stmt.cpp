@@ -5,6 +5,7 @@
 
 #include <QDir>
 #include <QJsonDocument>
+#include <QScopedValueRollback>
 #include <cmath>
 
 #include "../ac_language.h"
@@ -268,6 +269,8 @@ void AcInterpreter::assignToProperty(const accore::AcJsonValue &objVal, const QS
 // ═════════════════════════════════════════════════════════════════════════════
 
 void AcInterpreter::execStmt(const Block::Stmt &stmt) {
+  QScopedValueRollback<QString> file(m_activeFile,
+                                     stmt.filePath.isEmpty() ? m_scriptFile : stmt.filePath);
   // 错误恢复的残缺语句：跳过执行（执行管线不经恢复式解析，此处为防御）
   if (stmt.isRecovered) return;
   switch (stmt.kind) {
@@ -283,7 +286,7 @@ void AcInterpreter::execStmt(const Block::Stmt &stmt) {
       FunMgr::ins().call(clsName, funcName, args);
       QString err = FunMgr::takeError();
       if (!err.isEmpty()) {
-        setError(err, stmt.call.className.loc.line);
+        setError(err, stmt.loc.line);
       }
       break;
     }
@@ -554,7 +557,9 @@ void AcInterpreter::execStmt(const Block::Stmt &stmt) {
       // 抛出值即错误消息本身，不追加 "at line N"（用户主动抛出，非引擎内部错误）
       accore::AcJsonValue v = evalExpr(stmt.returnValue);
       if (!m_error.isEmpty()) return;
-      m_error = v.isString() ? v.toString() : AcValueStr::toString(v);
+      const QString message = v.isString() ? v.toString() : AcValueStr::toString(v);
+      setError(message, stmt.loc.line);
+      m_error = m_recordedError = message;
       return;
     }
 
@@ -628,7 +633,6 @@ void AcInterpreter::execTryStmt(const TryStmt &ts) {
   QString caughtErr;
   if (tryFailed) caughtErr = takeError();
 
-  bool handled = false;
   if (tryFailed && ts.hasCatch) {
     // catch：错误消息绑定为字符串变量，仅 catch 块内可见
     pushScope();
@@ -638,14 +642,28 @@ void AcInterpreter::execTryStmt(const TryStmt &ts) {
     }
     execBlock(ts.catchBody);
     popScope();
-    handled = m_error.isEmpty();  // catch 自身出错则继续向上传播
   }
 
-  const bool propagate = tryFailed && !handled;
-  if (propagate) m_error = caughtErr;  // 恢复错误状态，finally 执行后继续向上传播
+  if (tryFailed && !ts.hasCatch) m_error = caughtErr;
 
   if (ts.hasFinally) {
+    // finally 必须在错误或 return/break/continue 暂存后执行；清理中的新控制流优先。
+    const auto pendingDiagnostic = runtimeDiagnostic();
+    const QString pendingError = takeError();
+    const bool returned = m_hasReturned, broken = m_hasBreak, continued = m_hasContinue;
+    const auto returnValue = m_returnValue;
+    m_hasReturned = m_hasBreak = m_hasContinue = false;
+    pushScope();
     execBlock(ts.finallyBody);
+    popScope();
+    if (m_error.isEmpty() && !m_hasReturned && !m_hasBreak && !m_hasContinue) {
+      m_error = m_recordedError = pendingError;
+      m_runtimeDiagnostic = pendingDiagnostic;
+      m_hasReturned = returned;
+      m_hasBreak = broken;
+      m_hasContinue = continued;
+      m_returnValue = returnValue;
+    }
   }
 }
 

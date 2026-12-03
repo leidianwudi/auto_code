@@ -263,3 +263,11 @@ Qt 6 中为 `Qt::SkipEmptyParts`，非 `QString::SkipEmptyParts`。
 - 数据库操作由 `TableDatabaseService` 执行，界面只传配置快照，不向工作线程传 QWidget 或可变控件数据。
 - 可视化同步失败时不得清空当前代码或以默认对象覆盖；新增包装器必须复用基类校验与回写守卫。
 - 界面回归入口：`auto_code_ui_tests`，覆盖所有包装器的非法文本、根类型、修复后切换与未知键保留，不需要交互窗口或数据库。
+
+## 游戏测试工作区
+
+game_automation/ui/GameDevUi 为独立窗口，复用 CodeEditor、LightAc/LightJson、SettingStore 和 AuiStyle。未为工作区改写现有 MainDevUi 的业务布局；主入口仅增加装配与切换菜单。
+
+工作区通过 QProcess 调用独立 runner；运行、离线模板试算与模型试跑都不在 IDE 进程创建推理会话。截图标注使用原图像素作为场景坐标，通过视图逆变换处理缩放。ROI/模板写 case.json，证据保存在独立 run/case/attempt 输出目录。训练样本导出使用稳定类别表、显式 split 和归一化框。
+
+设置使用 AutoCode/GameTest 下的 gamedev/*；主题继续共用。运行中的关闭先取消；返回代码生成可保留当前游戏编辑状态。启动参数 --game-dev/--open 可转发到已存在的游戏工作区。真实输入需要显式开启，离线试跑禁止输入。

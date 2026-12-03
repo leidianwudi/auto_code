@@ -1,0 +1,12 @@
+// 合成图片证明匹配与坐标链路，不代表任何真实游戏模型的准确率。
+for (let i = 0; i < 100; i++) {
+  call("game", "step", {name:"offline_observation", state:"begin"});
+  call("game", "capture", {});
+  let result = call("game", "findTemplate", {name:"target"});
+  call("game", "assert", {
+    condition:result.found && result.x == 11 && result.y == 9,
+    message:"模板坐标映射错误"
+  });
+  call("game", "step", {name:"offline_observation", state:"end"});
+}
+call("game", "saveEvidence", {tag:"offline_verified"});

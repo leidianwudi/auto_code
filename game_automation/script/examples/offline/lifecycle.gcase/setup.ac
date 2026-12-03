@@ -1,0 +1,1 @@
+call("game", "log", {text:"setup：准备当前尝试的业务基线"});

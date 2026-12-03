@@ -1,0 +1,8 @@
+// 仅验证可观测窗口和证据保存；窗口标题需按客户端语言修改。
+let window = call("game", "windowInfo", {});
+call("game", "assert", {
+  condition:window.w > 0 && window.h > 0,
+  message:"游戏客户区为空"
+});
+call("game", "capture", {});
+call("game", "saveEvidence", {tag:"wow_window"});

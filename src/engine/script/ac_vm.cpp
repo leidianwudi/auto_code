@@ -12,13 +12,13 @@
 
 #include <QDir>
 #include <QFileInfo>
+#include <QScopedValueRollback>
 #include <cmath>
 #include <cstdio>
 
 #include "../ac_language.h"
 #include "../ac_value_str.h"
 #include "../function/fun_builtin.h"
-#include "../function/fun_db.h"
 #include "../function/fun_mgr.h"
 #include "ac_builtin_loader.h"
 #include "ac_interpreter.h"
@@ -35,6 +35,8 @@ static const QString kVmErrUndefinedClass = QStringLiteral("undefined class '%1'
 accore::AcJsonValue AcVm::run(AcModule &module, QString &error) {
   m_module = &module;
   m_error.clear();
+  m_recordedError.clear();
+  m_runtimeDiagnostic = {};
   m_vstack.clear();
   m_scopeStack.clear();
   m_usingStack.clear();
@@ -54,7 +56,7 @@ accore::AcJsonValue AcVm::run(AcModule &module, QString &error) {
   m_classes = module.classes;
   AcBuiltinLoader::registerNativeClasses(m_classes);
   FunMgr::init();
-  FunDb::ConnectionScope connections;
+  auto executionScopes = FunMgr::ins().createExecutionScopes();
   FunBuiltin::ContextScope context({m_scriptDir, m_rootDir, m_logCallback, &m_generatedFiles, 0});
 
   pushScope();  // 全局作用域（顶层语句深度 0 = 该层）
@@ -128,7 +130,9 @@ void AcVm::callUnit(int unitIdx, int argc, const QString &funcName) {
   f.baseScope = m_scopeStack.size();
   m_frames.append(f);
 
+  const auto tryBase = m_tryStack.size();
   executeUnit(unitIdx);
+  m_tryStack.resize(tryBase);
 
   // 收尾：弹到帧基线（函数作用域 + 帧内未平衡块）+ 结果
   Frame &finished = m_frames.last();
@@ -185,7 +189,8 @@ void AcVm::executeUnit(int unitIdx) {
 // ═════════════════════════════════════════════════════════════════════════════
 
 void AcVm::dispatch(const AcInstr &ins, int unitIdx) {
-  (void)unitIdx;
+  QScopedValueRollback<QString> file(m_activeFile,
+                                     ins.filePath.isEmpty() ? m_scriptFile : ins.filePath);
   AcFuncUnit &unit = m_module->funcs[unitIdx];
   int &pc = m_frames.last().pc;
   const auto ident = [&](int32_t id) -> const QString & { return m_module->idents[id]; };
@@ -546,7 +551,9 @@ void AcVm::dispatch(const AcInstr &ins, int unitIdx) {
       break;
     }
     // ── 跳转 ──
-    case AcOpcode::kJmp: pc = ins.a; break;
+    case AcOpcode::kJmp:
+      completeJump(ins.a);
+      break;
     case AcOpcode::kJmpIfT: {
       accore::AcJsonValue v = st.takeLast();
       if (AcInterpreter::isTruthy(v)) pc = ins.a;
@@ -672,11 +679,7 @@ void AcVm::dispatch(const AcInstr &ins, int unitIdx) {
       break;
     }
     case AcOpcode::kRet: {
-      // 保存帧返回值并终止当前函数执行
-      Frame &rf = m_frames.last();
-      rf.retVal = st.takeLast();
-      rf.returned = true;
-      rf.pc = int(unit.code.size());  // 结束循环
+      completeReturn(st.takeLast());
       break;
     }
     // ── try / catch ──
@@ -684,13 +687,16 @@ void AcVm::dispatch(const AcInstr &ins, int unitIdx) {
       ActiveTry t;
       const AcTryEntry &e = unit.tryTable[ins.a];
       t.tryIdx = ins.a;
+      t.frameDepth = int(m_frames.size());
+      t.stackDepth = int(st.size());
+      t.scopeDepth = int(m_scopeStack.size());
       t.catchAddr = e.catchAddr;
       t.finallyAddr = e.finallyAddr;
       m_tryStack.append(t);
       break;
     }
     case AcOpcode::kLeaveTry: {
-      if (!m_tryStack.isEmpty()) m_tryStack.pop_back();
+      if (!m_tryStack.isEmpty() && m_tryStack.last().finallyAddr < 0) m_tryStack.pop_back();
       break;
     }
     case AcOpcode::kCatchBegin: {
@@ -701,15 +707,22 @@ void AcVm::dispatch(const AcInstr &ins, int unitIdx) {
       break;
     }
     case AcOpcode::kCatchEnd:
+      if (!m_tryStack.isEmpty() && m_tryStack.last().finallyAddr < 0) m_tryStack.pop_back();
       break;
     case AcOpcode::kFinallyBegin: {
-      m_pendingPropagateErr = m_error;
+      if (!m_tryStack.isEmpty()) m_tryStack.last().stage = 2;
       break;
     }
     case AcOpcode::kFinallyEnd: {
-      // finally 执行完毕：若有待传播错误则恢复传播
-      if (!m_pendingPropagateErr.isEmpty()) m_error = m_pendingPropagateErr;
-      m_pendingPropagateErr.clear();
+      if (m_tryStack.isEmpty()) break;
+      const auto completed = m_tryStack.takeLast();
+      if (!completed.pendingError.isEmpty()) {
+        m_error = m_recordedError = completed.pendingError;
+        m_runtimeDiagnostic = completed.pendingDiagnostic;
+      } else if (completed.pendingReturn)
+        completeReturn(completed.returnValue);
+      else if (completed.pendingJump >= 0)
+        completeJump(completed.pendingJump);
       break;
     }
     // ── for-in ──
@@ -757,7 +770,9 @@ void AcVm::dispatch(const AcInstr &ins, int unitIdx) {
     }
     case AcOpcode::kThrowValue: {
       accore::AcJsonValue v = st.takeLast();
-      m_error = v.isString() ? v.toString() : AcValueStr::toString(v);
+      const QString message = v.isString() ? v.toString() : AcValueStr::toString(v);
+      setError(message, ins.line);
+      m_error = m_recordedError = message;
       break;
     }
     // ── 栈操作 ──
@@ -822,6 +837,23 @@ void AcVm::callFunc(const QString &name, int argc, int line) {
   }
   for (int i = 0; i < argc; ++i) m_vstack.removeLast();
 
+  // 表达式式 call 与解释器一致：第三个及后续参数构成实参数组。
+  if (name == QString::fromLatin1(AcBuiltin::kCall)) {
+    if (arr.size() < 2) {
+      setError(QStringLiteral("call() requires at least 2 arguments"), line);
+      return;
+    }
+    auto callArgs = accore::AcJsonValue::makeArray();
+    for (int index = 2; index < arr.size(); ++index) callArgs.append(arr.at(index));
+    auto result = FunMgr::ins().call(arr.at(0).toString(), arr.at(1).toString(), callArgs);
+    const QString error = FunMgr::takeError();
+    if (!error.isEmpty()) {
+      setError(error, line);
+      return;
+    }
+    m_vstack.append(result);
+    return;
+  }
   const QString builtinClass = QString::fromLatin1(AcRuntime::kBuiltinClass);
   if (FunMgr::ins().contains(builtinClass, name)) {
     FunBuiltin::setCurrentLine(line);
@@ -1681,6 +1713,11 @@ accore::AcJsonValue AcVm::applyCompoundOp(const accore::AcJsonValue &cur,
 
 void AcVm::setError(const QString &msg, int line) {
   m_error = line > 0 ? QStringLiteral("%1 at line %2").arg(msg).arg(line) : msg;
+  m_recordedError = m_error;
+  m_runtimeDiagnostic = {};
+  m_runtimeDiagnostic.message = msg;
+  m_runtimeDiagnostic.filePath = m_activeFile;
+  m_runtimeDiagnostic.loc = AcLoc{line, 0, 0};
 }
 
 void AcVm::retainIfInstance(const accore::AcJsonValue &val) {
@@ -1775,32 +1812,85 @@ void AcVm::collectCycles() {
 // ═════════════════════════════════════════════════════════════════════════════
 
 void AcVm::handleError(int unitIdx, int pc) {
-  // 从内到外找覆盖当前 pc 的活动 try
-  for (int i = m_tryStack.size() - 1; i >= 0; --i) {
-    const ActiveTry &t = m_tryStack[i];
-    const AcTryEntry &e = m_module->funcs[unitIdx].tryTable[t.tryIdx];
-    const QString errMsg = m_error;
-    if (pc >= e.tryStart && pc <= e.tryEnd) {
-      if (e.catchAddr >= 0) {
-        m_pendingCatchErr = errMsg;
-        m_pendingPropagateErr.clear();
-        m_error.clear();
-        // 弹出 try 栈到该层
-        m_tryStack.resize(i);
-        m_frames.last().pc = e.catchAddr;
-        return;
-      }
-      if (e.finallyAddr >= 0) {
-        m_pendingPropagateErr = errMsg;
-        m_error.clear();
-        m_tryStack.resize(i);
-        m_frames.last().pc = e.finallyAddr;
-        return;
-      }
-      // 无 catch 无 finally：继续向外传播
-      m_tryStack.resize(i);
+  Q_UNUSED(pc);
+  // 只处理当前调用帧的 try；被调函数的错误留给调用者自己的指令边界捕获。
+  while (!m_tryStack.isEmpty() && m_tryStack.last().frameDepth == m_frames.size()) {
+    auto &active = m_tryStack.last();
+    const auto &entry = m_module->funcs[unitIdx].tryTable[active.tryIdx];
+    if (active.stage == 2) {
+      m_tryStack.pop_back();
+      continue;
+    }
+    const QString error = m_error;
+    m_vstack.resize(active.stackDepth);
+    while (m_scopeStack.size() > active.scopeDepth) popScope();
+    if (active.stage == 0 && entry.catchAddr >= 0) {
+      active.stage = 1;
+      m_pendingCatchErr = error;
+      m_error.clear();
+      m_frames.last().pc = entry.catchAddr;
       return;
     }
+    if (entry.finallyAddr >= 0) {
+      active.stage = 2;
+      active.pendingError = error;
+      active.pendingDiagnostic = runtimeDiagnostic();
+      m_error.clear();
+      m_frames.last().pc = entry.finallyAddr;
+      return;
+    }
+    m_tryStack.pop_back();
   }
-  // 无 try 覆盖：错误保持（向上传播，终止当前单元）
+}
+
+void AcVm::completeReturn(const accore::AcJsonValue &value) {
+  const auto result = value;
+  while (!m_tryStack.isEmpty() && m_tryStack.last().frameDepth == m_frames.size()) {
+    auto &active = m_tryStack.last();
+    if (active.stage != 2 && active.finallyAddr >= 0) {
+      active.pendingReturn = true;
+      active.returnValue = result;
+      active.stage = 2;
+      m_vstack.resize(active.stackDepth);
+      while (m_scopeStack.size() > active.scopeDepth) popScope();
+      m_frames.last().pc = active.finallyAddr;
+      return;
+    }
+    m_tryStack.pop_back();
+  }
+  auto &frame = m_frames.last();
+  frame.retVal = result;
+  frame.returned = true;
+  frame.pc = int(m_module->funcs[frame.unitIdx].code.size());
+}
+
+void AcVm::completeJump(int target) {
+  const auto &unit = m_module->funcs[m_frames.last().unitIdx];
+  while (!m_tryStack.isEmpty() && m_tryStack.last().frameDepth == m_frames.size()) {
+    auto &active = m_tryStack.last();
+    const auto &entry = unit.tryTable[active.tryIdx];
+    int begin = entry.tryStart, end = entry.tryEnd + 1;
+    if (active.stage != 0) {
+      begin = active.stage == 1 ? entry.catchAddr : entry.finallyAddr;
+      const auto marker = active.stage == 1 ? AcOpcode::kCatchEnd : AcOpcode::kFinallyEnd;
+      for (int index = begin; index < unit.code.size(); ++index)
+        if (unit.code[index].op == marker && unit.code[index].a == active.tryIdx) {
+          end = index + 1;
+          break;
+        }
+    }
+    // 正常 try/catch 结束跳入 finally，或块内循环跳转，不改变待完成状态。
+    if ((target >= begin && target < end) || (active.stage != 2 && target == entry.finallyAddr))
+      break;
+    if (active.stage != 2 && active.finallyAddr >= 0) {
+      active.pendingJump = target;
+      active.stage = 2;
+      m_vstack.resize(active.stackDepth);
+      while (m_scopeStack.size() > active.scopeDepth) popScope();
+      m_frames.last().pc = active.finallyAddr;
+      return;
+    }
+    m_tryStack.pop_back();
+  }
+  m_frames.last().pc = target;
 }

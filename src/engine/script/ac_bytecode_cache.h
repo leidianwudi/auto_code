@@ -19,7 +19,7 @@
 class AcBytecodeCache {
 public:
   /// 引擎缓存常量：引擎字节码语义/格式变化时递增，强制全量失效
-  static int engineCacheVersion() { return 3; }
+  static int engineCacheVersion() { return 4; }
 
   /// @brief 单个文件内容哈希（含版本；失败返回空串）
   static QString sourceHashFor(const QString &scriptFile);

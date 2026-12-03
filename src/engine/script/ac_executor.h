@@ -65,6 +65,8 @@ public:
   /// @brief 设置执行模式（默认解释器；字节码模式与解释器语义对拍）
   void setExecMode(AcExecMode mode) { m_execMode = mode; }
   AcExecMode execMode() const { return m_execMode; }
+  /// @brief 只读宿主可关闭磁盘缓存，保留现有 IDE 默认缓存行为。
+  void setBytecodeCacheEnabled(bool enabled) { m_bytecodeCacheEnabled = enabled; }
 
   bool parse(const QString &source);
   /// @brief 执行脚本（值模型统一为 AcJsonValue；UI 边界需要 QJson 时调 toQJsonValue()）
@@ -97,8 +99,8 @@ private:
   /// @brief 收集解析后 AST 中的 import 文件绝对路径（直接+传递，去重）——缓存失效键用
   QStringList collectImportFiles() const;
 
-  /// @brief 运行时失败（解释器/VM legacy 错误串）→ AC5001 结构化诊断（错误表示统一）
-  void addRuntimeDiagnostic(const QString &errorText);
+  /// @brief 解释器/VM 原始运行时诊断 → AC5001（保持文件/行号）
+  void addRuntimeDiagnostic(AcDiagnostic diagnostic);
 
   // ── 子模块 ──
   AcLexer m_lexer;
@@ -114,6 +116,7 @@ private:
   QSet<QString> m_declaredVars;  ///< 已用 let 声明的变量名
   Block m_program;               ///< 解析后的 AST 根节点
   QStringList m_typeErrors;      ///< 类型检查错误列表
+  bool m_bytecodeCacheEnabled = true;
   AcDiagCollector m_diags;       ///< 结构化诊断收集器（全阶段累积）
   AcExecMode m_execMode = AcExecMode::kInterpreter;  ///< 执行模式
   LogCallback m_logCallback;

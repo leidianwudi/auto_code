@@ -1,0 +1,148 @@
+#include <windows.h>
+
+#include <QCoreApplication>
+#include <QDir>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QMap>
+#include <QSet>
+#include <atomic>
+#include <cstdio>
+
+#include "case_executor.h"
+#include "console_output.h"
+#include "game_automation/capability/game_api.h"
+#include "game_automation/capability/screen/dxgi_capture.h"
+#include "game_types.h"
+#include "probe_session.h"
+#include "result_writer.h"
+#include "src/engine/ac_api_version.h"
+#include "worker_supervisor.h"
+
+namespace {
+std::atomic_bool g_cancelled{false};
+
+/// @brief Ctrl+C 只置原子标志，父进程保留清理和补写结果机会。
+BOOL WINAPI consoleControl(DWORD signal) {
+  if (signal == CTRL_C_EVENT || signal == CTRL_BREAK_EVENT || signal == CTRL_CLOSE_EVENT) {
+    g_cancelled = true;
+    return TRUE;
+  }
+  return FALSE;
+}
+}  // namespace
+
+/// @brief console 入口与内部 worker 共用二进制，但不创建 Qt GUI 对象。
+int main(int argc, char **argv) {
+  SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+  QCoreApplication app(argc, argv);
+  QCoreApplication::setApplicationName("game_runner");
+  SetConsoleCtrlHandler(consoleControl, TRUE);
+  const QStringList args = app.arguments().mid(1);
+  GameTest::ResultWriter writer({}, {});
+  struct OutputScope {
+    ~OutputScope() { GameTest::finishConsoleOutput(); }
+  } outputScope;
+  try {
+    QMap<QString, QString> values;
+    QSet<QString> flags;
+    const QSet<QString> valueOptions{"--run",         "--worker", "--probe",        "--output",
+                                     "--models-root", "--image",  "--run-id",       "--attempt-id",
+                                     "--attempt",     "--repeat", "--probe-session"};
+    const QSet<QString> flagOptions{"--list-adapters", "--version", "--list-capabilities",
+                                    "--json",          "--vm",      "--allow-input",
+                                    "--recovery-only", "--help"};
+    for (int index = 0; index < args.size(); ++index) {
+      const QString arg = args[index];
+      if (valueOptions.contains(arg)) {
+        if (values.contains(arg) || index + 1 >= args.size() || args[index + 1].startsWith("--"))
+          throw GameTest::Error(4, "package", "Missing or duplicate CLI option: " + arg);
+        values[arg] = args[++index];
+      } else if (flagOptions.contains(arg))
+        flags.insert(arg);
+      else
+        throw GameTest::Error(4, "package", "Unknown CLI argument: " + arg);
+    }
+    if (flags.contains("--list-adapters")) {
+      const QByteArray bytes =
+          QJsonDocument(QJsonObject{{"adapters", GameTest::DesktopCapture::adapters()}})
+              .toJson(QJsonDocument::Compact) +
+          '\n';
+      std::fwrite(bytes.constData(), 1, bytes.size(), stdout);
+      return 0;
+    }
+    if (flags.contains("--version") || flags.contains("--list-capabilities")) {
+      QJsonObject info{{"name", "game_runner"},
+                       {"version", "0.2.1"},
+                       {"engineApiVersion", AcApi::kVersion},
+                       {"capabilityVersion", GameTest::kCapabilityVersion},
+                       {"protocolVersion", GameTest::kProtocolVersion},
+                       {"resultSchemaVersion", GameTest::kResultVersion},
+                       {"functions", QJsonArray::fromStringList(GameTest::gameFunctions())},
+#ifdef GAME_WITH_VISION
+                       {"vision", true}
+#else
+                       {"vision", false}
+#endif
+      };
+      const QByteArray bytes = QJsonDocument(info).toJson(QJsonDocument::Compact) + '\n';
+      std::fwrite(bytes.constData(), 1, bytes.size(), stdout);
+      return 0;
+    }
+    if (args.isEmpty() || flags.contains("--help")) {
+      std::puts(
+          "game_runner --run <case-or-suite> --output <dir> [--repeat N] [--vm]\n"
+          "            [--models-root <dir>] [--image <file>] [--allow-input]\n"
+          "game_runner --probe <case> --image <file> --output <dir>\n"
+          "game_runner --probe-session <case> [--models-root <dir>]\n"
+          "game_runner --version --json | --list-capabilities --json");
+      return 0;
+    }
+    const int modes = int(values.contains("--run")) + int(values.contains("--worker")) +
+                      int(values.contains("--probe")) + int(values.contains("--probe-session"));
+    if (modes != 1) throw GameTest::Error(4, "package", "Choose exactly one run mode");
+    if (values.contains("--models-root"))
+      qputenv("GAME_TEST_MODELS_ROOT", QDir(values["--models-root"]).absolutePath().toUtf8());
+    if (values.contains("--probe-session"))
+      return GameTest::runProbeSession(values["--probe-session"]);
+    if (values.contains("--worker")) {
+      if (!values.contains("--output") || !values.contains("--run-id") ||
+          !values.contains("--attempt-id"))
+        throw GameTest::Error(4, "package", "Worker requires parent identifiers and output");
+      GameTest::WorkerOptions worker;
+      worker.directory = values["--worker"];
+      worker.output = values["--output"];
+      worker.runId = values["--run-id"];
+      worker.attemptId = values["--attempt-id"];
+      worker.attempt = values.value("--attempt", "1").toInt();
+      worker.image = values["--image"];
+      worker.allowInput = flags.contains("--allow-input");
+      worker.useVm = flags.contains("--vm");
+      worker.recoveryOnly = flags.contains("--recovery-only");
+      return GameTest::executeWorker(worker);
+    }
+    GameTest::startConsoleOutput();
+    GameTest::RunOptions options;
+    options.probe = values.contains("--probe");
+    options.directory = values.value(options.probe ? "--probe" : "--run");
+    options.output = values.value("--output", QDir::current().filePath("game-results"));
+    options.modelsRoot = values["--models-root"];
+    options.image = values["--image"];
+    options.allowInput = flags.contains("--allow-input");
+    options.useVm = flags.contains("--vm");
+    bool valid = false;
+    options.repeat = values.value("--repeat", "1").toInt(&valid);
+    if (!valid || options.repeat < 1 || options.repeat > 1000)
+      throw GameTest::Error(4, "package", "--repeat must be 1..1000");
+    if (options.probe && options.image.isEmpty())
+      throw GameTest::Error(4, "package", "--probe requires --image and cannot send real input");
+    return GameTest::runSuite(options, g_cancelled);
+  } catch (const GameTest::Error &error) {
+    writer.event("error",
+                 {{"exitCode", error.code}, {"kind", error.kind}, {"message", error.message}});
+    return error.code;
+  } catch (const std::exception &error) {
+    writer.event("error", {{"exitCode", 6}, {"kind", "capability"}, {"message", error.what()}});
+    return 6;
+  }
+}

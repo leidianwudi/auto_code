@@ -1,0 +1,75 @@
+if(NOT AC_BUILD_GAME_TESTS)
+  return()
+endif()
+if(NOT WIN32)
+  message(FATAL_ERROR "game_automation currently requires Windows x64")
+endif()
+
+option(GAME_WITH_VISION "Enable OpenCV and ONNX Runtime DirectML" OFF)
+set(GAME_ORT_ROOT "" CACHE PATH "Extracted Microsoft.ML.OnnxRuntime.DirectML package")
+set(GAME_DIRECTML_ROOT "" CACHE PATH "Extracted Microsoft.AI.DirectML package")
+
+add_library(game_framework STATIC
+  runner/console_output.cpp runner/probe_session.cpp runner/case_package.cpp runner/result_writer.cpp runner/case_executor.cpp
+  runner/worker_supervisor.cpp capability/game_api.cpp capability/game_context.cpp
+  capability/util/process_metrics.cpp
+  capability/screen/dxgi_capture.cpp capability/input/send_input.cpp
+)
+target_link_libraries(game_framework PUBLIC ac_engine PRIVATE d3d11 dxgi user32 ole32
+  windowscodecs psapi)
+target_compile_features(game_framework PUBLIC cxx_std_20)
+target_compile_definitions(game_framework PUBLIC NOMINMAX WIN32_LEAN_AND_MEAN)
+target_include_directories(game_framework PUBLIC "${PROJECT_SOURCE_DIR}")
+if(MSVC)
+  target_compile_options(game_framework PRIVATE /utf-8 /W4)
+endif()
+
+add_executable(game_runner runner/main.cpp)
+target_link_libraries(game_runner PRIVATE game_framework)
+target_compile_options(game_runner PRIVATE /utf-8)
+set_target_properties(game_runner PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/$<CONFIG>")
+
+if(GAME_WITH_VISION)
+  find_package(OpenCV 4 REQUIRED COMPONENTS core imgproc imgcodecs)
+  target_include_directories(game_framework PRIVATE ${OpenCV_INCLUDE_DIRS}
+    "${GAME_ORT_ROOT}/build/native/include" "${GAME_DIRECTML_ROOT}/include")
+  target_link_libraries(game_framework PRIVATE ${OpenCV_LIBS})
+  target_compile_definitions(game_framework PUBLIC GAME_WITH_VISION=1)
+  target_sources(game_framework PRIVATE capability/detect/detector_onnx.cpp)
+endif()
+
+# 只部署 Core/Network；runner 不使用 Qt 平台插件或数据库运行时。
+add_custom_command(TARGET game_runner POST_BUILD
+  COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:game_runner>/file"
+  COMMAND ${CMAKE_COMMAND} -E copy_if_different "${PROJECT_SOURCE_DIR}/file/builtin.d.ac"
+    "$<TARGET_FILE_DIR:game_runner>/file"
+  COMMAND ${CMAKE_COMMAND} -E copy_if_different
+    "$<TARGET_FILE:Qt6::Core>" "$<TARGET_FILE:Qt6::Network>" "$<TARGET_FILE_DIR:game_runner>")
+if(GAME_WITH_VISION)
+  add_custom_command(TARGET game_runner POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+      "${GAME_ORT_ROOT}/runtimes/win-x64/native/onnxruntime.dll"
+      "${GAME_ORT_ROOT}/runtimes/win-x64/native/onnxruntime_providers_shared.dll"
+      "${GAME_DIRECTML_ROOT}/bin/x64-win/DirectML.dll"
+      "$<TARGET_FILE_DIR:game_runner>")
+endif()
+
+# 专用交互桌面测试夹具不进入产品分发，默认构建也不弹出窗口。
+add_executable(game_desktop_fixture EXCLUDE_FROM_ALL tests/desktop_fixture.cpp)
+target_link_libraries(game_desktop_fixture PRIVATE Qt6::Core user32 gdi32)
+target_compile_options(game_desktop_fixture PRIVATE /utf-8)
+set_target_properties(game_desktop_fixture PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/$<CONFIG>")
+
+if(AC_BUILD_IDE)
+  add_library(ac_ui_game STATIC ui/annotation_draft.cpp ui/game_dev_ui.cpp ui/game_dev_ui.h
+    ui/image_annotator.h ui/workspace_switch.cpp)
+  target_link_libraries(ac_ui_game PUBLIC ac_ui)
+  target_compile_features(ac_ui_game PUBLIC cxx_std_20)
+  target_compile_options(ac_ui_game PRIVATE /utf-8)
+  add_executable(game_ui_tests EXCLUDE_FROM_ALL tests/test_ui.cpp)
+  target_link_libraries(game_ui_tests PRIVATE ac_ui_game)
+  target_compile_options(game_ui_tests PRIVATE /utf-8)
+  add_dependencies(game_ui_tests auto_code)
+  set_target_properties(game_ui_tests PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/$<CONFIG>")
+endif()

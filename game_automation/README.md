@@ -1,0 +1,231 @@
+# 多游戏 UI 自动化测试框架
+
+`game_automation/` 是正式产品模块，包含 runner、能力层和开发工作区；`tests/` 是框架自身的验证代码。目录由原 game_test 更名，执行程序仍为 game_runner。
+
+游戏差异放在独立 .gcase 配置和 .ac 脚本中；抓帧、模板、ONNX、输入、进程看护和报告共用同一实现。魔兽世界是首个待真机标定的示例，不是框架中的专用分支。
+
+## 已实现与验证边界
+
+- 纯 CLI，无 Qt Widgets/MySQL 依赖；游戏工作区复用原编辑器和主题。
+- 包/版本/路径/资产校验，setup/entry/teardown/recovery，串行批量、重复运行。
+- 独立 worker、Job Object、stdin 取消、阶段/总超时、输入账本和父进程兜底释放。
+- 业务断言不可被 catch 吞掉；坏包、脚本错误、环境错误、超时、崩溃分别报告。
+- DXGI 客户区抓帧，WIC Unicode 图像读写，OpenCV ROI 模板匹配。
+- ONNX Runtime DirectML、显式 CPU 离线基准，YOLOv8 原始输出及 xyxy/score/class 输出。
+- JSONL、每次尝试的 JSON/证据、汇总 JSON 和本地 HTML。
+- 有界性能样本、P50/P95/P99、工作集/私有提交量。
+- 截图拖框、ROI/模板保存、常驻离线调参、诊断跳转、YOLO 导入/导航/导出与负样本。
+- 显式分辨率 profile、精度回退门槛、CI 工作流及结果保留工具。
+
+受控 Win32 窗口已验证抓帧、实际输入消息、强杀后释放、桌面互斥和恢复；真实游戏输入兼容性、显示配置、模型精度和游戏性能仍需运行游戏后验证。没有内置魔兽世界模型、模板、账号操作、自动战斗或反作弊规避。
+
+## 构建
+
+环境：Windows x64、VS 2022 C++/Windows SDK、Qt 6.12 MSVC。可传 Qt/CMake 路径，不需要修改全局 PATH。
+
+```powershell
+# 完整视觉 runner；固定 OpenCV 4.12.0、ORT 1.24.4、DirectML 1.15.4。
+./game_automation/tools/build.ps1 -CMake 'D:/tool/Qt/Tools/CMake_64/bin/cmake.exe' -QtRoot 'D:/tool/Qt/6.12.0/msvc2022_64'
+# 同时构建 IDE 和测试。
+./game_automation/tools/build.ps1 -CMake '<cmake.exe>' -QtRoot '<Qt MSVC 根目录>' -WithIde
+# 不下载视觉依赖的核心版本。
+./game_automation/tools/build.ps1 -CMake '<cmake.exe>' -CoreOnly
+```
+
+完整 runner 位于 build/game-vision/Release/game_runner.exe。普通源码工程默认不下载外部依赖，常规构建中的 runner 若 vision=false，就不能执行模板/模型检测；请使用完整构建或在 IDE 选择视觉 runner。
+
+依赖放在 build/game-deps，CRT 与 Qt 一致。ORT 显式加载；父进程、--version 和 IDE 不初始化推理会话。
+
+## 先跑离线用例
+
+```powershell
+$runner = './build/game-vision/Release/game_runner.exe'
+& $runner --version --json
+& $runner --list-adapters --json
+& $runner --run './game_automation/script/examples/offline' --output './build/game-results'
+& $runner --run './game_automation/script/examples/offline' --output './build/game-results' --repeat 10
+```
+
+图片由 tools/generate_fixtures.py 生成。示例验证匹配、坐标和多游戏包隔离，不证明真实游戏识别精度。
+
+summary 事件打印 summaryPath，打开同目录 report.html。每次尝试保留 result.json、events.jsonl、stderr.log、evidence/。stdout 为 JSONL，诊断走 stderr。大批量 summary 事件只带路径和数量，完整结果读取 summary.json。
+
+## 开发工作区
+
+```powershell
+./build/RelWithDebInfo/auto_code.exe --game-dev
+./build/RelWithDebInfo/auto_code.exe --open '<用例包或套件目录>'
+```
+
+也可从代码生成窗口“工作区 → 游戏测试”进入。首次使用在工作区菜单选择完整视觉 runner、模型根目录。
+
+1. 打开或新建包，编辑 manifest.json、case.json 和脚本。
+2. 载入截图，拖框保存命名 ROI 或模板；滚轮缩放，坐标始终为原图物理像素。
+3. “离线用例”执行完整脚本；“试匹配模板 / 试跑模型”只运行所选截图上的能力，并复用独立进程中的模型会话，不发送输入。
+4. 运行用例使用包内数据源；勾选“允许真实输入”才传 --allow-input。
+5. 停止走取消协议，父进程仍提交结果；运行中关闭先请求停止。
+6. 返回代码生成时隐藏游戏窗口，保留编辑状态；设置使用 gamedev 分区。
+
+可通过 tools/validate_dataset.py 校验类别、框坐标、文件配对和重复样本；--require-splits 检查训练/验证集都非空。
+
+可导入带 classes.json、images/{train,val,test}、labels/{train,val,test} 的 YOLO 数据集；类别、框、配对及跨 split 内容重复先校验。Alt+Left/Right 导航、撤销目标框，未导出的修改在编辑后约 500ms 自动写入独占恢复草稿；切换数据集、载入新截图和关闭时可保留草稿、放弃或取消。启动会提示恢复，也可使用“恢复标注草稿”。草稿不写原数据集，正式标注仍需显式导出。UI 限制 10000 张、100000 框和 16 MiB 标签。
+
+数据标注可添加多个目标框，也支持已建立类别映射后的空标签负样本，显式选择 train/val/test 导出。类别 ID 保序，相同图像跨 split 会拒绝；仍需按采集场次划分相邻帧，工具无法自动推断场次。data.yaml 记录导出时的绝对根目录，移动数据集后需更新 path。
+
+## 用例包
+
+.gcase 是目录，至少含 manifest.json、case.json、main.ac。普通 Windows 扩展名文件关联不适用于这个目录约定。
+
+```json
+{
+  "schemaVersion": 1,
+  "engineApiVersion": 1,
+  "capabilityVersion": 1,
+  "gameId": "my_game",
+  "id": "menu_smoke",
+  "name": "菜单状态回归",
+  "entry": "main.ac",
+  "setup": "setup.ac",
+  "teardown": "teardown.ac",
+  "recovery": "recovery.ac",
+  "target": {"title":"My Game","match":"contains","activate":true},
+  "timeouts": {"startup":10000,"setup":10000,"entry":30000,"teardown":10000,"attempt":60000,"cancelGrace":500},
+  "retry": {"count":0,"reasons":[]}
+}
+```
+
+source.type 为 window/image/none；image.path 相对包根。--image 显式覆盖数据源便于复现，结果写 --output。不同游戏可以共享 runner；suite 只枚举直接子目录中的 .gcase。Windows 下用例组合身份按大小写不敏感判重，并拒绝设备名及尾部点号；非法包终态使用保留的内部命名空间，避免覆盖真实用例。
+
+setup 失败跳过 entry，正常错误仍执行 teardown；取消或强杀后的恢复依靠看护和独立 recovery，不依赖脚本 finally。runner 的 VM 模式关闭源码目录的磁盘缓存，框架不向只读包生成 .ac_cache；IDE 默认缓存行为保留。
+
+真实用例失败且不能确认基线已恢复时，停止后续真实输入并记录 skipped 原因。
+
+重试最多一次，仅匹配 retry.reasons，重新启动 worker 并执行 setup。首次失败保留；重试通过仍返回非零，summary.flakyCases 单列波动用例。
+
+## .ac 能力
+
+统一调用 call("game","函数",{参数})。现有引擎语句式 call 直接传第三个值，表达式式 call 将实参包装成数组；适配器兼容两条路径，保留旧脚本语义。
+
+| 函数 | 参数 / 结果 |
+|---|---|
+| metrics | {}，当前 worker 工作集/私有提交量、句柄、各 DXGI 设备显存使用量；不包含游戏进程 |
+| echo / now / params | 参数回显 / 单调计时 / case.params |
+| step | {name,state:"begin"或"end"}，步骤耗时和分位数 |
+| capture | {}，帧 ID/尺寸/更新时间，不返回像素 |
+| findTemplate / findAll | {name,roi?,threshold?,scale?,maxCount?}，found/items、坐标和分数 |
+| detect / detectCached | {roi?,classes?,conf?,iou?,maxCount?,maxAgeMs?}，框、模型版本/hash、EP 和耗时 |
+| windowInfo | {}，客户区位置/尺寸、DPI，不暴露 hwnd |
+| key / keyDown / keyUp | {code,holdMs?}，持续输入纳入账本 |
+| click / clickOn | {x,y,button?,holdMs?} 或 {name,...}，客户区物理像素 |
+| mouseMoveRel | {dx,dy}，游戏是否接受合成输入需实测 |
+| sleep / waitFor | {ms} 或 {name,timeoutMs,intervalMs?}，可取消；waitFor 自动更新帧 |
+| assert / assertFound | {condition,message?} 或 {name,...}，失败不能由 catch 擦除 |
+| log / saveEvidence | {text} 或 {tag}，有界日志和 PNG 证据 |
+
+detector.classes 提供包默认类别过滤；调用参数 classes 优先，显式 [] 清除过滤，未声明类别名报错。返回 effectiveConfig 和 modelMetadataHash 可追溯实际处理配置。
+
+普通未命中返回 found=false/空 items。参数错误可 catch；包/环境/内部故障有独立致命记录。输入后旧像素失效，下次识别前必须 capture。
+
+分辨率守卫使用 guards.w/h/dpiScale，标注保存 case.calibration。不同分辨率的 ROI/模板使用独立配置；尚未实现自动锚点迁移或通用缩放适配。
+
+## 模型契约
+
+--models-root 下每个模型 ID 一个目录，含 model.onnx、meta.json：
+
+```json
+{
+  "contractVersion":1,
+  "file":"model.onnx",
+  "modelVersion":"my-detector-v1",
+  "inputLayout":"NCHW",
+  "inputType":"float32",
+  "inputSize":640,
+  "color":"RGB",
+  "normalization":"0_1",
+  "letterbox":"center_114",
+  "outputFormat":"yolo_v8",
+  "classes":["npc","unit","item"]
+}
+```
+
+manifest.models.detector 为 {id,hash,contractVersion:1}，hash 是 ONNX 的 SHA-256。case.detector.model 引用别名 detector；ep 默认 directml，deviceId 为 DXGI 适配器索引，多显卡/远程显示环境的序号可能变化，先执行 --list-adapters；可额外设置 detector.deviceName（例如 A750）校验名称。检测结果和 environment.device 会记录实际名称、LUID 与 deviceId，不能只按旧序号宣称使用了某张卡。
+
+支持单文件内嵌权重、固定 batch=1/NCHW/float32；不支持动态尺寸、外置权重、多输入/输出、FP16/量化或任意 YOLO 变体。yolo_v8 输出 [1,4+类别数,N]，xyxy_score_class 输出 [1,N,6]，后者为模型输入像素坐标。
+
+DirectML 关闭 memory pattern，顺序 Run，默认禁止 CPU EP 回落。可显式设置 allowCpuNodes，但须另用 profiling 证明重计算未回落；ep 字段表示选择的后端，不代表所有节点都在 GPU。CPU 仅作显式离线基准，window 源拒绝 CPU。OpenVINO 保留接口边界，当前未接入。
+
+## 魔兽世界验证步骤
+
+1. 在自有/授权测试环境运行客户端，无边框窗口化，客户区完整位于一个未旋转显示器。
+2. 修改 examples/world_of_warcraft 包的窗口规则；示例标题不保证匹配全部语言/版本。
+3. 先运行 window_smoke，不加 --allow-input，检查客户区证据。
+4. 自行采集 ready/opened 模板和 ROI，按 UI 缩放/DPI 标定。
+5. ui_state、input_roundtrip 默认 skip=true；补齐模板、已知初态、键位、清理/恢复后再启用，不能将跳过算作业务通过。
+6. 准备验证输入时才加 --allow-input，焦点失去或最小化会中止。
+
+```powershell
+& $runner --run './game_automation/script/examples/world_of_warcraft/window_smoke.gcase' --output './build/wow-results'
+```
+
+## 测试和分发
+
+```powershell
+python ./game_automation/tests/test_runner.py --runner '<game_runner.exe>'
+# --vision 的合成 ONNX 测试需要 Python onnx/numpy，无需训练模型。
+python ./game_automation/tests/test_runner.py --runner '<视觉 game_runner.exe>' --vision
+./game_automation/tools/package.ps1 -Runner '<视觉 game_runner.exe>' -QtBin '<Qt/bin>' -Destination '<新的分发目录>'
+```
+
+退出码：0 成功/显式跳过，1 断言，2 脚本，3 超时，4 包/版本/参数，5 环境，6 内部错误/崩溃/协议/恢复，7 取消。批量优先级 6>4>5>3>2>1>7>0。没有用例为 4；跳过数量在 summary.counts 中明确列出。
+
+timings 分位数覆盖最近 2048 个样本，count 为累计数量，sampleCount 为窗口大小；phase:* 包括阶段解析与执行。游戏闭环用 step 显式圈定，并另外测游戏响应。不能将离线模板或合成模型耗时写成真实游戏达标。
+
+DDA 当前同步复制到拥有内存的单帧，未建设并行环形管线；拒绝旋转输出和跨屏客户区。设备/会话失效最多重建一次原进程绑定，仍不满足条件则中止并进入恢复；保留进程句柄以拒绝 PID 复用。普通 CI 可跑离线测试，游戏回归需要有效交互桌面的专用机器。
+
+模型训练由外部工具完成，真实留出集可使用下述评估入口；尚无游戏数据，因此未宣称真实精度达标。分发体积、显存、长稳和新机器运行，以实测报告为准。配置/脚本/模型均来自受信任来源，本框架不是脚本安全沙箱。
+
+
+## 常驻离线调参与 profile
+
+`--probe-session <包目录> [--models-root <目录>]` 使用 stdin/stdout JSONL。收到 probeReady 后发送：
+
+```json
+{"type":"probe","requestId":"1","image":"D:/samples/frame.png","action":"template","args":{"name":"button","threshold":0.9}}
+{"type":"probe","requestId":"2","image":"D:/samples/frame.png","action":"detect","args":{"conf":0.25,"classes":["unit"]}}
+{"type":"shutdown"}
+```
+
+每次请求重新加载包和模板；模型、运行时参数及磁盘版本不变时复用会话，回复 sessionReused。配置错误与未命中分别返回错误码和空结果。GUI 的单次请求看护 30 秒，空闲 60 秒释放；Python tools/probe_client.py 提供同样的请求看护和子进程清理。试跑不执行 setup/entry/teardown，也不绑定真实窗口。
+
+case.json 可显式选择 profile，每项需要 w/h/dpiScale/uiScale，可包含完整的 rois/templates/detector 替换段：
+
+```json
+{"profile":"1080p-100","profiles":{"1080p-100":{"w":1920,"h":1080,"dpiScale":1,"uiScale":1,"rois":{},"templates":{}}},"source":{"type":"window"}}
+```
+
+选择后自动生成尺寸/DPI 守卫与图片标定；不自动猜测游戏 UI 缩放或迁移模板。兼容状态见 [COMPATIBILITY.md](COMPATIBILITY.md)。
+
+## 精度回归、长稳和保留策略
+
+```powershell
+python game_automation/tools/evaluate_model.py --runner '<game_runner.exe>' --package '<模型用例>' --models-root '<模型根>' --dataset '<YOLO 数据集>' --split test --output build/precision.json
+# 更换模型后附加 --baseline '<上次 precision.json>'。
+python game_automation/tools/soak.py --runner '<game_runner.exe>' --output '<新的结果目录>' --seconds 1800 --warmup 120 --gpu 1
+python game_automation/tools/prune_results.py --root '<运行结果根>' --days 14 --max-bytes 10737418240
+# 查看清理计划后，添加 --apply 才删除已完成且被识别的运行目录。
+```
+
+精度评估走 runner 实际解码/NMS 路径，单进程加载一次模型。按类做 IoU50 贪心配对、101 点插值 AP；置信度采集默认 0.001，操作召回默认 0.25，输出上限沿用运行时的每帧 50 框。负样本参与误检统计，缺少任一类别留出样本不能通过默认门槛。默认 mAP50≥0.75、每类召回≥0.70、相同数据集/阈值下 mAP 回退≤0.02；数据字节、标签、类别与 split 一起构成基线身份。合成测试只验证计算链路。
+
+保留工具默认只预览；跳过未完成运行、无效 summary 和含链接的目录。日志和证据每次尝试已有配额，跨运行存储通过保留工具管理；工具不会自动删除任意输出根的旧文件。
+
+普通 Windows CI 运行核心/视觉离线测试；专用交互工作流仅手动触发，需配置 machine 环境变量 GAME_TEST_RUNNER/SUITE/MODELS，并显式勾选 allow_input。可选 DATASET/MODEL_CASE/MODEL_BASELINE 接入真实模型门槛。工作流文件已提供，远端运行与真实游戏验收尚未执行。
+
+
+## 0.2.1 可靠性更新
+
+- 父进程 stdout 改为独立写线程与 1 MiB 有界队列，另有至多一条正在写入的消息。看护、取消和输入账本处理不等待外部消费者读取日志。积压时优先丢弃进度，必要时淘汰旧 attempt 通知以保留汇总入口；落盘结果不受影响。退出限时排空并取消系统写入。
+- stdout 是实时通知通道。持续不读取或关闭管道可能导致通知丢弃、尾行截断或汇总未送达；完整结果读取 summary.json、result.json 和 events.jsonl。summary.stdout 记录入队/退出排空前的丢弃数、峰值与故障快照，不把它当作最终传输确认。需要完整实时事件的调用方应持续消费 stdout。
+- 标注草稿保存在用户应用数据目录的 gamedev/annotation-drafts；GAME_AUTOMATION_DRAFT_ROOT 可显式覆盖。草稿采用原子写入和跨进程锁，支持进程异常退出后的认领恢复；恢复前核对原图内容和尺寸，原图变更时拒绝套用旧坐标。保存草稿、正式导出和放弃修改是不同动作；全部待导出修改完成后删除该草稿，部分导出仍保留其他图片的恢复数据。
+- 精度报告升级为 schemaVersion=2，保存实际 ROI/profile、预处理、解码/NMS、置信度、类别、小框过滤、输出上限及配置 SHA-256，另保存模型元数据 hash、样本尺寸与基线来源摘要。
+- 基线比较默认要求有效配置一致。确需对比调参结果时显式传 --allow-config-change；报告保留前后配置、差异字段和许可标记，精度门槛仍执行。旧报告缺少有效配置时需用新版 runner 重新生成，不能静默当作同条件基线。

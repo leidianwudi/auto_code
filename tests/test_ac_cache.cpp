@@ -158,13 +158,38 @@ int runAcCacheTests() {
         for (int j = 0; j < loaded.funcs[i].code.size(); ++j) {
           const AcInstr &a = loaded.funcs[i].code[j];
           const AcInstr &b = round.funcs[i].code[j];
-          CHECK(a.op == b.op && a.a == b.a && a.b == b.b && a.c == b.c && a.line == b.line);
+          CHECK(a.op == b.op && a.a == b.a && a.b == b.b && a.c == b.c && a.line == b.line && a.filePath == b.filePath);
         }
       }
       CHECK(round.funcs[i].constants.size() == loaded.funcs[i].constants.size());
       CHECK(round.funcs[i].tryTable.size() == loaded.funcs[i].tryTable.size());
       CHECK(round.funcs[i].paramNames == loaded.funcs[i].paramNames);
     }
+  }
+
+  // 导入函数的原始位置必须在磁盘缓存往返后保持一致。
+  {
+    QTemporaryDir locationRoot;
+    const auto library = locationRoot.filePath("library.ac");
+    const auto entry = locationRoot.filePath("main.ac");
+    const QString source = QStringLiteral("import { fail } from \"library.ac\"; fail();");
+    writeTempFile(entry, source);
+    writeTempFile(library, QStringLiteral("export function fail():Number {\nthrow \"cached failure\";\n}"));
+    for (int pass = 0; pass < 2; ++pass) {
+      AcExecutor execution;
+      execution.setScriptFile(entry);
+      execution.setScriptDir(locationRoot.path());
+      execution.setExecMode(AcExecMode::kBytecode);
+      CHECK(execution.parse(source));
+      execution.execute();
+      const auto errors = execution.diagnostics().errors();
+      CHECK(errors.size() == 1);
+      if (!errors.isEmpty()) {
+        CHECK(QFileInfo(errors.first().filePath).absoluteFilePath() == QFileInfo(library).absoluteFilePath());
+        CHECK(errors.first().loc.line == 2);
+      }
+    }
+    CHECK(QDir(locationRoot.filePath(".ac_cache")).exists());
   }
 
   testImportInvalidation();

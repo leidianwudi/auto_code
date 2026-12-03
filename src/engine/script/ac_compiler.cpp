@@ -5,6 +5,7 @@
 
 #include "ac_compiler.h"
 
+#include <QScopedValueRollback>
 #include <QSet>
 
 #include "../ac_language.h"
@@ -21,6 +22,7 @@ void AcCompiler::emitInstr(AcOpcode op, int32_t a, int32_t b, int32_t c, int lin
   ins.b = b;
   ins.c = c;
   ins.line = line;
+  ins.filePath = m_emissionFile;
   m_cur->code.append(ins);
 }
 
@@ -288,6 +290,7 @@ int AcCompiler::addClassStaticUnit(const ClassDef &cd, int depth) {
 bool AcCompiler::compileBlock(const Block &block, int depth) {
   m_shadowStack.append(QSet<QString>());  // 进入块作用域（shadow 跟踪）
   for (const auto &stmt : block.stmts) {
+    QScopedValueRollback<QString> file(m_emissionFile, stmt.filePath);
     // 错误恢复的残缺语句：跳过（不产生指令，也不发 kOpStmt）
     if (stmt.isRecovered) continue;
     // 语句前同步作用域 + 行号（debug 钩子；声明类语句同样带行号但 VM 跳过 UI 定位）

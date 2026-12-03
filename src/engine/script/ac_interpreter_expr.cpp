@@ -96,11 +96,16 @@ accore::AcJsonValue AcInterpreter::resolveClassPropOrMethod(const QString &class
 }
 
 void AcInterpreter::setError(const QString &msg, int line) {
+  m_runtimeDiagnostic = {};
+  m_runtimeDiagnostic.message = msg;
+  m_runtimeDiagnostic.filePath = m_activeFile;
+  m_runtimeDiagnostic.loc = AcLoc{line, 0, 0};
   if (line > 0) {
     m_error = QStringLiteral("%1 at line %2").arg(msg, QString::number(line));
   } else {
     m_error = msg;
   }
+  m_recordedError = m_error;
 }
 
 accore::AcJsonValue AcInterpreter::makeClassRef(const QString &className) const {

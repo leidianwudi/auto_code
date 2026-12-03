@@ -124,16 +124,6 @@ AcExecutor::AcExecutor() {
   }
 }
 
-namespace {
-/// 从运行时错误串（"msg at line N"，或带 "<file>: " 前缀）提取行号；无行号返回 0
-int runtimeErrorLine(const QString &err) {
-  const int i = err.lastIndexOf(QStringLiteral(" at line "));
-  if (i < 0) return 0;
-  bool ok = false;
-  const int n = err.mid(i + 9).toInt(&ok);
-  return ok ? n : 0;
-}
-}  // namespace
 
 /// @brief 全流程诊断 → 带位置的 ValidationResult（消息为干净文本，不作 "at line N" 反解）
 QVector<ValidationResult> AcExecutor::validationResults() const {
@@ -144,17 +134,12 @@ QVector<ValidationResult> AcExecutor::validationResults() const {
   return out;
 }
 
-/// @brief 把运行时失败（解释器/VM 的 legacy 错误串）追加为 AC5001 结构化诊断，
+/// @brief 把解释器/VM 的原始运行时位置追加为 AC5001 结构化诊断，
 ///        使运行时错误进入与编译期一致的诊断流（错误表示统一；双轨并存）
-void AcExecutor::addRuntimeDiagnostic(const QString &errorText) {
-  const int line = runtimeErrorLine(errorText);
-  // 干净消息：去掉 " at line N" 与 "<file>: " 前缀
-  QString msg = errorText;
-  const int atIdx = msg.lastIndexOf(QStringLiteral(" at line "));
-  if (atIdx >= 0) msg = msg.left(atIdx);
-  const int colon = msg.indexOf(QLatin1Char(':'));
-  if (colon > 0 && msg.mid(colon - 3, 4) == QStringLiteral(".ac:")) msg = msg.mid(colon + 1).trimmed();
-  m_diags.error(AcDiagCode::kRuntime, msg, QString(), AcLoc{line, 0, 0});
+void AcExecutor::addRuntimeDiagnostic(AcDiagnostic diagnostic) {
+  diagnostic.code = AcDiagCode::kRuntime;
+  diagnostic.severity = AcDiagSeverity::kError;
+  m_diags.add(diagnostic);
 }
 
 /**
@@ -308,7 +293,7 @@ accore::AcJsonValue AcExecutor::execute() {
     const QString invHash = AcBytecodeCache::invalidationHashFor(m_scriptFile, importFiles);
     AcModule module;
     bool fromCache = false;
-    if (!m_scriptFile.isEmpty() && AcBytecodeCache::tryLoad(m_scriptFile, importFiles, module)) {
+    if (m_bytecodeCacheEnabled && !m_scriptFile.isEmpty() && AcBytecodeCache::tryLoad(m_scriptFile, importFiles, module)) {
       fromCache = true;
     }
     if (!fromCache) {
@@ -319,7 +304,7 @@ accore::AcJsonValue AcExecutor::execute() {
         m_error = compiler.error();
         return accore::AcJsonValue();
       }
-      if (!m_scriptFile.isEmpty()) AcBytecodeCache::trySave(m_scriptFile, importFiles, module);
+      if (m_bytecodeCacheEnabled && !m_scriptFile.isEmpty()) AcBytecodeCache::trySave(m_scriptFile, importFiles, module);
     }
     AcVm vm;
     vm.setScriptDir(m_scriptDir);
@@ -337,7 +322,7 @@ accore::AcJsonValue AcExecutor::execute() {
         m_error =
             QStringLiteral("%1: %2").arg(QFileInfo(m_scriptFile).fileName(), m_error);
       }
-      addRuntimeDiagnostic(m_error);  // 运行时错误进统一诊断流（AC5001）
+      addRuntimeDiagnostic(vm.runtimeDiagnostic());  // VM 保留原始源文件位置
       return accore::AcJsonValue();
     }
     return vmResult;
@@ -349,7 +334,7 @@ accore::AcJsonValue AcExecutor::execute() {
     if (!m_scriptFile.isEmpty()) {
       m_error = QStringLiteral("%1: %2").arg(QFileInfo(m_scriptFile).fileName(), m_error);
     }
-    addRuntimeDiagnostic(m_error);  // 运行时错误进统一诊断流（AC5001）
+    addRuntimeDiagnostic(m_interpreter.runtimeDiagnostic());  // 运行时错误进统一诊断流（AC5001）
 #ifdef AC_DEBUG
     qDebug() << "[AcExecutor::execute] execution error:" << m_error;
 #endif

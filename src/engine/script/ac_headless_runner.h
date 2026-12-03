@@ -9,7 +9,7 @@
  *     auto_code --run <script.ac> [--root <dir>]
  *   - 无界面执行 .ac 脚本，日志与生成文件清单输出到 stdout
  *   - 返回 0 表示脚本执行成功，非 0 表示执行出错
- *   - 内部自动完成 FunMgr::init / FunMgr::cleanup，调用方无需重复注册
+ *   - 内部完成通用 FunMgr::init / cleanup；数据库等可选扩展由宿主显式注册
  *
  * main.cpp 典型用法：
  *   if (const int h = runAcScriptHeadless(QApplication::arguments()); h >= 0) return h;

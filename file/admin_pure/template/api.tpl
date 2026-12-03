@@ -48,6 +48,8 @@ ${else}    Object.keys(data).forEach((key: string) => {
     });
 ${/if}  } else {
 ${customSaveFieldLines}
+${if hasI18n}    payload.i18n = data.i18n;
+${/if}
   }
   return http.request<ApiResponse>("post", "${customSaveUrl}", { data: payload });
 };

@@ -25,7 +25,9 @@
 #include <QString>
 #include <functional>
 #include <map>
+#include <memory>
 #include <shared_mutex>
+#include <vector>
 
 #include "src/core/json/ac_json_value.h"
 #include "src/util/design/singleton.h"
@@ -56,7 +58,7 @@ public:
 
   /**
    * @brief
-   * 全局初始化：注册所有内置函数（FunBuiltin、FunStr、FunDb、FunFile、FunJson）
+   * 全局初始化：注册不依赖可选扩展的内置函数；数据库由宿主显式装配
    *
    * 应用启动时调用一次。
    */
@@ -68,6 +70,15 @@ public:
    * 应用退出时调用一次。
    */
   static void cleanup();
+
+  /// @brief 扩展会话的 RAII 资源；执行结束时在创建线程销毁。
+  using ScopeFactory = std::function<std::shared_ptr<void>()>;
+
+  /// @brief 注册扩展的会话资源和进程清理回调，不将数据库等依赖写入执行核心。
+  void registerLifecycle(const QString &name, ScopeFactory factory, std::function<void()> cleanup);
+
+  /// @brief 为本次脚本创建扩展资源，支持嵌套和并行执行。
+  std::vector<std::shared_ptr<void>> createExecutionScopes() const;
 
   /**
    * @brief 注册一个类的所有函数
@@ -148,4 +159,9 @@ private:
 
   /// 注册表读写锁：注册（写）/查找调用（读）互斥，读读并发
   mutable std::shared_mutex m_registryMutex;
+  struct Lifecycle {
+    ScopeFactory factory;
+    std::function<void()> cleanup;
+  };
+  std::map<QString, Lifecycle> m_lifecycles;
 };

@@ -1,0 +1,5 @@
+// 提取 ready 模板、配置 ROI 并明确成功界面后，再将 manifest.skip 改为 false。
+let params = call("game", "params", {});
+call("game", "capture", {});
+call("game", "assertFound", {name:params.readyTemplate});
+call("game", "saveEvidence", {tag:"wow_ready"});

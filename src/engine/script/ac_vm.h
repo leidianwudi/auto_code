@@ -22,6 +22,7 @@
 #include <functional>
 
 #include "ac_debugger.h"
+#include "ac_diagnostic.h"
 #include "ac_object_manager.h"
 #include "ac_opcode.h"
 #include "src/core/json/ac_json_value.h"
@@ -33,6 +34,14 @@ public:
   /// @brief 执行模块（顶层单元）
   /// @return 脚本返回值（m_hasReturned 语义与解释器一致：无 return 返回 Null）
   accore::AcJsonValue run(AcModule &module, QString &error);
+
+  /// @brief 当前未处理错误的原始位置，不从 legacy 文本反解文件与行号。
+  AcDiagnostic runtimeDiagnostic() const {
+    if (m_error == m_recordedError) return m_runtimeDiagnostic;
+    AcDiagnostic unknown;
+    unknown.message = m_error;
+    return unknown;
+  }
 
   // ── 运行环境（与解释器同构） ──
   void setLogCallback(const LogCallback &cb) { m_logCallback = cb; }
@@ -107,10 +116,22 @@ private:
   // ── 错误处理（try/catch） ──
   struct ActiveTry {
     int tryIdx = -1;
+    int frameDepth = 0;
+    int stackDepth = 0;
+    int scopeDepth = 0;
+    int stage = 0;  ///< 0 try、1 catch、2 finally
+    QString pendingError;
+    AcDiagnostic pendingDiagnostic;
+    bool pendingReturn = false;
+    accore::AcJsonValue returnValue;
+    int pendingJump = -1;
     int catchAddr = -1;
     int finallyAddr = -1;
   };
   void handleError(int unitIdx, int pc);
+  /// @brief return 和跨块跳转先完成当前函数内的 finally，再恢复原控制流。
+  void completeReturn(const accore::AcJsonValue &value);
+  void completeJump(int target);
 
   // ── 返回槽（callUnit 的结果传递） ──
   accore::AcJsonValue m_retSlot;
@@ -129,6 +150,9 @@ private:
   AcObjectManager m_objMgr;
   int m_objectsAtLastGc = 0;
   QString m_error;
+  QString m_recordedError;
+  QString m_activeFile;
+  AcDiagnostic m_runtimeDiagnostic;
   QStringList m_generatedFiles;
   QString m_scriptDir;
   QString m_scriptFile;
@@ -158,7 +182,6 @@ private:
   QVector<IterFrame> m_iters;
   QVector<ActiveTry> m_tryStack;
   QString m_pendingCatchErr;  ///< catch 绑定的错误文本
-  QString m_pendingPropagateErr;  ///< finally 待传播的错误
   bool m_hadErrorInTry = false;
   int m_callDepth = 0;
   int m_objectsAtLastGc0 = 0;

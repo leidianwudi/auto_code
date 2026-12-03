@@ -388,7 +388,8 @@
     ],
     "apiExtPath": "@/api/shop/close",
     "apiExtNames": [
-      "openShopClose"
+      "openShopClose",
+      "openShopCloseReview"
     ],
     "buttons": [
       {
@@ -398,6 +399,16 @@
         "buttonType": "primary",
         "icon": "ep:view",
         "label": "查看退店详情",
+        "position": "row",
+        "showLabel": false
+      },
+      {
+        "actionKey": "process",
+        "actionType": "ajax",
+        "apiName": "openShopCloseReview",
+        "buttonType": "primary",
+        "icon": "ep:edit-pen",
+        "label": "审核退店申请",
         "position": "row",
         "showLabel": false
       }

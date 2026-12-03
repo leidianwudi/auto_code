@@ -1,0 +1,216 @@
+#include <QApplication>
+#include <QDir>
+#include <QElapsedTimer>
+#include <QFile>
+#include <QFontDatabase>
+#include <QHBoxLayout>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QMessageBox>
+#include <QProcess>
+#include <QSettings>
+#include <QTemporaryDir>
+#include <QThread>
+#include <QTimer>
+#include <QToolButton>
+#include <QTreeWidget>
+#include <cstdio>
+#include <cstdlib>
+
+#include "game_automation/ui/annotation_draft.h"
+#include "game_automation/ui/game_dev_ui.h"
+#include "game_automation/ui/image_annotator.h"
+#include "src/util/ui/code/code_editor.h"
+#include "src/util/ui/setting_store.h"
+
+/// @brief 无输入、无游戏的界面回归：加载 UTF-8 脚本、工作区与原图标注坐标。
+int main(int argc, char **argv) {
+  std::setvbuf(stdout, nullptr, _IONBF, 0);
+  std::puts("ui: application");
+  QApplication app(argc, argv);
+  QCoreApplication::setOrganizationName("AutoCodeTests");
+  QCoreApplication::setApplicationName("GameUiTests");
+  if (app.arguments().contains("--write-draft-and-exit")) {
+    const QString root = app.arguments().value(2);
+    QSettings::setDefaultFormat(QSettings::IniFormat);
+    QSettings::setPath(QSettings::IniFormat, QSettings::UserScope,
+                       QDir(root).filePath("child-settings"));
+    GameTest::GameDevUi fixture;
+    if (!fixture.openDataset(root) || !fixture.addAnnotation(QRect(10, 20, 50, 40), "unit") ||
+        !fixture.saveAnnotationDraft())
+      return 20;
+    const auto path = fixture.annotationDraftPath().toUtf8();
+    std::fwrite(path.constData(), 1, path.size(), stdout);
+    std::fflush(stdout);
+    std::_Exit(0);  // 测试进程在原子草稿完成后退出，不运行宿主析构清理。
+  }
+  for (const auto &name : {"msyh.ttc", "segoeui.ttf", "consola.ttf"})
+    QFontDatabase::addApplicationFont(
+        QDir(qEnvironmentVariable("WINDIR")).filePath("Fonts/" + QString(name)));
+  QApplication::setFont(QFont(QStringLiteral("Microsoft YaHei"), 10));
+  SettingStore::ins().init();
+  SettingStore::ins().applyGlobalStyle();
+  QTemporaryDir package;
+  QFile file(package.filePath("main.ac"));
+  if (!file.open(QIODevice::WriteOnly)) return 1;
+  file.write("// 中文脚本\ncall(\"game\",\"echo\",{value:42});\n");
+  file.close();
+  qputenv("GAME_AUTOMATION_DRAFT_ROOT", package.filePath("drafts").toUtf8());
+  std::puts("ui: create workspace");
+  QSettings::setDefaultFormat(QSettings::IniFormat);
+  QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, package.path());
+  GameTest::GameDevUi window;
+  std::puts("ui: open package");
+  window.openPackage(package.path());
+  window.show();
+  app.processEvents();
+  auto *editor = window.findChild<CodeEditor *>();
+  auto *tree = window.findChild<QTreeWidget *>();
+  if (!editor || !editor->toPlainText().contains(QStringLiteral("中文脚本")) || !tree ||
+      tree->topLevelItemCount() != 1)
+    return 2;
+  GameTest::ImageAnnotator preview;
+  QImage image(640, 480, QImage::Format_RGB32);
+  image.fill(Qt::white);
+  preview.resize(400, 300);
+  preview.setImage(image);
+  if (preview.sceneRect().size() != QSizeF(640, 480)) return 3;
+  const QString output = argc > 1 ? QString::fromLocal8Bit(argv[1]) : package.filePath("ui.png");
+  auto *diagnostics = window.findChild<QTreeWidget *>("gameDiagnostics");
+  if (!diagnostics) return 6;
+  auto *failure = new QTreeWidgetItem(diagnostics, {"failure", "main.ac:2"});
+  failure->setData(0, Qt::UserRole, package.filePath("main.ac"));
+  failure->setData(1, Qt::UserRole, 2);
+  diagnostics->itemDoubleClicked(failure, 0);
+  if (editor->textCursor().blockNumber() != 1) return 7;
+  const QString dataset = package.filePath("dataset");
+  QDir().mkpath(dataset + "/images/test");
+  QDir().mkpath(dataset + "/labels/test");
+  image.save(dataset + "/images/test/sample.png");
+  QFile classes(dataset + "/classes.json");
+  if (!classes.open(QIODevice::WriteOnly)) return 8;
+  classes.write("[\"unit\"]");
+  classes.close();
+  QFile label(dataset + "/labels/test/sample.txt");
+  if (!label.open(QIODevice::WriteOnly)) return 8;
+  label.write("0 0.5 0.5 0.25 0.25");
+  label.close();
+  QString reason;
+  if (!window.openDataset(dataset, &reason)) return 9;
+  if (!label.open(QIODevice::WriteOnly | QIODevice::Truncate)) return 8;
+  label.write("7 0.5 0.5 0.25 0.25");
+  label.close();
+  if (window.openDataset(dataset, &reason) || reason.isEmpty()) return 10;
+  if (!label.open(QIODevice::WriteOnly | QIODevice::Truncate)) return 8;
+  label.write("0 0.5 0.5 0.25 0.25");
+  label.close();
+  const auto answerNextDialog = [](QMessageBox::StandardButton answer) {
+    QTimer::singleShot(0, qApp, [answer] {
+      for (auto *widget : QApplication::topLevelWidgets())
+        if (auto *box = qobject_cast<QMessageBox *>(widget)) box->done(answer);
+    });
+  };
+  QString draftPath;
+  {
+    GameTest::GameDevUi edited;
+    edited.show();
+    if (!edited.openDataset(dataset) || !edited.addAnnotation(QRect(10, 20, 50, 40), "unit"))
+      return 11;
+    QElapsedTimer wait;
+    wait.start();
+    while (edited.annotationDraftPath().isEmpty() && wait.elapsed() < 2000) {
+      app.processEvents();
+      QThread::msleep(10);
+    }
+    draftPath = edited.annotationDraftPath();
+    if (!QFileInfo::exists(draftPath) || !edited.hasUnsavedAnnotations()) return 12;
+    GameTest::GameDevUi contender;
+    if (contender.restoreAnnotationDraft(draftPath, &reason)) return 13;
+    answerNextDialog(QMessageBox::Cancel);
+    if (edited.openDataset(dataset, &reason) || !reason.isEmpty()) return 14;
+    answerNextDialog(QMessageBox::Cancel);
+    if (edited.close() || !edited.hasUnsavedAnnotations()) return 15;
+    answerNextDialog(QMessageBox::Save);
+    if (!edited.close() || !QFileInfo::exists(draftPath)) return 16;
+  }
+  {
+    GameTest::GameDevUi recovered;
+    if (!recovered.restoreAnnotationDraft(draftPath, &reason) || !recovered.hasUnsavedAnnotations())
+      return 17;
+    QFile obstruction(package.filePath("not-a-directory"));
+    if (!obstruction.open(QIODevice::WriteOnly)) return 8;
+    obstruction.write("occupied");
+    obstruction.close();
+    if (recovered.exportAnnotations(obstruction.fileName(), "test", &reason) ||
+        !recovered.hasUnsavedAnnotations() || !QFileInfo::exists(draftPath))
+      return 18;
+    const auto exportRoot = package.filePath("exported");
+    if (!recovered.exportAnnotations(exportRoot, "test", &reason) ||
+        recovered.hasUnsavedAnnotations() || QFileInfo::exists(draftPath))
+      return 19;
+    const auto labels = QDir(exportRoot + "/labels/test").entryList({"*.txt"}, QDir::Files);
+    if (labels.size() != 1) return 21;
+    QFile exported(exportRoot + "/labels/test/" + labels.first());
+    if (!exported.open(QIODevice::ReadOnly) || exported.readAll().split('\n').size() != 3)
+      return 22;
+  }
+  // 杀进程式退出留下的锁须可恢复，且恢复后原图变化不能悄悄沿用旧坐标。
+  {
+    QProcess child;
+    child.start(QCoreApplication::applicationFilePath(), {"--write-draft-and-exit", dataset});
+    if (!child.waitForFinished(5000) || child.exitCode() != 0) return 23;
+    const auto candidates = GameTest::AnnotationDraft::available();
+    if (candidates.size() != 1) return 24;
+    GameTest::GameDevUi recovered;
+    if (!recovered.restoreAnnotationDraft(candidates.first(), &reason)) return 25;
+    if (!recovered.discardAnnotationDraft() || QFileInfo::exists(candidates.first())) return 26;
+  }
+  {
+    GameTest::GameDevUi changed;
+    if (!changed.openDataset(dataset) || !changed.addAnnotation(QRect(10, 20, 50, 40), "unit") ||
+        !changed.saveAnnotationDraft())
+      return 27;
+    draftPath = changed.annotationDraftPath();
+  }
+  image.fill(Qt::blue);
+  image.save(dataset + "/images/test/sample.png");
+  {
+    GameTest::GameDevUi rejected;
+    if (rejected.restoreAnnotationDraft(draftPath, &reason) || reason.isEmpty() ||
+        !QFileInfo::exists(draftPath))
+      return 28;
+    GameTest::AnnotationDraft cleanup;
+    QJsonObject snapshot;
+    if (!cleanup.load(draftPath, &snapshot) || !cleanup.discard()) return 29;
+  }
+  image.fill(Qt::white);
+  image.save(dataset + "/images/test/sample.png");
+  {
+    GameTest::GameDevUi discarded;
+    discarded.show();
+    if (!discarded.openDataset(dataset) ||
+        !discarded.addAnnotation(QRect(10, 20, 50, 40), "unit") || !discarded.saveAnnotationDraft())
+      return 30;
+    draftPath = discarded.annotationDraftPath();
+    answerNextDialog(QMessageBox::Discard);
+    if (!discarded.close() || discarded.hasUnsavedAnnotations() || QFileInfo::exists(draftPath) ||
+        discarded.currentAnnotations().size() != 1)
+      return 31;
+  }
+  window.resize(1400, 900);
+  app.processEvents();
+  if (!window.grab().save(output)) return 4;
+  QMainWindow host;
+  auto *title = new QWidget(&host);
+  auto *layout = new QHBoxLayout(title);
+  auto *view = new QToolButton(title);
+  view->setObjectName("AuiViewMenuButton");
+  layout->addWidget(view);
+  host.setCentralWidget(title);
+  GameTest::installGameWorkspace(&host, {});
+  if (!host.findChild<QToolButton *>("AuiGameWorkspaceButton") || host.menuWidget()) return 5;
+  std::puts("game_ui_tests: script loading, coordinates and existing title menu preserved");
+  editor->document()->setModified(false);
+  window.close();
+  return 0;
+}

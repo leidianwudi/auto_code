@@ -101,6 +101,7 @@ struct AcInstr {
   int32_t b = 0;
   int32_t c = 0;
   int32_t line = 0;  ///< 该指令对应的源码行号（错误定位 + 调试）
+  QString filePath;  ///< 指令所属源文件，用于导入脚本运行时定位
 };
 
 /// @brief try/catch 表项：错误经 m_error 通道在块边界拦截（语义与解释器 execTryStmt 一致）

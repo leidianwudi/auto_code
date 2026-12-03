@@ -15,6 +15,7 @@
 #include <functional>
 
 #include "ac_debugger.h"
+#include "ac_diagnostic.h"
 #include "ac_object_manager.h"
 #include "ac_type.h"
 #include "src/core/json/ac_json_value.h"
@@ -38,6 +39,14 @@ public:
 
   /// @brief 设置日志回调
   void setLogCallback(const LogCallback &cb) { m_logCallback = cb; }
+
+  /// @brief 当前未处理错误的原始位置，不从 legacy 文本反解文件与行号。
+  AcDiagnostic runtimeDiagnostic() const {
+    if (m_error == m_recordedError) return m_runtimeDiagnostic;
+    AcDiagnostic unknown;
+    unknown.message = m_error;
+    return unknown;
+  }
 
   /// @brief 设置脚本目录
   void setScriptDir(const QString &dir) { m_scriptDir = dir; }
@@ -199,6 +208,9 @@ private:
 
   // ── 运行状态 ──
   QString m_error;
+  QString m_recordedError;
+  QString m_activeFile;
+  AcDiagnostic m_runtimeDiagnostic;
   QString m_scriptDir;
   QString m_scriptFile;  ///< 入口脚本文件绝对路径（用于调用栈顶层帧定位）
   QString m_rootDir;

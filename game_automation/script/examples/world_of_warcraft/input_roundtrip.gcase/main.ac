@@ -1,0 +1,10 @@
+// 示例键位与模板必须按测试环境标定；不假设所有客户端键位一致。
+let params = call("game", "params", {});
+call("game", "capture", {});
+call("game", "assertFound", {name:params.readyTemplate});
+call("game", "key", {code:params.toggleKey, holdMs:40});
+let opened = call("game", "waitFor", {name:params.openedTemplate, timeoutMs:3000});
+call("game", "assert", {condition:opened.found, message:"指定界面没有打开"});
+call("game", "key", {code:params.toggleKey, holdMs:40});
+let restored = call("game", "waitFor", {name:params.readyTemplate, timeoutMs:3000});
+call("game", "assert", {condition:restored.found, message:"界面没有恢复到基线"});

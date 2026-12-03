@@ -14,7 +14,6 @@
 
 #include "../ac_language.h"
 #include "../function/fun_builtin.h"
-#include "../function/fun_db.h"
 #include "../function/fun_mgr.h"
 #include "../tpl/tpl_engine.h"
 #include "ac_builtin_eval.h"
@@ -262,6 +261,8 @@ void AcInterpreter::collectCycles() {
 
 accore::AcJsonValue AcInterpreter::execute(const Block &program, QString &error) {
   m_error.clear();
+  m_recordedError.clear();
+  m_runtimeDiagnostic = {};
   m_scopeStack.clear();
   m_usingStack.clear();
   m_varLocStack.clear();
@@ -292,7 +293,7 @@ accore::AcJsonValue AcInterpreter::execute(const Block &program, QString &error)
   AcBuiltinLoader::registerNativeClasses(m_classes);
 
   FunMgr::init();
-  FunDb::ConnectionScope connections;
+  auto executionScopes = FunMgr::ins().createExecutionScopes();
   FunBuiltin::ContextScope context({m_scriptDir, m_rootDir, m_logCallback, &m_generatedFiles, 0});
   m_objectsAtLastGc = 0;  // 环回收节流基线随每次执行重置
 

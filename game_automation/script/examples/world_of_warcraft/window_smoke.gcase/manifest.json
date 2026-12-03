@@ -1,0 +1,8 @@
+{
+  "schemaVersion": 1, "engineApiVersion": 1, "capabilityVersion": 1,
+  "gameId": "world_of_warcraft", "id": "window_smoke",
+  "name": "魔兽世界：窗口观测冒烟（不发送输入）",
+  "entry": "main.ac",
+  "target": {"title":"魔兽世界","match":"contains","activate":true},
+  "timeouts": {"startup":10000,"entry":30000,"attempt":45000}
+}

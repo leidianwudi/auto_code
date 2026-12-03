@@ -21,6 +21,8 @@
 #include <cstdio>
 
 #include "src/engine/schema_validator.h"
+#include "src/engine/function/fun_db.h"
+#include "src/engine/function/fun_mgr.h"
 #include "src/ui/json_source/json_source_finder.h"
 #include "src/ui/json_source/json_table_model.h"
 #include "src/ui/json_source/json_upload_model.h"
@@ -977,6 +979,7 @@ static void testDeriveI18nTable() {
 int runRefactorServiceTests();
 
 int main() {
+  FunDb::init();
   // 无缓冲输出：崩溃前也能看到进度（stdout 重定向到文件是块缓冲，崩溃会丢缓冲）
   std::setvbuf(stdout, nullptr, _IONBF, 0);
   // 所测接口均不依赖 QCoreApplication 实例，无需构造应用对象
@@ -1012,5 +1015,6 @@ int main() {
                           recoveryFailed + semanticFailed + tplFailed + functionFailed +
                           renameFailed + goldenFailed + refactorFailed;
   std::printf("%d checks, %d failed\n", g_total, totalFailed);
+  FunMgr::cleanup();
   return totalFailed == 0 ? 0 : 1;
 }

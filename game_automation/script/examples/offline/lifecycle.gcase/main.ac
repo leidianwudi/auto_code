@@ -1,0 +1,3 @@
+let params = call("game", "params", {});
+let value = call("game", "echo", {answer:42});
+call("game", "assert", {condition:value.answer == params.expectedValue});

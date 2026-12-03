@@ -62,6 +62,10 @@ const i18nInfo = ${i18nJson};
 const i18nActive = ref<string>(i18nInfo.defaultLang);
 const i18nLangs = ref<any[]>([{ lang: i18nInfo.defaultLang, name: i18nInfo.defaultLang }]);
 const i18nFields: any[] = i18nInfo.fields || [];
+${if hasCustomSave}const detailLoading = ref(false);
+const detailError = ref('');
+let detailVersion = 0;
+${/if}
 
 // 确保每种语言的对象与字段都存在（模板里 v-model 直接绑 form.i18n[lang][field]）
 const ensureI18n = () => {
@@ -94,13 +98,28 @@ const loadI18nLangs = async () => {
 // 编辑/详情：拉详情拿到全语言翻译 map（列表行只平铺当前语言文本）
 const loadI18nDetail = async (id: any) => {
   if (id == null || id === "") { ensureI18n(); return; }
+${if hasCustomSave}  const version = ++detailVersion;
+  detailLoading.value = true;
+  detailError.value = '';
+${/if}
   try {
     const res: any = await http.request<any>("post", "${detailUrl}", { data: { id } });
+${if hasCustomSave}    if (version !== detailVersion || String(form.id) !== String(id)) return;
+    if (res?.code !== 0 || !res.data) throw new Error(res?.msg || '详情读取失败');
+    // 列表可能只选部分列，编辑白名单和版本必须以最新详情为准。
+${each field in customEditFields}    form['${field}'] = res.data['${field}'] ?? null;
+${/each}${/if}
     if (res?.code === 0 && res.data?.i18n) {
       form.i18n = res.data.i18n;
     }
   } catch (e) {
+${if hasCustomSave}    if (version === detailVersion && String(form.id) === String(id)) detailError.value = e instanceof Error ? e.message : '详情读取失败';
+${else}
     // 详情失败：保留默认语言平铺值
+${/if}
+${if hasCustomSave}  } finally {
+    if (version === detailVersion) detailLoading.value = false;
+${/if}
   }
   ensureI18n();
 };
@@ -246,12 +265,22 @@ ${/if}${/if}${/if}${/each}});
 
 // 校验并提交（POST ${updateUrl}，无 id 新增/有 id 更新）
 const submit = async (): Promise<boolean> => {
+${if hasCustomSave}${if hasI18n}  if (detailLoading.value || detailError.value !== '') throw new Error('请先成功加载详情后再保存');
+${/if}${/if}
   const valid = await formRef.value?.validate().catch(() => false);
   if (!valid) return false;
+${if hasCustomSave}${if hasI18n}  // 业务保存只提交启用语言及已填写翻译，保留未启用语言的原数据。
+  const translations = Object.fromEntries(i18nLangs.value.map((lg: any) => [
+    lg.lang,
+    Object.fromEntries(i18nFields.map((field: any) => [field.name, String(form.i18n[lg.lang]?.[field.name] ?? '')]))
+  ]).filter(([, text]) => Object.values(text).some(value => String(value).trim() !== '')));
+${/if}${/if}
   // 展示字段可以只读回显，提交仅包含元数据允许写入的列。
   await ${updateApi}({
     id: form.id,
-${if hasI18n}    i18n: form.i18n,
+${if hasI18n}${if hasCustomSave}    i18n: translations,
+${else}    i18n: form.i18n,
+${/if}
 ${/if}${each col in formColumns}${if col.submitWritable}    ${col.dataName}: form.${col.dataName},
 ${/if}${/each}  });
   return true;
@@ -276,7 +305,10 @@ ${/if}
 </script>
 
 <template>
-  <el-form ref="formRef" :model="form" :rules="formRules" :disabled="isDetail" label-width="110px">
+${if hasCustomSave}${if hasI18n}  <el-alert v-if="detailError" :title="detailError" type="error" :closable="false" />
+  <el-button v-if="detailError" @click="loadI18nDetail(form.id)">重新加载详情</el-button>
+  <p v-if="detailLoading" role="status">正在加载详情…</p>
+${/if}${/if}  <el-form${if hasCustomSave}${if hasI18n} v-if="!detailLoading && detailError === ''"${/if}${/if} ref="formRef" :model="form" :rules="formRules" :disabled="isDetail" label-width="110px">
     <!-- 两列表单预留列间距，避免右列标题紧贴左列输入框。 -->
     <el-row :gutter="20">
 ${each col in formColumns}${if col.editVisible}

@@ -46,6 +46,8 @@ public:
   /// @brief 设置执行模式（默认解释器；另支持环境变量 AC_EXEC_MODE=vm 灰度）
   void setExecMode(AcExecMode mode) { m_execMode = mode; }
   AcExecMode execMode() const { return m_execMode; }
+  /// @brief 只读宿主可关闭磁盘缓存，保留现有 IDE 默认缓存行为。
+  void setBytecodeCacheEnabled(bool enabled) { m_bytecodeCacheEnabled = enabled; }
 
   /// @brief 请求取消正在执行的脚本（工作线程中由解释器轮询检查）
   void requestCancel() { m_cancelRequested.store(true); }
@@ -63,13 +65,18 @@ public:
 
   QStringList generatedFiles() const { return m_generatedFiles; }
 
+  /// @brief 返回最近一次执行的结构化诊断，供 CLI 与编辑器直接定位。
+  const AcDiagCollector &diagnostics() const { return m_diagnostics; }
+
 private:
   QString readFileUtf8(const QString &path);
 
+  bool m_bytecodeCacheEnabled = true;
+  AcDiagCollector m_diagnostics;
   QString m_rootDir;
   QStringList m_generatedFiles;
   LogCallback m_logCallback;
-  AcDebugger *m_debugger = nullptr;            ///< 调试器（为空则不启用调试）
+  AcDebugger *m_debugger = nullptr;                  ///< 调试器（为空则不启用调试）
   AcExecMode m_execMode = AcExecMode::kInterpreter;  ///< 执行模式（默认解释器）
-  std::atomic<bool> m_cancelRequested{false};  ///< 取消标志（工作线程执行时检查）
+  std::atomic<bool> m_cancelRequested{false};        ///< 取消标志（工作线程执行时检查）
 };

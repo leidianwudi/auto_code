@@ -4,6 +4,8 @@
 
 Auto Code 是一个**代码生成工具**，通过自定义脚本语言（.ac）和模板引擎（.tpl）驱动，从数据库表结构或 JSON 配置生成前端/后端代码文件。
 
+新增的多游戏测试框架复用相同 ac_core/ac_engine。game_runner 为独立 QCoreApplication 程序；开发工作区由 auto_code 的“工作区 → 游戏测试”进入，或通过 --game-dev/--open 启动。游戏配置与流程放独立 .gcase 包，不进入语言执行核心。接口与构建见 [game_automation/README.md](../game_automation/README.md)，完整目标见 [开发计划](game_test_tool_plan.md)。
+
 ## 2. 技术栈与文档导航
 
 - **C++** + **Qt 6.12.0** (msvc2022_64)
@@ -58,6 +60,17 @@ src/
         ├── component/          # UI 组件（按钮、样式、图标、消息框、下拉框）
         └── highlighter/        # 语法高亮（AC、JSON、TPL、TS）
 ```
+
+### 3.1 游戏测试与构建边界
+
+- src/core/CMakeLists.txt、src/engine/CMakeLists.txt 定义共享 target。
+- ac_engine 不链接 MySQL；ac_engine_db 承载数据库扩展，代码生成宿主显式初始化。
+- FunMgr 生命周期工厂让解释器/VM 为每次执行创建扩展 RAII 资源，保留数据库会话清理，执行核心不 include fun_db。
+- game_automation/runner 管理包、阶段、独立 worker、超时/取消、桌面租约和结果。
+- game_automation/capability 管理帧、输入、模板与 ONNX；只由 worker 使用。
+- game_automation/ui 的 ac_ui_game 复用现有 ac_ui 编辑器/主题，通过进程协议调用 runner，不链接能力库。
+- AC_BUILD_IDE=OFF 可单独配置 runner，无 Widgets/Sql/Svg/MySQL/windeployqt 要求；GAME_WITH_VISION 显式开启外部视觉依赖。
+- 默认解释器；VM 的表达式式 call 路由与解释器对齐。AcEngine::diagnostics() 对外提供结构化位置，保留旧 execute 错误串兼容。
 
 ## 4. AC 脚本引擎
 
