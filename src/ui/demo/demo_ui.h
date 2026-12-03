@@ -62,9 +62,6 @@ private:
   void loadExampleData();
 
   // ── 窗口事件 ──
-#if defined(Q_OS_WIN)
-  bool nativeEvent(const QByteArray &eventType, void *message, qintptr *result) override;
-#endif
 
   CodeEditor *m_templateEdit = nullptr;  ///< 模板编辑区
   CodeEditor *m_dataEdit = nullptr;      ///< JSON 数据编辑区

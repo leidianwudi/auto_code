@@ -114,8 +114,4 @@ private:
   QPushButton *m_resetAllFontBtn = nullptr;        ///< 重置所有字体按钮
 
   SettingModel *m_model = nullptr;  ///< 数据模型（由控制器注入）
-
-#if defined(Q_OS_WIN)
-  bool nativeEvent(const QByteArray &eventType, void *message, qintptr *result) override;
-#endif
 };

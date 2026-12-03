@@ -5,6 +5,7 @@
 
 #include "aui_window.h"
 
+#include <QAbstractNativeEventFilter>
 #include <QApplication>
 #include <QComboBox>
 #include <QDialog>
@@ -81,8 +82,58 @@ private:
 }  // namespace
 
 // ════════════════════════════════════════════════════════════
-//  无边框窗口基础设置
+//  无边框窗口统一安装：原生命中测试（边框拉伸）
 // ════════════════════════════════════════════════════════════
+
+namespace {
+
+#if defined(Q_OS_WIN)
+/// 无边框窗口的边框命中测试 — 装在 qApp 的原生事件过滤器上。
+///
+/// 历史做法是每个无边框窗口各重写一次 nativeEvent 再委托 handleNativeEvent，
+/// 新增窗口只要漏写就出现"左右/上下边框无法拖拽"（游戏工作区就是这样漏掉的）。
+/// 这里在 setupFramelessWindow / setupFramelessDialog 时自动安装，窗口无需再关心；
+/// 每个过滤器只认自己的 HWND，其余消息原样放行。随窗口析构自动注销。
+class NativeResizeFilter : public QObject, public QAbstractNativeEventFilter {
+public:
+  explicit NativeResizeFilter(QWidget *window) : QObject(window), m_window(window) {
+    if (auto *app = QCoreApplication::instance()) app->installNativeEventFilter(this);
+  }
+
+  ~NativeResizeFilter() override {
+    // 应用退出时 qApp 可能已先销毁，instance() 为空则无需注销
+    if (auto *app = QCoreApplication::instance()) app->removeNativeEventFilter(this);
+  }
+
+  bool nativeEventFilter(const QByteArray &eventType, void *message, qintptr *result) override {
+    if (eventType != QByteArrayLiteral("windows_generic_MSG")) return false;
+    auto *msg = static_cast<MSG *>(message);
+    if (!msg) return false;
+    // 窗口尚未创建原生句柄时不主动创建（避免构造期提前落地 HWND）；
+    // 创建后 winId() 只是读取现成句柄，无需缓存。
+    if (!m_window->testAttribute(Qt::WA_WState_Created)) return false;
+    if (msg->hwnd != reinterpret_cast<HWND>(m_window->winId())) return false;
+    // 标题栏拖拽由 TitleBarDragFilter（Qt 事件）负责，这里只做边框与绘制抑制
+    return AuiWindow::handleNativeEvent(m_window, nullptr, eventType, message, result);
+  }
+
+private:
+  QWidget *m_window;
+};
+#endif
+
+/// 为窗口安装一次命中测试（幂等：用属性标记防止重复安装）
+void installNativeResize(QWidget *window) {
+#if defined(Q_OS_WIN)
+  if (window->property("auiNativeResize").toBool()) return;
+  window->setProperty("auiNativeResize", true);
+  new NativeResizeFilter(window);
+#else
+  Q_UNUSED(window)
+#endif
+}
+
+}  // namespace
 
 void AuiWindow::setupFramelessWindow(QWidget *window) {
   window->setWindowFlags(Qt::FramelessWindowHint | Qt::WindowMinMaxButtonsHint);
@@ -91,6 +142,9 @@ void AuiWindow::setupFramelessWindow(QWidget *window) {
   window->setProperty("auiFramelessWindow", true);
   window->setStyleSheet(AuiStyle::mainStyleSheet());
   window->setWindowIcon(QIcon(appIconPixmap(256)));
+  // 边框拖拽：WS_THICKFRAME 让系统执行拉伸，命中测试由过滤器统一安装
+  enableWin32Resize(window);
+  installNativeResize(window);
 }
 
 // ════════════════════════════════════════════════════════════
@@ -106,6 +160,9 @@ void AuiWindow::setupFramelessDialog(QDialog *dialog, bool modal) {
   dialog->setWindowFlags(dialog->windowFlags() | Qt::FramelessWindowHint);
   dialog->setStyleSheet(AuiStyle::mainStyleSheet() + AuiStyle::dialogStyleSheet());
   dialog->setWindowIcon(QIcon(appIconPixmap(256)));
+  // 边框拖拽：与主窗口一致（WS_THICKFRAME + 命中测试），对话框也可拖拽边缘调整大小
+  enableWin32Resize(dialog);
+  installNativeResize(dialog);
 
   // 模态对话框自动安装遮罩（显示时安装，隐藏时移除）
   if (modal) {

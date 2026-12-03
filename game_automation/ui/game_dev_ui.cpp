@@ -173,7 +173,7 @@ GameDevUi::GameDevUi(QWidget *parent) : QMainWindow(parent) {
   m_statusLabel->setContentsMargins(4, 0, 4, 0);
   contentLayout->addWidget(AuiWindow::createStatusBar(content, m_statusLabel));
   AuiWindow::applyWindowFrame(this, m_titleBar, content);
-  AuiWindow::enableWin32Resize(this);
+  // 边框拉伸/命中测试由 setupFramelessWindow 统一安装
 
   tools->addAction(QStringLiteral("新建包"), this, &GameDevUi::createPackage);
   tools->addAction(QStringLiteral("打开包"), this, [this] {

@@ -101,10 +101,3 @@ void AboutDialog::setupUI() {
 // ════════════════════════════════════════════════════════════
 //  nativeEvent — Win32 原生事件（标题栏拖拽 / 边框拉伸）
 // ════════════════════════════════════════════════════════════
-
-#if defined(Q_OS_WIN)
-bool AboutDialog::nativeEvent(const QByteArray &eventType, void *message, qintptr *result) {
-  if (AuiWindow::handleNativeEvent(this, m_titleBar, eventType, message, result)) return true;
-  return QDialog::nativeEvent(eventType, message, result);
-}
-#endif

@@ -27,9 +27,5 @@ private:
   /// 初始化界面布局
   void setupUI();
 
-  QWidget *m_titleBar = nullptr;  ///< 自定义标题栏（nativeEvent 拖拽）
-
-#if defined(Q_OS_WIN)
-  bool nativeEvent(const QByteArray &eventType, void *message, qintptr *result) override;
-#endif
+  QWidget *m_titleBar = nullptr;  ///< 自定义标题栏
 };

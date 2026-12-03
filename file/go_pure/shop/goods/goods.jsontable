@@ -5,6 +5,10 @@
     "tableComment": "商店的商品",
     "columns": [
       {
+        "name": "deleted_at", "mysqlType": "datetime", "comment": "商户软删除时间，空表示未删除", "title": "删除时间",
+        "nullable": true, "unsigned": false, "isPrimary": false, "isAutoInc": false
+      },
+      {
         "name": "id",
         "mysqlType": "int",
         "comment": "主键",

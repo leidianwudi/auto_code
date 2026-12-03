@@ -139,9 +139,6 @@ void DemoUi::setupUI() {
   // ── 应用窗口框架（2px 边框，包裹标题栏 + 内容） ──
   AuiWindow::applyWindowFrame(this, m_titleBar, contentWidget);
 
-  // ── Win32 边框拉伸 ──
-  AuiWindow::enableWin32Resize(this);
-
   // ── 示例数据 ──
   loadExampleData();
 }
@@ -209,12 +206,3 @@ void DemoUi::setStatusText(const QString &text, int timeout) {
 // ════════════════════════════════════════════════════════════
 //  Win32 原生事件 — 边框拉伸 + 标题栏拖拽
 // ════════════════════════════════════════════════════════════
-
-#if defined(Q_OS_WIN)
-bool DemoUi::nativeEvent(const QByteArray &eventType, void *message, qintptr *result) {
-  if (AuiWindow::handleNativeEvent(this, m_titleBar, eventType, message, result)) {
-    return true;
-  }
-  return QMainWindow::nativeEvent(eventType, message, result);
-}
-#endif

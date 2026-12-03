@@ -68,8 +68,4 @@ private:
   QVBoxLayout *m_categoryLayout = nullptr;  ///< 左侧单选按钮布局
   QButtonGroup *m_categoryGroup = nullptr;  ///< 分类单选按钮组
   CodeEditor *m_codeEdit = nullptr;         ///< 右侧 AC 代码编辑器
-
-#if defined(Q_OS_WIN)
-  bool nativeEvent(const QByteArray &eventType, void *message, qintptr *result) override;
-#endif
 };

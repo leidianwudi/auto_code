@@ -87,7 +87,7 @@ void MainDevUi::setupUI() {
 
   // ── 外层 QFrame 窗口框架 ──
   AuiWindow::applyWindowFrame(this, m_titleBar, contentWidget);
-  AuiWindow::enableWin32Resize(this);
+  // 边框拉伸/命中测试由 setupFramelessWindow 统一安装
 }
 
 // ──────────────────────────────────────────────────────────────
@@ -373,15 +373,6 @@ void MainDevUi::setupStatusBar(QWidget *contentWidget, QVBoxLayout *contentLayou
 // ══════════════════════════════════════════════════════════════
 //  窗口原生事件（WM_NCHITTEST — 可拉伸边框 + 标题栏拖拽）
 // ══════════════════════════════════════════════════════════════
-
-#if defined(Q_OS_WIN)
-bool MainDevUi::nativeEvent(const QByteArray &eventType, void *message, qintptr *result) {
-  if (AuiWindow::handleNativeEvent(this, m_titleBar, eventType, message, result)) {
-    return true;
-  }
-  return QMainWindow::nativeEvent(eventType, message, result);
-}
-#endif
 
 // ══════════════════════════════════════════════════════════════
 //  窗口状态变化

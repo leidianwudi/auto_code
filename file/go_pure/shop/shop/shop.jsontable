@@ -37,6 +37,10 @@
     ],
     columns: [
       {
+        name: 'business_hours', mysqlType: 'json', comment: '营业模式、店铺时区及每周营业分钟区间，空表示全天营业',
+        title: '营业时间规则', nullable: true, unsigned: false, isPrimary: false, isAutoInc: false,
+      },
+      {
         comment: '主键',
         isAutoInc: true,
         isPrimary: true,

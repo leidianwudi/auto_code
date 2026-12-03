@@ -88,9 +88,6 @@ void HelpDocUi::setupUI() {
 
   // ── 应用窗口框架（标题栏 + 内容 + 1px 边框） ──
   AuiWindow::applyWindowFrame(this, tb.titleBar, contentWidget);
-
-  // ── Win32 边框拉伸 ──
-  AuiWindow::enableWin32Resize(this);
 }
 
 // ════════════════════════════════════════════════════════════
@@ -205,10 +202,3 @@ void HelpDocUi::onCategoryChanged(int index) {
 // ════════════════════════════════════════════════════════════
 //  nativeEvent — Win32 原生事件（标题栏拖拽 / 边框拉伸）
 // ════════════════════════════════════════════════════════════
-
-#if defined(Q_OS_WIN)
-bool HelpDocUi::nativeEvent(const QByteArray &eventType, void *message, qintptr *result) {
-  if (AuiWindow::handleNativeEvent(this, m_titleBar, eventType, message, result)) return true;
-  return QDialog::nativeEvent(eventType, message, result);
-}
-#endif
