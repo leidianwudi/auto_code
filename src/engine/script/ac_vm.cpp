@@ -23,6 +23,7 @@
 #include "ac_builtin_loader.h"
 #include "ac_interpreter.h"
 #include "src/core/json/ac_json_value.h"
+#include "src/util/common/code_constants.h"
 
 // 错误消息常量与解释器一致（ac_interpreter_expr.cpp 定义了同名单对象）
 static const QString kVmErrUndefinedVariable = QStringLiteral("undefined variable '%1'");
@@ -816,7 +817,7 @@ void AcVm::dispatch(const AcInstr &ins, int unitIdx) {
               }
             });
         if (!cont) {
-          m_error = QStringLiteral("执行已取消");
+          m_error = QString::fromUtf8(CodeConstants::UiText::kExecutionCancelled);
           pc = -2;
         }
       }

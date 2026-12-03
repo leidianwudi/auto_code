@@ -251,7 +251,7 @@ SettingStore::SettingStore() : QObject(nullptr) {
                    QString::fromUtf8(CodeConstants::UiText::kFile), QStringLiteral("Ctrl+O"));
   registerShortcut(QString::fromLatin1(kSC_OpenFolder), QStringLiteral("打开文件夹"),
                    QString::fromUtf8(CodeConstants::UiText::kFile), QStringLiteral(""));
-  registerShortcut(QString::fromLatin1(kSC_Save), QStringLiteral("保存"),
+  registerShortcut(QString::fromLatin1(kSC_Save), QString::fromUtf8(CodeConstants::UiText::kSave),
                    QString::fromUtf8(CodeConstants::UiText::kFile), QStringLiteral("Ctrl+S"));
   registerShortcut(QString::fromLatin1(kSC_SaveAll), QStringLiteral("保存全部"),
                    QString::fromUtf8(CodeConstants::UiText::kFile), QStringLiteral("Ctrl+Shift+S"));

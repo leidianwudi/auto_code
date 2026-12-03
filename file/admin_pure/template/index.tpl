@@ -467,7 +467,8 @@ ${if col.switchTextIsExpr}              :active-text="${col.switchActiveTextExpr
               :inactive-text="${col.switchInactiveTextExpr}"
 ${else}              active-text="${col.switchActiveText}"
               inactive-text="${col.switchInactiveText}"
-${/if}              @change="onSwitchChange(row, '${col.dataName}', row.${col.dataName} == 1 ? 0 : 1)"
+${/if}${if hasSwitchUpdate}              @change="onSwitchChange(row, '${col.dataName}', row.${col.dataName} == 1 ? 0 : 1)"
+${/if}
             />
 ${/if}          </template>
         </el-table-column>
@@ -480,7 +481,8 @@ ${else if col.isTagSwitch}
               inline-prompt
               active-text="${col.switchActiveText}"
               inactive-text="${col.switchInactiveText}"
-              @change="onSwitchChange(row, '${col.dataName}', String(row.${col.dataName}) == '${col.switchActiveValue}' ? '${col.switchInactiveValue}' : '${col.switchActiveValue}')"
+${if hasSwitchUpdate}              @change="onSwitchChange(row, '${col.dataName}', String(row.${col.dataName}) == '${col.switchActiveValue}' ? '${col.switchInactiveValue}' : '${col.switchActiveValue}')"
+${/if}
             />
           </template>
         </el-table-column>

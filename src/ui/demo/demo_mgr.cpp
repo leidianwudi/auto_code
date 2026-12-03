@@ -119,7 +119,7 @@ void DemoMgr::onLoadTemplate() {
   QFile file(fileName);
   if (!file.open(QIODevice::ReadOnly | QIODevice::Text)) {
     AuiMessageBox::show(m_ui, QStringLiteral("错误"),
-                        QStringLiteral("无法打开文件: %1").arg(fileName));
+                        QString::fromUtf8(CodeConstants::UiText::kOpenFileFailed).arg(fileName));
     return;
   }
 
@@ -147,7 +147,7 @@ void DemoMgr::onLoadData() {
   QFile file(fileName);
   if (!file.open(QIODevice::ReadOnly | QIODevice::Text)) {
     AuiMessageBox::show(m_ui, QStringLiteral("错误"),
-                        QStringLiteral("无法打开文件: %1").arg(fileName));
+                        QString::fromUtf8(CodeConstants::UiText::kOpenFileFailed).arg(fileName));
     return;
   }
 
@@ -167,7 +167,7 @@ void DemoMgr::onLoadData() {
 void DemoMgr::onSaveOutput() {
   QString output = m_ui->outputEdit()->toPlainText();
   if (output.isEmpty()) {
-    AuiMessageBox::show(m_ui, QStringLiteral("提示"), QStringLiteral("没有可保存的内容"));
+    AuiMessageBox::show(m_ui, QString::fromUtf8(CodeConstants::UiText::kTip), QStringLiteral("没有可保存的内容"));
     return;
   }
 

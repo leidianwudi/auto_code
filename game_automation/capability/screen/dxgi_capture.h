@@ -17,6 +17,9 @@ struct Frame {
   bool updated = true;
 };
 
+/// @brief 从整屏 BGRA 帧裁出客户区；越界或非法尺寸返回空帧（纯函数，可离线单测）。
+Frame cropClientFrame(const Frame &desktop, int x, int y, int width, int height);
+
 /// @brief DXGI 客户区抓帧和 WIC 图像读写；不依赖 QtGui/平台插件。
 class DesktopCapture {
 public:

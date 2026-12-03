@@ -49,7 +49,7 @@ void QueryStyleDialog::setupUI() {
       m_dateFormatCombo->addItem(QString::fromUtf8(CodeConstants::UiText::kDatetimeFull),
                                  QStringLiteral("datetime"));
       m_dateFormatCombo->addItem(QStringLiteral("时分秒"), QStringLiteral("time"));
-      m_dateFormatCombo->addItem(QStringLiteral("年月日"), QStringLiteral("date"));
+      m_dateFormatCombo->addItem(QString::fromUtf8(CodeConstants::UiText::kYearMonthDay), QStringLiteral("date"));
       m_dateFormatCombo->addItem(QString::fromUtf8(CodeConstants::UiText::kYearMonth),
                                  QStringLiteral("month"));
       m_dateFormatCombo->addItem(QStringLiteral("年"), QStringLiteral("year"));

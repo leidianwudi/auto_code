@@ -112,7 +112,7 @@ setup 失败跳过 entry，正常错误仍执行 teardown；取消或强杀后�
 | echo / now / params | 参数回显 / 单调计时 / case.params |
 | step | {name,state:"begin"或"end"}，步骤耗时和分位数 |
 | capture | {}，帧 ID/尺寸/更新时间，不返回像素 |
-| findTemplate / findAll | {name,roi?,threshold?,scale?,maxCount?}，found/items、坐标和分数 |
+| findTemplate / findAll | {name,roi?,threshold?,scale?,scales?,maxCount?}，found/items、坐标和分数 |
 | detect / detectCached | {roi?,classes?,conf?,iou?,maxCount?,maxAgeMs?}，框、模型版本/hash、EP 和耗时 |
 | windowInfo | {}，客户区位置/尺寸、DPI，不暴露 hwnd |
 | key / keyDown / keyUp | {code,holdMs?}，持续输入纳入账本 |
@@ -123,6 +123,8 @@ setup 失败跳过 entry，正常错误仍执行 teardown；取消或强杀后�
 | log / saveEvidence | {text} 或 {tag}，有界日志和 PNG 证据 |
 
 detector.classes 提供包默认类别过滤；调用参数 classes 优先，显式 [] 清除过滤，未声明类别名报错。返回 effectiveConfig 和 modelMetadataHash 可追溯实际处理配置。
+
+findTemplate 支持可选 scales 数组（0.1..4，最多 16 档）做多尺度兜底搜索：逐档匹配取全档最高分，结果附带命中的 scale；模板在某一档放不下时跳过该档而不是报错。findAll 与 scales 互斥（findAll 只支持单 scale）。多尺度用于分辨率变化后的粗定位，正式标定仍应固定单一 scale。
 
 普通未命中返回 found=false/空 items。参数错误可 catch；包/环境/内部故障有独立致命记录。输入后旧像素失效，下次识别前必须 capture。
 

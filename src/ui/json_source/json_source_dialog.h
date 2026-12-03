@@ -51,10 +51,6 @@ private slots:
   void onAddOption();
   /// 删除选项（静态）
   void onRemoveOption();
-  /// 选项上移（静态）
-  void onOptionUp();
-  /// 选项下移（静态）
-  void onOptionDown();
 
 private:
   void setupUI();
@@ -65,8 +61,6 @@ private:
   QVector<JsonSourceOption> collectOptions() const;
   /// 用静态选项填充表格
   void populateOptions(const QVector<JsonSourceOption> &options);
-  /// 交换表格两行（a、b 行号）
-  void swapRows(int a, int b);
 
   // ── 顶部控件 ──
   QComboBox *m_typeCombo = nullptr;   ///< 类型（静态/动态）
@@ -78,8 +72,6 @@ private:
   QTableWidget *m_optionTable = nullptr;  ///< 选项表格（显示文本/实际值/类型）
   QPushButton *m_addOptionBtn = nullptr;
   QPushButton *m_removeOptionBtn = nullptr;
-  QPushButton *m_optionUpBtn = nullptr;
-  QPushButton *m_optionDownBtn = nullptr;
 
   // ── 动态配置区 ──
   class SelectSourcePanel *m_panel = nullptr;

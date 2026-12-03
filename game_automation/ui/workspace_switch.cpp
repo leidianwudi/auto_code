@@ -1,3 +1,4 @@
+#include <QAction>
 #include <QApplication>
 #include <QDir>
 #include <QFileInfo>
@@ -14,6 +15,8 @@
 #include <memory>
 
 #include "game_dev_ui.h"
+#include "src/util/common/code_constants.h"
+#include "src/util/ui/component/aui_icon.h"
 #include "src/util/ui/component/aui_menu.h"
 #include "src/util/ui/component/aui_style.h"
 #include "src/util/ui/component/aui_tool_button.h"
@@ -62,24 +65,33 @@ void installGameWorkspace(QWidget *codegen, const QStringList &arguments) {
     (*game)->activateWindow();
   };
   // 既有宿主使用 Aui 自定义标题栏，复用同一菜单区，不增加原生菜单行。
-  auto *viewButton = mainWindow->findChild<QToolButton *>("AuiViewMenuButton");
+  auto *viewButton =
+      mainWindow->findChild<QToolButton *>(CodeConstants::ObjectNames::kViewMenuButton);
   auto *titleLayout =
       viewButton ? qobject_cast<QHBoxLayout *>(viewButton->parentWidget()->layout()) : nullptr;
   if (titleLayout) {
     auto *menu = new AuiMenu(viewButton->parentWidget());
-    menu->addAction(QStringLiteral("游戏测试"), mainWindow, [activate] { activate({}); });
+    // 与游戏工作区的「返回代码生成」用对称语义图标（自动随主题换色）
+    QObject::connect(menu->addAction(QStringLiteral("游戏测试"), "devices"), &QAction::triggered,
+                     mainWindow, [activate] { activate({}); });
     auto *button = new AuiToolButton;
-    button->setObjectName("AuiGameWorkspaceButton");
+    button->setObjectName(CodeConstants::ObjectNames::kGameWorkspaceButton);
     button->setText(QStringLiteral("工作区"));
     button->setPopupMode(QToolButton::InstantPopup);
     button->setMenu(menu);
     AuiStyle::applyMenuButtonStyle(button);
     AuiStyle::applyMenuStyle(menu);
-    titleLayout->insertWidget(titleLayout->indexOf(viewButton) + 1, button);
+    // 与游戏工作区一致：工作区菜单放在 AC 图标之后第一位（文件按钮之前），
+    // 两个主界面切换入口位置相同，来回切换不用重新找
+    auto *fileButton =
+        mainWindow->findChild<QToolButton *>(CodeConstants::ObjectNames::kFileMenuButton);
+    const int index = fileButton ? titleLayout->indexOf(fileButton) : 1;
+    titleLayout->insertWidget(index, button);
   } else {
-    mainWindow->menuBar()
-        ->addMenu(QStringLiteral("工作区"))
-        ->addAction(QStringLiteral("游戏测试"), mainWindow, [activate] { activate({}); });
+    auto *nativeMenu = mainWindow->menuBar()->addMenu(QStringLiteral("工作区"));
+    auto *action = nativeMenu->addAction(QStringLiteral("游戏测试"), mainWindow,
+                                         [activate] { activate({}); });
+    AuiIcon::applyIcon(action, "devices");
   }
   auto *server = new QLocalServer(qApp);
   server->setSocketOptions(QLocalServer::UserAccessOption);

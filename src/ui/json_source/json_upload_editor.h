@@ -53,10 +53,6 @@ private slots:
   void onAddUpload();
   /// 删除上传预设
   void onRemoveUpload();
-  /// 上移选中预设
-  void onMoveUp();
-  /// 下移选中预设
-  void onMoveDown();
   /// 编辑选中预设（配置按钮）
   void onEditUpload();
 
@@ -73,8 +69,6 @@ private:
   QTableWidget *m_table = nullptr;   ///< 上传预设列表表格
   QPushButton *m_addBtn = nullptr;
   QPushButton *m_removeBtn = nullptr;
-  QPushButton *m_moveUpBtn = nullptr;
-  QPushButton *m_moveDownBtn = nullptr;
 
   QVector<JsonUpload> m_uploads;  ///< 上传预设数据（表格编辑态）
 

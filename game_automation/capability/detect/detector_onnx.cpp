@@ -38,8 +38,17 @@ struct DetectorOnnx::State {
   std::string outputName;
   int size = 640;
   QJsonArray classes;
-  /// @brief DLL 必须活到全部 ORT 对象销毁之后。
+  /// @brief 复用的预处理缓冲；每帧重新分配会在高频 detect 时造成周期性内存抖动。
+  /// MemoryInfo 延迟到 Ort::InitApi 之后构造（该类型不可默认构造），指针随 State 释放。
+  std::unique_ptr<Ort::MemoryInfo> memory;
+  cv::Mat rgb;                ///< ROI 的 RGB 中转缓冲
+  cv::Mat resized;            ///< 缩放后缓冲
+  cv::Mat canvas;             ///< letterbox 画布（边框固定 114）
+  std::vector<float> tensor;  ///< NCHW 输入缓冲（构造时按 inputSize 预留）
+  /// @brief DLL 必须活到全部 ORT 对象销毁之后；MemoryInfo 的释放也须先于 FreeLibrary
+  /// （成员析构晚于函数体，会把 Release 调用打在已卸载的 DLL 上）。
   ~State() {
+    memory.reset();
     session.reset();
     environment.reset();
     if (library) FreeLibrary(library);
@@ -50,18 +59,18 @@ struct DetectorOnnx::State {
 static QJsonObject modelObject(const QString &path) {
   QFile file(path);
   if (!file.open(QIODevice::ReadOnly) || file.size() > 1024 * 1024)
-    throw Error(4, "package", "Cannot read model metadata: " + path);
+    throw Error(ExitPackage, "package", "Cannot read model metadata: " + path);
   const auto document = QJsonDocument::fromJson(file.readAll());
-  if (!document.isObject()) throw Error(4, "package", "Invalid model metadata: " + path);
+  if (!document.isObject()) throw Error(ExitPackage, "package", "Invalid model metadata: " + path);
   return document.object();
 }
 
 /// @brief 只遍历 ONNX protobuf 的结构字段，跳过大权重字节；外置数据不能逃过模型 hash。
 static void validateEmbeddedWeights(const QString &path) {
   QFile file(path);
-  if (!file.open(QIODevice::ReadOnly)) throw Error(4, "package", "Cannot inspect ONNX contract");
+  if (!file.open(QIODevice::ReadOnly)) throw Error(ExitPackage, "package", "Cannot inspect ONNX contract");
   enum Kind { Model, Graph, Node, Attribute, Tensor, Sparse, Function };
-  const auto invalid = [] { throw Error(4, "package", "Invalid or unsupported ONNX protobuf"); };
+  const auto invalid = [] { throw Error(ExitPackage, "package", "Invalid or unsupported ONNX protobuf"); };
   const auto number = [&file, &invalid](qint64 end) -> quint64 {
     quint64 result = 0;
     for (int shift = 0; shift < 70; shift += 7) {
@@ -72,7 +81,7 @@ static void validateEmbeddedWeights(const QString &path) {
       result |= quint64(value & 127) << shift;
       if (!(value & 128)) return result;
     }
-    throw Error(4, "package", "Invalid ONNX varint");
+    throw Error(ExitPackage, "package", "Invalid ONNX varint");
   };
   std::function<void(Kind, qint64, int)> visit;
   visit = [&](Kind kind, qint64 end, int depth) {
@@ -84,7 +93,7 @@ static void validateEmbeddedWeights(const QString &path) {
       if (wire == 0) {
         const auto value = number(end);
         if (kind == Tensor && field == 14 && value != 0)
-          throw Error(4, "package", "External ONNX weights are unsupported; embed all tensors");
+          throw Error(ExitPackage, "package", "External ONNX weights are unsupported; embed all tensors");
         continue;
       }
       qint64 length = 0;
@@ -103,7 +112,7 @@ static void validateEmbeddedWeights(const QString &path) {
       int child = -1;
       if (wire == 2) {
         if (kind == Tensor && field == 13)
-          throw Error(4, "package", "External ONNX data is not covered by single-file hash");
+          throw Error(ExitPackage, "package", "External ONNX data is not covered by single-file hash");
         if (kind == Model && field == 7) child = Graph;
         if (kind == Model && field == 25) child = Function;
         if (kind == Graph && field == 1) child = Node;
@@ -135,7 +144,7 @@ DetectorOnnx::DetectorOnnx(const CasePackage &package) : m_state(std::make_uniqu
   const QString directory = QFileInfo(QDir(modelRoot).filePath(id)).canonicalFilePath();
   if (id.isEmpty() || canonicalRoot.isEmpty() ||
       !directory.startsWith(canonicalRoot + '/', Qt::CaseInsensitive))
-    throw Error(4, "package", "Model id must resolve inside --models-root");
+    throw Error(ExitPackage, "package", "Model id must resolve inside --models-root");
   m_state->meta = modelObject(QDir(directory).filePath("meta.json"));
   m_state->metadataHash = QString::fromLatin1(
       QCryptographicHash::hash(QJsonDocument(m_state->meta).toJson(QJsonDocument::Compact),
@@ -145,39 +154,41 @@ DetectorOnnx::DetectorOnnx(const CasePackage &package) : m_state(std::make_uniqu
   const QString model =
       QFileInfo(QDir(directory).filePath(meta["file"].toString("model.onnx"))).canonicalFilePath();
   if (model.isEmpty() || !model.startsWith(directory + '/', Qt::CaseInsensitive))
-    throw Error(4, "package", "Model file escapes model directory or is missing");
+    throw Error(ExitPackage, "package", "Model file escapes model directory or is missing");
   QFile file(model);
-  if (!file.open(QIODevice::ReadOnly)) throw Error(4, "package", "Cannot read ONNX model");
+  if (!file.open(QIODevice::ReadOnly)) throw Error(ExitPackage, "package", "Cannot read ONNX model");
   QCryptographicHash hash(QCryptographicHash::Sha256);
-  if (!hash.addData(&file)) throw Error(4, "package", "Cannot hash ONNX model");
+  if (!hash.addData(&file)) throw Error(ExitPackage, "package", "Cannot hash ONNX model");
   m_state->hash = QString::fromLatin1(hash.result().toHex());
   if (reference["hash"].toString().toLower() != m_state->hash)
-    throw Error(4, "package", "Model SHA-256 does not match manifest");
+    throw Error(ExitPackage, "package", "Model SHA-256 does not match manifest");
   if (meta["contractVersion"].toInt() != 1 || reference["contractVersion"].toInt() != 1 ||
       meta["inputLayout"] != "NCHW" || meta["inputType"] != "float32" || meta["color"] != "RGB" ||
       meta["normalization"] != "0_1" || meta["letterbox"] != "center_114" ||
       (meta["outputFormat"] != "yolo_v8" && meta["outputFormat"] != "xyxy_score_class"))
-    throw Error(4, "package", "Unsupported model input/output contract");
+    throw Error(ExitPackage, "package", "Unsupported model input/output contract");
   m_state->size = meta["inputSize"].toInt();
   m_state->classes = meta["classes"].toArray();
   m_state->modelVersion = meta["modelVersion"].toString();
   if (m_state->size < 32 || m_state->size > 2048 || m_state->classes.isEmpty() ||
       m_state->classes.size() > 1000 || m_state->modelVersion.isEmpty())
-    throw Error(4, "package", "Invalid model size, version or classes");
+    throw Error(ExitPackage, "package", "Invalid model size, version or classes");
+  m_state->tensor.resize(size_t(3) * size_t(m_state->size) * size_t(m_state->size));
+  m_state->canvas.create(m_state->size, m_state->size, CV_8UC3);
   QSet<QString> uniqueClasses;
   for (const auto &value : m_state->classes) {
     if (!value.isString() || value.toString().isEmpty() || uniqueClasses.contains(value.toString()))
-      throw Error(4, "package", "Model classes must contain unique nonempty names");
+      throw Error(ExitPackage, "package", "Model classes must contain unique nonempty names");
     uniqueClasses.insert(value.toString());
   }
   if (m_state->config.contains("inputSize") &&
       m_state->config["inputSize"].toInt() != m_state->size)
-    throw Error(4, "package", "Detector inputSize differs from fixed model contract");
+    throw Error(ExitPackage, "package", "Detector inputSize differs from fixed model contract");
   m_state->ep = m_state->config["ep"].toString("directml");
   if (m_state->ep != "directml" && m_state->ep != "cpu")
-    throw Error(4, "package", "Supported EP values: directml, cpu (explicit offline baseline)");
+    throw Error(ExitPackage, "package", "Supported EP values: directml, cpu (explicit offline baseline)");
   if (m_state->ep == "cpu" && package.config["source"].toObject()["type"] == "window")
-    throw Error(5, "environment", "Live game detector profile requires GPU");
+    throw Error(ExitEnvironment, "environment", "Live game detector profile requires GPU");
 
   if (m_state->ep == "directml") {
     const auto adapters = DesktopCapture::adapters();
@@ -185,13 +196,13 @@ DetectorOnnx::DetectorOnnx(const CasePackage &package) : m_state(std::make_uniqu
     const int deviceId = selected.isUndefined() ? 0 : selected.toInt(-1);
     if (deviceId < 0 || deviceId >= adapters.size() ||
         (!selected.isUndefined() && selected.toDouble(-1) != deviceId))
-      throw Error(4, "package", "Invalid DirectML deviceId");
+      throw Error(ExitPackage, "package", "Invalid DirectML deviceId");
     m_state->adapter = adapters[deviceId].toObject();
     const QString expected = m_state->config.value("deviceName").toString();
     if (m_state->adapter.value("software").toBool() ||
         (!expected.isEmpty() &&
          !m_state->adapter.value("name").toString().contains(expected, Qt::CaseInsensitive)))
-      throw Error(5, "environment", "DirectML adapter does not match configured GPU");
+      throw Error(ExitEnvironment, "environment", "DirectML adapter does not match configured GPU");
   }
   validateEmbeddedWeights(model);
 
@@ -201,12 +212,15 @@ DetectorOnnx::DetectorOnnx(const CasePackage &package) : m_state(std::make_uniqu
       LoadLibraryExW(reinterpret_cast<LPCWSTR>(runtime.utf16()), nullptr,
                      LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
   if (!m_state->library)
-    throw Error(5, "environment", "Cannot load ONNX Runtime/DirectML dependencies");
+    throw Error(ExitEnvironment, "environment", "Cannot load ONNX Runtime/DirectML dependencies");
   using ApiBase = const OrtApiBase *(ORT_API_CALL *)();
   const auto getApi = reinterpret_cast<ApiBase>(GetProcAddress(m_state->library, "OrtGetApiBase"));
   if (!getApi || !getApi()->GetApi(ORT_API_VERSION))
-    throw Error(5, "environment", "ONNX Runtime C API version is unavailable");
+    throw Error(ExitEnvironment, "environment", "ONNX Runtime C API version is unavailable");
   Ort::InitApi(getApi()->GetApi(ORT_API_VERSION));
+  m_state->memory =
+      std::make_unique<Ort::MemoryInfo>(Ort::MemoryInfo::CreateCpu(OrtArenaAllocator,
+                                                                   OrtMemTypeDefault));
   try {
     m_state->environment = std::make_unique<Ort::Env>(ORT_LOGGING_LEVEL_WARNING, "game_automation");
     Ort::SessionOptions options;
@@ -226,7 +240,7 @@ DetectorOnnx::DetectorOnnx(const CasePackage &package) : m_state(std::make_uniqu
         *m_state->environment, reinterpret_cast<const wchar_t *>(model.utf16()), options);
     Ort::AllocatorWithDefaultOptions allocator;
     if (m_state->session->GetInputCount() != 1 || m_state->session->GetOutputCount() != 1)
-      throw Error(4, "package", "Detector contract requires one input and one output");
+      throw Error(ExitPackage, "package", "Detector contract requires one input and one output");
     m_state->inputName = m_state->session->GetInputNameAllocated(0, allocator).get();
     m_state->outputName = m_state->session->GetOutputNameAllocated(0, allocator).get();
     const auto inputType = m_state->session->GetInputTypeInfo(0);
@@ -234,9 +248,9 @@ DetectorOnnx::DetectorOnnx(const CasePackage &package) : m_state(std::make_uniqu
     const auto shape = inputInfo.GetShape();
     if (inputInfo.GetElementType() != ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT ||
         shape != std::vector<int64_t>{1, 3, m_state->size, m_state->size})
-      throw Error(4, "package", "Model tensor is not fixed [1,3,inputSize,inputSize] float32");
+      throw Error(ExitPackage, "package", "Model tensor is not fixed [1,3,inputSize,inputSize] float32");
   } catch (const Ort::Exception &error) {
-    throw Error(5, "environment", QString::fromUtf8(error.what()));
+    throw Error(ExitEnvironment, "environment", QString::fromUtf8(error.what()));
   }
 }
 
@@ -253,25 +267,28 @@ QJsonObject DetectorOnnx::run(const Frame &frame, const QJsonObject &args) {
   const QString roiName = args["roi"].toString(m_state->config["roi"].toString());
   if (!roiName.isEmpty()) {
     const auto rois = m_state->package.config["rois"].toObject();
-    if (!rois.contains(roiName)) throw Error(2, "script", "Unknown detection ROI: " + roiName);
+    if (!rois.contains(roiName)) throw Error(ExitScript, "script", "Unknown detection ROI: " + roiName);
     const auto roi = rois[roiName].toObject();
     region = {roi["x"].toInt(), roi["y"].toInt(), roi["w"].toInt(), roi["h"].toInt()};
   }
   if (region.width <= 0 || region.height <= 0 || region.x < 0 || region.y < 0 ||
       region.x + region.width > frame.width || region.y + region.height > frame.height)
-    throw Error(4, "package", "Detection ROI outside frame");
+    throw Error(ExitPackage, "package", "Detection ROI outside frame");
   const double scale = std::min(double(size) / region.width, double(size) / region.height);
   const int resizedW = std::max(1, int(std::round(region.width * scale)));
   const int resizedH = std::max(1, int(std::round(region.height * scale)));
   const int left = (size - resizedW) / 2;
   const int top = (size - resizedH) / 2;
   cv::Mat source(frame.height, frame.width, CV_8UC4, const_cast<char *>(frame.bgra.constData()));
-  cv::Mat rgb, resized;
+  // rgb/resized/canvas/tensor 均为 State 内复用缓冲，尺寸一致时 OpenCV 不再分配。
+  cv::Mat &rgb = m_state->rgb;
+  cv::Mat &resized = m_state->resized;
+  cv::Mat &canvas = m_state->canvas;
   cv::cvtColor(source(region), rgb, cv::COLOR_BGRA2RGB);
   cv::resize(rgb, resized, {resizedW, resizedH});
-  cv::Mat canvas(size, size, CV_8UC3, cv::Scalar(114, 114, 114));
+  canvas.setTo(cv::Scalar(114, 114, 114));
   resized.copyTo(canvas(cv::Rect(left, top, resizedW, resizedH)));
-  std::vector<float> tensor(size_t(3) * size * size);
+  auto &tensor = m_state->tensor;
   for (int row = 0; row < size; ++row) {
     const auto pixels = canvas.ptr<cv::Vec3b>(row);
     for (int col = 0; col < size; ++col)
@@ -280,9 +297,8 @@ QJsonObject DetectorOnnx::run(const Frame &frame, const QJsonObject &args) {
   }
   const double preprocess = total.nsecsElapsed() / 1e6;
   const std::array<int64_t, 4> shape{1, 3, size, size};
-  auto memory = Ort::MemoryInfo::CreateCpu(OrtArenaAllocator, OrtMemTypeDefault);
-  auto input = Ort::Value::CreateTensor<float>(memory, tensor.data(), tensor.size(), shape.data(),
-                                               shape.size());
+  auto input = Ort::Value::CreateTensor<float>(*m_state->memory, tensor.data(), tensor.size(),
+                                               shape.data(), shape.size());
   const char *inputNames[] = {m_state->inputName.c_str()};
   const char *outputNames[] = {m_state->outputName.c_str()};
   QElapsedTimer inference;
@@ -292,31 +308,31 @@ QJsonObject DetectorOnnx::run(const Frame &frame, const QJsonObject &args) {
     outputs =
         m_state->session->Run(Ort::RunOptions{nullptr}, inputNames, &input, 1, outputNames, 1);
   } catch (const Ort::Exception &error) {
-    throw Error(6, "capability", QString::fromUtf8(error.what()));
+    throw Error(ExitInternal, "capability", QString::fromUtf8(error.what()));
   }
   const double inferMs = inference.nsecsElapsed() / 1e6;
   const auto outputInfo = outputs[0].GetTensorTypeAndShapeInfo();
   const auto outputShape = outputInfo.GetShape();
   if (outputInfo.GetElementType() != ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT ||
       outputShape.size() != 3 || outputShape[0] != 1)
-    throw Error(4, "package", "Unsupported detector output tensor");
+    throw Error(ExitPackage, "package", "Unsupported detector output tensor");
   const float *data = outputs[0].GetTensorData<float>();
   const bool yolo = m_state->meta["outputFormat"] == "yolo_v8";
   const int classes = int(m_state->classes.size());
   if ((yolo && outputShape[1] != classes + 4) || (!yolo && outputShape[2] != 6))
-    throw Error(4, "package", "Detector output dimensions disagree with classes/format");
+    throw Error(ExitPackage, "package", "Detector output dimensions disagree with classes/format");
   const int count = int(yolo ? outputShape[2] : outputShape[1]);
-  if (count < 0 || count > 100000) throw Error(4, "package", "Detector output count exceeds quota");
+  if (count < 0 || count > 100000) throw Error(ExitPackage, "package", "Detector output count exceeds quota");
   const double conf = args["conf"].toDouble(m_state->config["conf"].toDouble(0.5));
   const double iou = args["iou"].toDouble(m_state->config["iou"].toDouble(0.45));
   if (!std::isfinite(conf) || !std::isfinite(iou) || conf < 0 || conf > 1 || iou < 0 || iou > 1)
-    throw Error(2, "script", "conf/iou must be within 0..1");
+    throw Error(ExitScript, "script", "conf/iou must be within 0..1");
   // 调用参数显式覆盖包默认值；空数组表示取消类别过滤。
   const auto selection =
       args.contains("classes") ? args.value("classes") : m_state->config.value("classes");
   const auto invalidClasses = [&args](const QString &message) {
     const bool supplied = args.contains("classes");
-    throw Error(supplied ? 2 : 4, supplied ? "script" : "package", message);
+    throw Error(supplied ? ExitScript : ExitPackage, supplied ? "script" : "package", message);
   };
   QSet<QString> wanted;
   if (!selection.isUndefined()) {
@@ -334,7 +350,7 @@ QJsonObject DetectorOnnx::run(const Frame &frame, const QJsonObject &args) {
   }
   const double minimum = m_state->config["minBoxPx"].toDouble(0);
   if (!std::isfinite(minimum) || minimum < 0)
-    throw Error(2, "script", "minBoxPx must be nonnegative");
+    throw Error(ExitScript, "script", "minBoxPx must be nonnegative");
   const int maxCount = std::clamp(args["maxCount"].toInt(50), 1, 50);
   QJsonArray selectedClasses;
   for (const auto &name : m_state->classes)

@@ -56,10 +56,6 @@ private slots:
   void onAddSource();
   /// 删除数据源
   void onRemoveSource();
-  /// 上移选中数据源
-  void onMoveUp();
-  /// 下移选中数据源
-  void onMoveDown();
   /// 编辑选中数据源（配置按钮）
   void onEditSource();
 
@@ -76,8 +72,6 @@ private:
   QTableWidget *m_table = nullptr;   ///< 数据源列表表格
   QPushButton *m_addBtn = nullptr;
   QPushButton *m_removeBtn = nullptr;
-  QPushButton *m_moveUpBtn = nullptr;
-  QPushButton *m_moveDownBtn = nullptr;
 
   QVector<JsonSource> m_sources;  ///< 数据源数据（表格编辑态）
 

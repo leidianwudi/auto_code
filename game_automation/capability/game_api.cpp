@@ -4,6 +4,7 @@
 #include <cmath>
 
 #include "game_automation/runner/game_types.h"
+#include "game_automation/runner/protocol_keys.h"
 #include "game_context.h"
 #include "src/engine/function/fun_args.h"
 #include "src/engine/function/fun_mgr.h"
@@ -27,7 +28,7 @@ static int integer(const QJsonObject &args, const QString &name, int low, int hi
   const double number = value.toDouble(double(high) + 1);
   if (!value.isDouble() || !std::isfinite(number) || number < low || number > high ||
       number != std::floor(number))
-    throw Error(2, "script", "Invalid integer argument: " + name);
+    throw Error(ExitScript, "script", "Invalid integer argument: " + name);
   return int(number);
 }
 
@@ -45,7 +46,7 @@ static void assertCondition(GameContext &context, bool condition, const QString 
     if (!context.frame.bgra.isEmpty())
       context.failure["screenshot"] = context.evidence("assertion");
   }
-  throw Error(1, "assertion", message);
+  throw Error(ExitAssertion, "assertion",message);
 }
 
 /// @brief 分派一个已校验对象参数的调用，返回小型 JSON 观测结果。
@@ -54,17 +55,17 @@ static QJsonObject dispatch(GameContext &context, const QString &name, QJsonObje
   if (name == "step") {
     const QString label = args["name"].toString();
     if (label.isEmpty() || label.size() > 128)
-      throw Error(2, "script", "step.name must be 1..128 characters");
+      throw Error(ExitScript, "script", "step.name must be 1..128 characters");
     if (args["state"] == "begin") {
       if ((!context.stepNames.contains(label) && context.stepNames.size() >= 32) ||
           context.steps.contains(label))
-        throw Error(2, "script", "Step already running or step quota exceeded");
+        throw Error(ExitScript, "script", "Step already running or step quota exceeded");
       context.stepNames.insert(label);
       context.steps[label] = context.timer.nsecsElapsed();
       return {{"ok", true}};
     }
     if (args["state"] != "end" || !context.steps.contains(label))
-      throw Error(2, "script", "step.end has no matching begin");
+      throw Error(ExitScript, "script", "step.end has no matching begin");
     const double duration = (context.timer.nsecsElapsed() - context.steps.take(label)) / 1e6;
     context.recordTiming("step:" + label, duration);
     context.writer.event("step", {{"name", label}, {"costMs", duration}});
@@ -85,7 +86,7 @@ static QJsonObject dispatch(GameContext &context, const QString &name, QJsonObje
   }
   if (name == "log") {
     if (++context.logCount <= 2000)
-      context.writer.event("log", {{"text", args["text"].toString().left(4096)}});
+      context.writer.event(Protocol::kLog, {{"text", args["text"].toString().left(4096)}});
     return {{"ok", true}};
   }
   if (name == "windowInfo")
@@ -95,7 +96,7 @@ static QJsonObject dispatch(GameContext &context, const QString &name, QJsonObje
                      {"source", "image"}, {"w", context.frame.width}, {"h", context.frame.height}};
   if (name == "saveEvidence") return {{"path", context.evidence(args["tag"].toString("frame"))}};
   if (name == "assert") {
-    if (!args["condition"].isBool()) throw Error(2, "script", "assert.condition must be boolean");
+    if (!args["condition"].isBool()) throw Error(ExitScript, "script", "assert.condition must be boolean");
     assertCondition(context, args["condition"].toBool(),
                     args["message"].toString("Assertion failed"));
     return {{"ok", true}};
@@ -119,7 +120,7 @@ static QJsonObject dispatch(GameContext &context, const QString &name, QJsonObje
     } while (true);
   }
   if (name == "key" || name == "keyDown" || name == "keyUp") {
-    if (args["code"].toString().isEmpty()) throw Error(2, "script", "key.code is required");
+    if (args["code"].toString().isEmpty()) throw Error(ExitScript, "script", "key.code is required");
     const int hold = integer(args, "holdMs", 0, 10000, 40);
     QJsonObject command{{"device", "key"}, {"code", args["code"]}, {"down", name != "keyUp"}};
     context.input(command);
@@ -141,7 +142,7 @@ static QJsonObject dispatch(GameContext &context, const QString &name, QJsonObje
       const auto result = context.findTemplate(args);
       if (!result["found"].toBool()) return {{"ok", false}, {"found", false}};
       if (result["ageMs"].toDouble() > 250)
-        throw Error(2, "script", "Template result is stale; capture before clickOn");
+        throw Error(ExitScript, "script", "Template result is stale; capture before clickOn");
       args["x"] = result["x"].toInt() + result["w"].toInt() / 2;
       args["y"] = result["y"].toInt() + result["h"].toInt() / 2;
     }
@@ -159,7 +160,7 @@ static QJsonObject dispatch(GameContext &context, const QString &name, QJsonObje
     context.input(command);
     return {{"ok", true}, {"x", x}, {"y", y}};
   }
-  throw Error(2, "script", "Unknown game function: " + name);
+  throw Error(ExitScript, "script", "Unknown game function: " + name);
 }
 
 void registerGameApi(GameContext &context) {
@@ -177,10 +178,11 @@ void registerGameApi(GameContext &context) {
         const auto result = dispatch(context, name, parameter.toQJsonValue().toObject());
         if (name == "findTemplate" || name == "findAll" || name == "detect" ||
             name == "detectCached")
-          context.writer.event("observation", {{"function", name}, {"result", result}});
+          context.writer.event(Protocol::kObservation, {{"function", name}, {"result", result}});
         return Value::fromQJsonValue(result);
       } catch (const Error &error) {
-        if (error.code == 5 || error.code == 6 || error.code == 4) {
+        if (error.code == ExitEnvironment || error.code == ExitInternal ||
+            error.code == ExitPackage) {
           ++context.fatalCount;
           context.fatalCode = error.code;
           context.fatalFailure = {{"kind", error.kind}, {"message", error.message}};
@@ -188,7 +190,7 @@ void registerGameApi(GameContext &context) {
         FunMgr::setError(error.message);
       } catch (const std::exception &error) {
         ++context.fatalCount;
-        context.fatalCode = 6;
+        context.fatalCode = ExitInternal;
         context.fatalFailure = {{"kind", "capability"},
                                 {"message", QString::fromUtf8(error.what())}};
         FunMgr::setError(QString::fromUtf8(error.what()));

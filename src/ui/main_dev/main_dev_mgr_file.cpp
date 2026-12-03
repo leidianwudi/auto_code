@@ -117,7 +117,7 @@ CodeEditor *MainDevMgr::openFileInEditor(const QString &filePath, QTabWidget *ta
     QFile file(filePath);
     if (!file.open(QIODevice::ReadOnly | QIODevice::Text)) {
       AuiMessageBox::show(m_ui, QStringLiteral("打开失败"),
-                          QStringLiteral("无法打开文件: %1").arg(filePath));
+                          QString::fromUtf8(CodeConstants::UiText::kOpenFileFailed).arg(filePath));
       return nullptr;
     }
     QTextStream in(&file);
@@ -237,7 +237,7 @@ bool MainDevMgr::saveAndSync(CodeEditor *editor) {
   if (!editor) return false;
   QString error;
   if (!m_model->saveEditor(editor, &error)) {
-    AuiMessageBox::show(m_ui, QStringLiteral("保存失败"),
+    AuiMessageBox::show(m_ui, QString::fromUtf8(CodeConstants::UiText::kSaveFailed),
                         QStringLiteral("%1\n%2").arg(editor->objectName(), error));
     return false;
   }

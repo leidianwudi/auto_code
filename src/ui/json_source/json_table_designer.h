@@ -94,8 +94,8 @@ private:
   void addColumn();
   /// 删列（删除当前行）
   void deleteColumn();
-  /// 上移/下移当前行（delta = -1 / +1）
-  void moveColumn(int delta);
+  /// 交换 from/to 两行（列定义搬运后重绑类型下拉；由 AuiRowMoveButtons 调度）
+  bool swapColumns(int from, int to);
   // ── 索引表格 ──
   /// 用索引定义全量重建索引表格
   void fillIndexes(const QVector<JsonTableIndex> &indexes);
@@ -143,24 +143,11 @@ private:
   void collectViewTable(JsonTableTable *out) const;
   /// 按行槽位与「表单展示」勾选重建配置摘要（⚙ 列）
   void refreshViewCfgSummary(int row);
-  /// 字段呈现表格行上移/下移（delta=-1 上移，1 下移）
-  void moveViewRow(int delta);
+  /// 字段呈现表格行交换（条目搬运 + 行位 cellWidget 同步；由 AuiRowMoveButtons 调度）
+  bool swapViewRows(int from, int to);
   /// 打开 ⚙ 字段设置面板（ViewFieldConfigDialog：取值域/列表展示/编辑表单）
   void openViewFieldConfig(int row);
-  // ── 其余配置表行上移/下移 ──
-  /// 通用两行整行交换：普通条目 takeItem 搬运；cellWidget 下拉逐列交换文本
-  /// （块信号，避免交换过程逐项广播 configChanged）
-  bool swapConfigRows(QTableWidget *tw, int a, int b);
-  /// 默认排序行上移/下移（delta=-1 上移，1 下移）
-  void moveSortRow(int delta);
-  /// 操作按钮行上移/下移（按“显示行”整体移动，双状态组一起移动）
-  void moveButtonRow(int delta);
-  /// 联表行上移/下移（delta=-1 上移，1 下移）
-  void moveJoinRow(int delta);
-  /// 表内枚举主表行上移/下移（写回 draft 后交换并重建，delta=-1 上移，1 下移）
-  void moveEnumRow(int delta);
-  /// 枚举选项行上移/下移（写回当前枚举 draft 后交换并重建，delta=-1 上移，1 下移）
-  void moveEnumOptRow(int delta);
+  // ── 其余配置表行上移/下移由 AuiRowMoveButtons 统一调度（交换动作在 .cpp 内绑定）──
   // ── 操作按钮（buttons：键名与 .jsonvue ButtonConfig 一致）──
   /// 用 m_buttons 全量重建按钮表格
   void fillButtons();

@@ -68,6 +68,8 @@ public:
 private:
   void setupUI(const QString &title, const QString &text) {
     setWindowTitle(title);
+    // 对象名供自动化测试定位（test_ui 的对话框应答按此名查找并点击按钮）
+    setObjectName(CodeConstants::ObjectNames::kMessageBoxDialog);
 
     AuiWindow::setupFramelessDialog(this);
 
@@ -98,6 +100,9 @@ private:
       btnLayout = setupThreeButtons();
     } else {
       auto btns = AuiButton::createDialogButtons(this, m_showCancel);
+      // 确定即「首按钮」语义；取消即「取消」语义，与三选按钮的对象名保持一致
+      btns.okBtn->setObjectName(CodeConstants::ObjectNames::kMessageBoxFirst);
+      if (btns.cancelBtn) btns.cancelBtn->setObjectName(CodeConstants::ObjectNames::kMessageBoxCancel);
       connect(btns.okBtn, &QPushButton::clicked, this, &QDialog::accept);
       if (btns.cancelBtn) connect(btns.cancelBtn, &QPushButton::clicked, this, &QDialog::reject);
       btnLayout = btns.layout;
@@ -118,6 +123,7 @@ private:
     auto *first = new QPushButton(m_firstText, this);
     first->setMinimumWidth(80);
     first->setDefault(true);
+    first->setObjectName(CodeConstants::ObjectNames::kMessageBoxFirst);
     AuiButton::applyDialogButtonStyle(first);
     connect(first, &QPushButton::clicked, this, [this]() {
       m_choice = MsgChoice::kFirst;
@@ -128,6 +134,7 @@ private:
     layout->addSpacing(12);
     auto *second = new QPushButton(m_secondText, this);
     second->setMinimumWidth(80);
+    second->setObjectName(CodeConstants::ObjectNames::kMessageBoxSecond);
     AuiButton::applyDialogButtonStyle(second);
     connect(second, &QPushButton::clicked, this, [this]() {
       m_choice = MsgChoice::kSecond;
@@ -138,6 +145,7 @@ private:
     layout->addSpacing(12);
     auto *cancel = new QPushButton(QString::fromUtf8(CodeConstants::UiText::kCancel), this);
     cancel->setMinimumWidth(80);
+    cancel->setObjectName(CodeConstants::ObjectNames::kMessageBoxCancel);
     AuiButton::applyDialogButtonStyle(cancel);
     connect(cancel, &QPushButton::clicked, this, [this]() {
       m_choice = MsgChoice::kCancel;

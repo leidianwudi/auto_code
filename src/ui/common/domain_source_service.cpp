@@ -130,7 +130,7 @@ void buildDomainSourceCandidates(AuiTreeCombo *combo, const QString &searchRoot,
   if (optionCounts) optionCounts->clear();
   if (dynamicFlags) dynamicFlags->clear();
   // 顶层"未选择"条目：枚举域未选源时真假文字可自由填写（旧行为）
-  combo->addEntry(nullptr, QStringLiteral("（未选择数据源）"), QString());
+  combo->addEntry(nullptr, QString::fromUtf8(CodeConstants::UiText::kNoDataSource), QString());
 
   // 候选一：项目作用域内的 .jsonsource 数据源（每个文件一组，可展开/收起）。
   // 静态源与动态源都可作为取值域：静态源带选项（N 项），动态源选项来自接口返回
@@ -151,7 +151,7 @@ void buildDomainSourceCandidates(AuiTreeCombo *combo, const QString &searchRoot,
       if (!group) {
         group = combo->addGroup(QStringLiteral("▍数据源 · ") + QFileInfo(sf).fileName());
       }
-      const QString remark = s.remark.isEmpty() ? QStringLiteral("(未命名)") : s.remark;
+      const QString remark = s.remark.isEmpty() ? QString::fromUtf8(CodeConstants::UiText::kUnnamed) : s.remark;
       QList<QPair<QString, QString>> labelValues;
       for (const auto &o : s.options) labelValues.append({o.label, o.value});
       const QString ref = sf + QStringLiteral("#") + s.id;
@@ -204,7 +204,7 @@ void buildDomainSourceCandidates(AuiTreeCombo *combo, const QString &searchRoot,
                 ? QStringLiteral("▍全局枚举（共享层） · ") + QFileInfo(ef).fileName()
                 : QStringLiteral("▍全局枚举（%1） · %2").arg(parentName, QFileInfo(ef).fileName()));
       }
-      const QString remark = e.remark.isEmpty() ? QStringLiteral("(未命名)") : e.remark;
+      const QString remark = e.remark.isEmpty() ? QString::fromUtf8(CodeConstants::UiText::kUnnamed) : e.remark;
       QList<QPair<QString, QString>> labelValues;
       for (const auto &o : e.options) labelValues.append({o.label, o.value});
       QString refId = e.id;

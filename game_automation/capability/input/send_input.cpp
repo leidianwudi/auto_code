@@ -22,7 +22,7 @@ static WORD keyCode(QString text) {
   bool ok = false;
   const int number = text.mid(1).toInt(&ok);
   if (text.startsWith('F') && ok && number >= 1 && number <= 24) return WORD(VK_F1 + number - 1);
-  throw Error(2, "script", "Unsupported key code: " + text);
+  throw Error(ExitScript, "script", "Unsupported key code: " + text);
 }
 
 QString NativeInput::stateKey(const QJsonObject &command) {
@@ -65,9 +65,9 @@ static INPUT buildInput(const QJsonObject &command) {
       else if (button == "middle")
         input.mi.dwFlags = down ? MOUSEEVENTF_MIDDLEDOWN : MOUSEEVENTF_MIDDLEUP;
       else
-        throw Error(2, "script", "Unsupported mouse button");
+        throw Error(ExitScript, "script", "Unsupported mouse button");
     } else
-      throw Error(2, "script", "Unsupported input device");
+      throw Error(ExitScript, "script", "Unsupported input device");
   }
   return input;
 }
@@ -77,6 +77,6 @@ void NativeInput::validate(const QJsonObject &command) { (void)buildInput(comman
 void NativeInput::send(const QJsonObject &command) {
   INPUT input = buildInput(command);
   if (SendInput(1, &input, sizeof(input)) != 1)
-    throw Error(5, "environment", "SendInput failed; check focus, desktop and integrity levels");
+    throw Error(ExitEnvironment, "environment", "SendInput failed; check focus, desktop and integrity levels");
 }
 }  // namespace GameTest

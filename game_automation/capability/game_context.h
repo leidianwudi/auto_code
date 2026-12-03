@@ -14,6 +14,10 @@
 #include "game_automation/runner/result_writer.h"
 #include "screen/dxgi_capture.h"
 
+#ifdef GAME_WITH_VISION
+#include <opencv2/core.hpp>
+#endif
+
 namespace GameTest {
 class DetectorOnnx;
 
@@ -84,8 +88,14 @@ private:
   QMap<QString, QJsonObject> m_pressed;
   QJsonObject m_cachedDetection;
   QByteArray m_detectionKey;
+  /// @brief 模板常量校验缓存键（vision 构建专用；非 vision 构建恒空）。
+  QString m_patternKey;
 #ifdef GAME_WITH_VISION
   std::unique_ptr<DetectorOnnx> m_detector;
+  /// @brief 复用的模板匹配缓冲；模板+尺度不变时跳过重复 meanStdDev 校验。
+  cv::Mat m_templateGray;
+  cv::Mat m_templatePattern;
+  cv::Mat m_templateScores;
 #endif
   std::mutex m_ackMutex;
   std::condition_variable m_ackCondition;

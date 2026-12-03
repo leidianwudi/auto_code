@@ -13,6 +13,7 @@
 
 #include <algorithm>
 
+#include "src/util/common/code_constants.h"
 #include "src/util/common/util_json.h"
 
 // ════════════════════════════════════════════════════════════
@@ -902,7 +903,7 @@ JsonTableTable jsonTableFromFile(const QString &path, QString *error) {
   if (error) error->clear();
   QFile file(path);
   if (!file.open(QIODevice::ReadOnly | QIODevice::Text)) {
-    if (error) *error = QStringLiteral("无法打开文件: %1").arg(path);
+    if (error) *error = QString::fromUtf8(CodeConstants::UiText::kOpenFileFailed).arg(path);
     return JsonTableTable();
   }
   const QString content = QString::fromUtf8(file.readAll());

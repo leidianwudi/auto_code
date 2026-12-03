@@ -6,6 +6,7 @@
 
 #include "aui_icon.h"
 #include "aui_style.h"
+#include "src/util/common/code_constants.h"
 #include "src/util/ui/setting_store.h"
 
 namespace {
@@ -58,8 +59,8 @@ void AuiMenu::prepareEditorMenu(QMenu *menu) {
       {"edit-cut", {QStringLiteral("剪切"), "cut"}},
       {"edit-copy", {QStringLiteral("复制"), "copy"}},
       {"edit-paste", {QStringLiteral("粘贴"), "paste"}},
-      {"edit-delete", {QStringLiteral("删除"), "delete"}},
-      {"select-all", {QStringLiteral("全选"), "select-all"}}};
+      {"edit-delete", {QString::fromUtf8(CodeConstants::UiText::kDelete), "delete"}},
+      {"select-all", {QString::fromUtf8(CodeConstants::UiText::kSelectAll), "select-all"}}};
   for (auto *action : menu->actions()) {
     const auto found = commands.constFind(action->objectName());
     if (found == commands.cend()) continue;

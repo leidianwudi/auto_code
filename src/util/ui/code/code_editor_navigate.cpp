@@ -26,6 +26,7 @@
 #include "src/engine/ac_language.h"
 #include "src/engine/semantic/workspace_index.h"
 #include "src/engine/script/ac_symbol_table.h"
+#include "src/util/common/code_constants.h"
 #include "src/util/common/path_resolver.h"
 #include "src/util/ui/component/aui_style.h"
 
@@ -660,7 +661,7 @@ void CodeEditor::showSymbolHover(int pos, const QPoint &globalPos) {
         kindStr = QStringLiteral("属性");
         break;
       case AcSymbolKind::kVariable:
-        kindStr = QStringLiteral("变量");
+        kindStr = QString::fromUtf8(CodeConstants::UiText::kVariable);
         break;
       case AcSymbolKind::kParameter:
         kindStr = QStringLiteral("参数");

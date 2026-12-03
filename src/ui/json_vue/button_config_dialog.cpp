@@ -166,7 +166,7 @@ void ButtonConfigForm::setupUI() {
 
   m_buttonTypeCombo = AuiComboBox::create();
   m_buttonTypeCombo->setMinimumHeight(28);
-  m_buttonTypeCombo->addItem(QStringLiteral("默认"), QString());
+  m_buttonTypeCombo->addItem(QString::fromUtf8(CodeConstants::UiText::kDefault), QString());
   m_buttonTypeCombo->addItem(QStringLiteral("主要"), QString::fromLatin1(JsonVueColor::kPrimary));
   m_buttonTypeCombo->addItem(QStringLiteral("成功"), QString::fromLatin1(JsonVueColor::kSuccess));
   m_buttonTypeCombo->addItem(QStringLiteral("警告"), QString::fromLatin1(JsonVueColor::kWarning));

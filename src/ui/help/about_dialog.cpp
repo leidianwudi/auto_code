@@ -10,6 +10,7 @@
 #include <QPushButton>
 #include <QVBoxLayout>
 
+#include "src/util/common/code_constants.h"
 #include "src/util/ui/aui_window.h"
 #include "src/util/ui/component/aui_button.h"
 #include "src/util/ui/component/aui_style.h"
@@ -82,7 +83,7 @@ void AboutDialog::setupUI() {
   contentLayout->addStretch();
 
   // ── 关闭按钮 ──
-  auto *closeBtn = new QPushButton(QStringLiteral("关闭"), this);
+  auto *closeBtn = new QPushButton(QString::fromUtf8(CodeConstants::UiText::kClose), this);
   AuiButton::applyDialogButtonStyle(closeBtn);
   closeBtn->setMinimumWidth(90);
   auto *btnLayout = new QHBoxLayout;

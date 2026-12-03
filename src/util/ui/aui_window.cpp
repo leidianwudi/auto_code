@@ -19,8 +19,10 @@
 #include <QPixmap>
 #include <QPushButton>
 #include <QSet>
+#include <QMenu>
 #include <QSizeGrip>
 #include <QStyle>
+#include <QToolButton>
 #include <QVBoxLayout>
 #include <QWindow>
 
@@ -61,7 +63,11 @@ protected:
     if (event->type() == QEvent::Show) {
       m_overlay = AuiWindow::installModalOverlay(m_dialog);
     } else if (event->type() == QEvent::Hide) {
-      AuiWindow::removeModalOverlay(m_overlay);
+      // 用 deleteLater 延迟销毁遮罩：Hide 处理期间调用方栈上可能还持有
+      // QApplication::topLevelWidgets() 的快照（如测试应答点击弹窗按钮），
+      // 立即 delete 会让快照中的遮罩/对话框指针悬空，随后遍历即访问已释放内存。
+      // 遮罩此时已随对话框 hide 不再可见，真正析构推迟到本轮事件循环结束，视觉无差异。
+      if (m_overlay) m_overlay->deleteLater();
       m_overlay = nullptr;
     }
     return false;
@@ -80,6 +86,9 @@ private:
 
 void AuiWindow::setupFramelessWindow(QWidget *window) {
   window->setWindowFlags(Qt::FramelessWindowHint | Qt::WindowMinMaxButtonsHint);
+  // 标记：窗口级样式表是创建时固化的，中心主题刷新据此统一重建所有 Aui 顶层窗口，
+  // 避免新增窗口忘记接入主题刷新而残留旧主题样式（游戏工作区曾踩此坑）。
+  window->setProperty("auiFramelessWindow", true);
   window->setStyleSheet(AuiStyle::mainStyleSheet());
   window->setWindowIcon(QIcon(appIconPixmap(256)));
 }
@@ -156,7 +165,7 @@ QPixmap AuiWindow::appIconPixmap(int size) {
 QLabel *AuiWindow::createAppIcon(QWidget *parent, int size) {
   auto *label = new QLabel(parent);
   // 标记并记录尺寸，供主题切换时 refreshAppIcons 用当前主题色重绘
-  label->setObjectName(QStringLiteral("AuiAppIcon"));
+  label->setObjectName(CodeConstants::ObjectNames::kAppIcon);
   label->setProperty("auiAppIconSize", size);
   label->setPixmap(appIconPixmap(size));
   return label;
@@ -165,11 +174,47 @@ QLabel *AuiWindow::createAppIcon(QWidget *parent, int size) {
 void AuiWindow::refreshAppIcons(QWidget *root) {
   if (!root) return;
   for (QLabel *label : root->findChildren<QLabel *>()) {
-    if (label->objectName() == QLatin1String("AuiAppIcon")) {
+    if (label->objectName() == QLatin1String(CodeConstants::ObjectNames::kAppIcon)) {
       const int size = label->property("auiAppIconSize").toInt();
       label->setPixmap(appIconPixmap(size));
     }
   }
+}
+
+// ════════════════════════════════════════════════════════════
+//  主题刷新（标题栏 / 整个窗口）
+// ════════════════════════════════════════════════════════════
+
+void AuiWindow::refreshTitleBar(QWidget *titleBar) {
+  if (!titleBar) return;
+  // 清除标题栏上可能残留的旧样式表（避免 QStyleSheetStyle 干扰子控件颜色）
+  titleBar->setStyleSheet(QString());
+  // 背景走调色板（不设样式表），与 createTitleBar 的创建方式一致
+  AuiStyle::applyTitleBarStyle(titleBar);
+  if (auto *label = titleBar->findChild<QLabel *>(CodeConstants::ObjectNames::kTitleLabel))
+    AuiStyle::applyTitleLabelStyle(label);
+  // 菜单按钮与弹出菜单的样式表在创建时固化，需用当前主题色重建
+  for (QToolButton *btn : titleBar->findChildren<QToolButton *>())
+    AuiStyle::applyMenuButtonStyle(btn);
+  for (QMenu *menu : titleBar->findChildren<QMenu *>()) AuiStyle::applyMenuStyle(menu);
+  // 窗口控制按钮（最大化/关闭自绘图标）与 AC 程序图标随主题重绘
+  AuiButton::refreshThemedButtons(titleBar);
+  refreshAppIcons(titleBar);
+  titleBar->repaint();
+  for (QWidget *child : titleBar->findChildren<QWidget *>()) child->update();
+}
+
+void AuiWindow::refreshWindowTheme(QWidget *window, bool dialogStyle) {
+  if (!window) return;
+  // 窗口级样式表优先级高于 qApp 级，且在创建时固化；不重建就会一直压着旧主题色
+  // （表现为切到浅色后整个标题栏/边框仍是深色）。
+  window->setStyleSheet(dialogStyle ? AuiStyle::mainStyleSheet() + AuiStyle::dialogStyleSheet()
+                                    : AuiStyle::mainStyleSheet());
+  for (QWidget *titleBar :
+       window->findChildren<QWidget *>(CodeConstants::ObjectNames::kTitleBar))
+    refreshTitleBar(titleBar);
+  // 对话框内的标准按钮/调试按钮样式同样在创建时固化，按当前主题重建
+  if (dialogStyle) AuiButton::refreshThemedButtons(window);
 }
 
 // ════════════════════════════════════════════════════════════
@@ -343,7 +388,7 @@ void AuiWindow::applyWindowFrame(QWidget *window, QWidget *titleBar, QWidget *co
   // 主窗口（满宽内容）设置 0 边距，对话框设置 8~16px 内边距。
 
   auto *frame = new QFrame(window);
-  frame->setObjectName(QStringLiteral("WindowFrame"));
+  frame->setObjectName(CodeConstants::ObjectNames::kWindowFrame);
   auto *frameLayout = new QVBoxLayout(frame);
   // 设置窗口边框：四周 1px，标题栏通过负 margin 覆盖左右边框区域
   frameLayout->setContentsMargins(1, 0, 1, 1);

@@ -119,7 +119,7 @@ void DebugController::runScript(const QString &scriptPath, const QString &rootDi
             m_debugEditor = nullptr;
           }
           if (m_engine.isCancelRequested()) {
-            m_ui->appendOutput(debug ? QStringLiteral("调试已取消") : QStringLiteral("执行已取消"),
+            m_ui->appendOutput(debug ? QStringLiteral("调试已取消") : QString::fromUtf8(CodeConstants::UiText::kExecutionCancelled),
                                true);
           } else if (!err.isEmpty()) {
             m_ui->appendOutput(err, true);

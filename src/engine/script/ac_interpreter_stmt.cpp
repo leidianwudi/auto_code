@@ -17,6 +17,7 @@
 #include "ac_interpreter.h"
 #include "ac_object_manager.h"
 #include "src/core/json/ac_json_value.h"
+#include "src/util/common/code_constants.h"
 
 // ═════════════════════════════════════════════════════════════════════════════
 //  类方法执行
@@ -593,7 +594,7 @@ void AcInterpreter::execBlock(const Block &block) {
   for (int i = 0; i < block.stmts.size(); ++i) {
     const auto &stmt = block.stmts[i];
     if (m_cancelFlag && m_cancelFlag->load()) {
-      m_error = QStringLiteral("执行已取消");
+      m_error = QString::fromUtf8(CodeConstants::UiText::kExecutionCancelled);
       return;
     }
     // 声明类语句（class/function/interface/enum/import）不参与断点/单步暂停，
@@ -617,7 +618,7 @@ void AcInterpreter::execBlock(const Block &block) {
                                     buildDebugSnapshot(stack, vars);
                                   });
       if (!cont) {
-        m_error = QStringLiteral("执行已取消");
+        m_error = QString::fromUtf8(CodeConstants::UiText::kExecutionCancelled);
         return;
       }
     }

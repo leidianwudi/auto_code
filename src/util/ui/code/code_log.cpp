@@ -21,6 +21,7 @@
 #include <QTextFragment>
 #include <QTime>
 
+#include "src/util/common/code_constants.h"
 #include "src/util/ui/component/aui_style.h"
 #include "src/util/ui/component/aui_menu.h"
 #include "src/util/ui/setting_store.h"
@@ -247,7 +248,7 @@ void CodeLog::contextMenuEvent(QContextMenuEvent *event) {
   copyAllAct->setEnabled(!document()->isEmpty());
 
   menu.addSeparator();
-  QAction *selectAllAct = menu.addAction(QStringLiteral("全选"), "select-all");
+  QAction *selectAllAct = menu.addAction(QString::fromUtf8(CodeConstants::UiText::kSelectAll), "select-all");
   selectAllAct->setShortcut(QKeySequence::SelectAll);
 
   menu.addSeparator();

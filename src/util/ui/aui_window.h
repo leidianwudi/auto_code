@@ -68,6 +68,20 @@ public:
   /// 主题切换后重绘 root 内所有 AC 程序图标（用当前主题色）
   static void refreshAppIcons(QWidget *root);
 
+  /// @brief 按当前主题重建标题栏：背景调色板、标题文字、菜单按钮/菜单样式、
+  /// 窗口控制按钮图标与 AC 图标。创建时固化的颜色统一在此刷新。
+  /// @param titleBar 标题栏容器（createTitleBar 的返回值）
+  static void refreshTitleBar(QWidget *titleBar);
+
+  /// @brief 按当前主题重建整个 Aui 窗口：窗口级样式表 + 全部标题栏。
+  /// 凡 setupFramelessWindow / setupFramelessDialog 创建的窗口都可直接调用，
+  /// 避免各窗口各自复制刷新逻辑而遗漏（游戏工作区曾因漏刷新残留旧主题颜色）。
+  /// 中心主题刷新（MainDevMgr::refreshTheme）会对所有带 auiFramelessWindow 标记的
+  /// 顶层窗口自动调用，新增窗口无需再自行连接 themeChanged。
+  /// @param window      顶层窗口
+  /// @param dialogStyle true 时同时叠加对话框样式表（QDialog）
+  static void refreshWindowTheme(QWidget *window, bool dialogStyle = false);
+
   /// 创建底部状态栏（状态文字 + QSizeGrip 可拖拽三角）
   /// @param parent 父控件
   /// @param text   初始状态文字（如 "就绪"）

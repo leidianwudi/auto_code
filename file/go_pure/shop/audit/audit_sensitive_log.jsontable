@@ -93,14 +93,13 @@
       },
       {
         "name": "reason",
-        "mysqlType": "varchar(512)",
-        "comment": "授权理由摘要",
+        "mysqlType": "mediumtext",
+        "comment": "授权或修改依据，资料修改时包含前后值",
         "title": "授权依据",
         "nullable": false,
         "unsigned": false,
         "isPrimary": false,
-        "isAutoInc": false,
-        "default": ""
+        "isAutoInc": false
       },
       {
         "name": "created_at",

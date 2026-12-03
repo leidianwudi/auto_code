@@ -24,6 +24,7 @@
 #include "console_output.h"
 #include "game_automation/capability/input/send_input.h"
 #include "game_types.h"
+#include "protocol_keys.h"
 #include "result_writer.h"
 
 namespace GameTest {
@@ -36,7 +37,7 @@ public:
     limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
     if (!m_job ||
         !SetInformationJobObject(m_job, JobObjectExtendedLimitInformation, &limits, sizeof(limits)))
-      throw Error(6, "capability", "Cannot create worker Job Object");
+      throw Error(ExitInternal, "capability", "Cannot create worker Job Object");
   }
   ~WorkerJob() {
     if (m_job) CloseHandle(m_job);
@@ -46,7 +47,7 @@ public:
     HANDLE process = OpenProcess(PROCESS_SET_QUOTA | PROCESS_TERMINATE, FALSE, DWORD(pid));
     const bool assigned = process && AssignProcessToJobObject(m_job, process);
     if (process) CloseHandle(process);
-    if (!assigned) throw Error(6, "capability", "Cannot assign worker to Job Object");
+    if (!assigned) throw Error(ExitInternal, "capability", "Cannot assign worker to Job Object");
   }
 
 private:
@@ -111,7 +112,7 @@ static QJsonObject attempt(const RunOptions &options, const CasePackage &package
   QFile events(QDir(directory).filePath("events.jsonl"));
   QFile diagnostics(QDir(directory).filePath("stderr.log"));
   if (!events.open(QIODevice::WriteOnly) || !diagnostics.open(QIODevice::WriteOnly))
-    throw Error(6, "protocol", "Cannot open attempt event/diagnostic logs");
+    throw Error(ExitInternal, "protocol", "Cannot open attempt event/diagnostic logs");
   const int hardLimit = package.timeout("attempt", 60000);
   const int grace = package.timeout("cancelGrace", 500);
   const int startup = package.timeout("startup", 10000);
@@ -119,11 +120,11 @@ static QJsonObject attempt(const RunOptions &options, const CasePackage &package
     WorkerJob job;
     process.start();
     if (!process.waitForStarted(startup))
-      throw Error(6, "worker_crash", "Worker failed to start: " + process.errorString());
+      throw Error(ExitInternal, "worker_crash", "Worker failed to start: " + process.errorString());
     job.attach(process.processId());
     writer.event(
-        "workerStarted",
-        {{"pid", process.processId()}, {"caseId", caseId}, {"resultDirectory", directory}});
+        Protocol::kWorkerStarted,
+        {{"pid", process.processId()}, {"caseId", caseId}, {Protocol::kResultDirectory, directory}});
     // 消费全部数据后才判断进程结束，保留崩溃前的最后一行及结果。
     while (true) {
       process.waitForReadyRead(10);
@@ -136,12 +137,12 @@ static QJsonObject attempt(const RunOptions &options, const CasePackage &package
                      std::min<DWORD>(available, sizeof(input)), &received, nullptr))
           parentControl.append(input, int(received));
         if (parentControl.size() > 65536)
-          throw Error(6, "protocol", "Parent control exceeds quota");
+          throw Error(ExitInternal, "protocol", "Parent control exceeds quota");
         qsizetype position = 0;
         while ((position = parentControl.indexOf('\n')) >= 0) {
           const auto message = QJsonDocument::fromJson(parentControl.left(position)).object();
           parentControl.remove(0, position + 1);
-          if (message["type"] == "cancel") cancelled = true;
+          if (message["type"] == Protocol::kCancel) cancelled = true;
         }
       }
       const auto errorBytes = process.readAllStandardError();
@@ -149,7 +150,7 @@ static QJsonObject attempt(const RunOptions &options, const CasePackage &package
       pending += process.readAllStandardOutput();
       qsizetype newline = 0;
       while ((newline = pending.indexOf('\n')) >= 0) {
-        if (newline > 65536) throw Error(6, "protocol", "Worker line exceeds quota");
+        if (newline > 65536) throw Error(ExitInternal, "protocol", "Worker line exceeds quota");
         const QByteArray line = pending.left(newline);
         pending.remove(0, newline + 1);
         QJsonParseError parse;
@@ -159,10 +160,10 @@ static QJsonObject attempt(const RunOptions &options, const CasePackage &package
         if (parse.error != QJsonParseError::NoError || !doc.isObject() ||
             event["protocolVersion"].toInt() != kProtocolVersion || event["runId"] != runId ||
             event["attemptId"] != attemptId || sequence <= lastSequence)
-          throw Error(6, "protocol", "Invalid worker event or identifiers");
+          throw Error(ExitInternal, "protocol", "Invalid worker event or identifiers");
         lastSequence = sequence;
         if (events.size() < 16 * 1024 * 1024) events.write(line + '\n');
-        if (event["type"] == "phase") {
+        if (event["type"] == Protocol::kPhase) {
           phaseName = event["name"].toString();
           if (event["state"] == "started")
             phaseDeadline =
@@ -175,7 +176,7 @@ static QJsonObject attempt(const RunOptions &options, const CasePackage &package
           }
         }
         if (event["type"] == "ready") {
-          if (started) throw Error(6, "protocol", "Duplicate ready event");
+          if (started) throw Error(ExitInternal, "protocol", "Duplicate ready event");
           started = true;
           control(process, {{"type", "start"}});
         } else if (event["type"] == "inputState") {
@@ -188,20 +189,20 @@ static QJsonObject attempt(const RunOptions &options, const CasePackage &package
           control(process, {{"type", "inputAck"}, {"ticket", event["ticket"]}});
         } else if (event["type"] == "result") {
           final = event;
-        } else if (event["type"] == "log" || event["type"] == "phase" ||
-                   event["type"] == "artifact" || event["type"] == "step" ||
-                   event["type"] == "observation") {
-          writer.event("worker", {{"event", event}});
+        } else if (event["type"] == Protocol::kLog || event["type"] == Protocol::kPhase ||
+                   event["type"] == Protocol::kArtifact || event["type"] == Protocol::kStep ||
+                   event["type"] == Protocol::kObservation) {
+          writer.event(Protocol::kWorker, {{"event", event}});
         }
       }
-      if (pending.size() > 65536) throw Error(6, "protocol", "Worker partial line exceeds quota");
+      if (pending.size() > 65536) throw Error(ExitInternal, "protocol", "Worker partial line exceeds quota");
       const bool expired = clock.elapsed() >= hardLimit ||
                            (!started && clock.elapsed() >= startup) ||
                            (phaseDeadline > 0 && clock.elapsed() >= phaseDeadline);
       if ((cancelled || expired) && cancelAt < 0) {
         forcedCode = expired ? 3 : 7;
         cancelAt = clock.elapsed();
-        control(process, {{"type", "cancel"}});
+        control(process, {{"type", Protocol::kCancel}});
       }
       if (process.state() == QProcess::NotRunning) break;
       if (cancelAt >= 0 && clock.elapsed() - cancelAt >= grace) {
@@ -253,9 +254,9 @@ static QJsonObject attempt(const RunOptions &options, const CasePackage &package
     if (phaseName == "teardown") final["cleanupFailure"] = failure;
   }
   final["gameId"] = package.gameId;
-  final["resultDirectory"] = directory;
+  final[Protocol::kResultDirectory] = directory;
   ResultWriter::save(QDir(directory).filePath("result.json"), final);
-  writer.event("attempt", final);
+  writer.event(Protocol::kAttempt, final);
   return final;
 }
 
@@ -274,7 +275,7 @@ static void htmlReport(const QString &path, const QJsonArray &results, int code)
       "<th>Status</th><th>Attempt</th><th>Failure / evidence</th><th>Result</th></tr>";
   for (const auto &value : results) {
     const auto result = value.toObject();
-    const QDir attemptDirectory(result["resultDirectory"].toString());
+    const QDir attemptDirectory(result[Protocol::kResultDirectory].toString());
     const QString relative = base.relativeFilePath(attemptDirectory.filePath("result.json"));
     QString evidence = result["failure"].toObject()["screenshot"].toString();
     if (evidence.isEmpty() && !result["artifacts"].toArray().isEmpty())
@@ -295,13 +296,13 @@ static void htmlReport(const QString &path, const QJsonArray &results, int code)
   QSaveFile file(path);
   const auto bytes = html.toUtf8();
   if (!file.open(QIODevice::WriteOnly) || file.write(bytes) != bytes.size() || !file.commit())
-    throw Error(6, "protocol", "Cannot write HTML report");
+    throw Error(ExitInternal, "protocol", "Cannot write HTML report");
 }
 
 int runSuite(const RunOptions &options, std::atomic_bool &cancelled) {
   const QStringList paths = CasePackage::discover(options.directory);
   if (qint64(paths.size()) * options.repeat > 10000)
-    throw Error(4, "package", "Suite exceeds 10000 scheduled cases");
+    throw Error(ExitPackage, "package", "Suite exceeds 10000 scheduled cases");
   const QString runId = QDateTime::currentDateTimeUtc().toString("yyyyMMddTHHmmsszzz") + "-" +
                         QUuid::createUuid().toString(QUuid::Id128).left(8);
   const QString root = QDir(options.output).absoluteFilePath(runId);
@@ -323,7 +324,7 @@ int runSuite(const RunOptions &options, std::atomic_bool &cancelled) {
       auto package = CasePackage::load(path);
       const QString identity = package.gameId + "." + package.id;
       if (identities.contains(identity.toCaseFolded()))
-        throw Error(4, "package", "Duplicate case identity: " + identity);
+        throw Error(ExitPackage, "package", "Duplicate case identity: " + identity);
       identities.insert(identity.toCaseFolded());
       loaded.append({package, path, {}});
     } catch (const Error &error) {
@@ -338,11 +339,11 @@ int runSuite(const RunOptions &options, std::atomic_bool &cancelled) {
         const QString attemptId = QString("%1-r%2-a1").arg(identity).arg(round);
         const QString directory = QDir(root).filePath(identity + "/" + attemptId);
         auto result = ResultWriter(runId, attemptId).result(identity, 1, 4, item.failure, 0);
-        result["resultDirectory"] = directory;
+        result[Protocol::kResultDirectory] = directory;
         result["packagePath"] = item.path;
         results.append(result);
         ResultWriter::save(QDir(directory).filePath("result.json"), result);
-        writer.event("attempt", result);
+        writer.event(Protocol::kAttempt, result);
         totalCode = aggregateCode(totalCode, 4);
         continue;
       }
@@ -353,7 +354,7 @@ int runSuite(const RunOptions &options, std::atomic_bool &cancelled) {
       if (live && !lease) {
         lease = std::make_unique<QLockFile>(leasePath());
         lease->setStaleLockTime(0);
-        if (!lease->tryLock()) throw Error(5, "environment", "Another runner owns this desktop");
+        if (!lease->tryLock()) throw Error(ExitEnvironment, "environment", "Another runner owns this desktop");
       }
       const int retries = package.manifest["retry"].toObject()["count"].toInt(0);
       for (int number = 1; number <= retries + 1; ++number) {
@@ -365,7 +366,7 @@ int runSuite(const RunOptions &options, std::atomic_bool &cancelled) {
           result = ResultWriter(runId, attemptId).result(caseId, number, code, {}, 0);
           if (!cancelled) result["status"] = "skipped";
           result["reason"] = !healthy ? "desktop_unhealthy" : "declared_skip";
-          result["resultDirectory"] = directory;
+          result[Protocol::kResultDirectory] = directory;
           ResultWriter::save(QDir(directory).filePath("result.json"), result);
         } else
           result = attempt(options, package, runId, attemptId, number, directory, false, cancelled);
@@ -440,17 +441,17 @@ int runSuite(const RunOptions &options, std::atomic_bool &cancelled) {
                       {"exitCode", totalCode},
                       {"status", statusFor(totalCode)},
                       {"attempts", results},
-                      {"resultDirectory", root},
+                      {Protocol::kResultDirectory, root},
                       {"flakyCases", flaky},
                       {"slowestSteps", slowSteps},
                       {"counts", counts},
                       {"stdout", consoleOutputStatistics()}};
   ResultWriter::save(QDir(root).filePath("summary.json"), summary);
   htmlReport(QDir(root).filePath("report.html"), results, totalCode);
-  writer.event("summary", {{"exitCode", totalCode},
+  writer.event(Protocol::kSummary, {{"exitCode", totalCode},
                            {"status", statusFor(totalCode)},
                            {"attemptCount", results.size()},
-                           {"resultDirectory", root},
+                           {Protocol::kResultDirectory, root},
                            {"summaryPath", QDir(root).filePath("summary.json")}});
   return totalCode;
 }

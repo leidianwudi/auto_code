@@ -22,13 +22,13 @@ inline const QString kApiAuthDataAcFile = QStringLiteral("api_auth_data.ac");
 
 /// 查询关系下拉 显示文本 ↔ 存储值（"普通"→"=" / "范围"→JsonVueStyle::kRange）
 inline QString queryRelTextToData(const QString &text) {
-  return text == QStringLiteral("范围") ? QString::fromLatin1(JsonVueStyle::kRange)
+  return text == QString::fromUtf8(CodeConstants::UiText::kRange) ? QString::fromLatin1(JsonVueStyle::kRange)
                                         : QStringLiteral("=");
 }
 
 inline QString queryRelDataToText(const QString &data) {
-  return data == QString::fromLatin1(JsonVueStyle::kRange) ? QStringLiteral("范围")
-                                                           : QStringLiteral("普通");
+  return data == QString::fromLatin1(JsonVueStyle::kRange) ? QString::fromUtf8(CodeConstants::UiText::kRange)
+                                                           : QString::fromUtf8(CodeConstants::UiText::kNormal);
 }
 
 /// 将 ColumnConfig 的所有配置存储到 QPushButton 的动态属性中
@@ -192,7 +192,7 @@ inline void appendEditStyleSummary(QStringList &parts, const ColumnConfig &col) 
       if (fmt == JsonVueStyle::kDatetime)
         parts << QString::fromUtf8(CodeConstants::UiText::kDatetimeFull);
       else if (fmt == JsonVueStyle::kDate)
-        parts << QStringLiteral("年月日");
+        parts << QString::fromUtf8(CodeConstants::UiText::kYearMonthDay);
       else if (fmt == JsonVueStyle::kMonth)
         parts << QString::fromUtf8(CodeConstants::UiText::kYearMonth);
       else if (fmt == JsonVueStyle::kYear)
@@ -345,7 +345,7 @@ inline QString queryConfigSummary(const QueryFieldConfig &q) {
       if (fmt == JsonVueStyle::kDatetime)
         parts << QString::fromUtf8(CodeConstants::UiText::kDatetimeFull);
       else if (fmt == JsonVueStyle::kDate)
-        parts << QStringLiteral("年月日");
+        parts << QString::fromUtf8(CodeConstants::UiText::kYearMonthDay);
       else if (fmt == JsonVueStyle::kMonth)
         parts << QString::fromUtf8(CodeConstants::UiText::kYearMonth);
       else if (fmt == JsonVueStyle::kYear)

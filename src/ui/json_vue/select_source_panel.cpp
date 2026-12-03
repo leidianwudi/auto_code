@@ -412,7 +412,7 @@ void SelectSourcePanel::fillSelectFields(QString *url, QString *valueField, QStr
 void SelectSourcePanel::onTest() {
   QString url = m_urlEdit->text().trimmed();
   if (url.isEmpty()) {
-    AuiMessageBox::show(this, QStringLiteral("提示"), QStringLiteral("请输入请求URL"));
+    AuiMessageBox::show(this, QString::fromUtf8(CodeConstants::UiText::kTip), QStringLiteral("请输入请求URL"));
     return;
   }
 

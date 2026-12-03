@@ -9,6 +9,7 @@
 #include <QJsonDocument>
 #include <QJsonParseError>
 
+#include "src/util/common/code_constants.h"
 #include "src/util/common/util_json.h"
 
 // ════════════════════════════════════════════════════════════
@@ -153,7 +154,7 @@ QList<TagItem> defaultTagItems() {
   QList<TagItem> items;
   TagItem off;
   off.value = QStringLiteral("0");
-  off.text = QStringLiteral("关闭");
+  off.text = QString::fromUtf8(CodeConstants::UiText::kClose);
   off.color = QString::fromLatin1(JsonVueColor::kInfo);
   items.append(off);
   TagItem on;

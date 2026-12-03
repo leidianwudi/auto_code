@@ -15,6 +15,7 @@
 #endif
 
 #include "game_automation/runner/game_types.h"
+#include "game_automation/runner/protocol_keys.h"
 #include "input/send_input.h"
 
 namespace GameTest {
@@ -35,16 +36,16 @@ void GameContext::initialize(const QString &imageOverride) {
   else if (source["type"] == "window")
     live = true;
   else if (source["type"] != "none")
-    throw Error(4, "package", "source.type must be none, image or window");
+    throw Error(ExitPackage, "package", "source.type must be none, image or window");
   if (live) {
     const auto info = screen.bind(package.manifest["target"].toObject());
     const auto guards = package.manifest["guards"].toObject();
     for (const auto &dimension : {"w", "h"})
       if (guards.contains(dimension) && guards[dimension].toInt() != info[dimension].toInt())
-        throw Error(5, "environment", "Client size does not match guard: " + QString(dimension));
+        throw Error(ExitEnvironment, "environment", "Client size does not match guard: " + QString(dimension));
     if (guards.contains("dpiScale") &&
         std::abs(guards["dpiScale"].toDouble() - info["dpiScale"].toDouble()) > 0.01)
-      throw Error(5, "environment", "DPI does not match configured profile");
+      throw Error(ExitEnvironment, "environment", "DPI does not match configured profile");
   }
   environment["profile"] = package.config.value("profile");
   if (!m_imagePath.isEmpty() || live) capture();
@@ -60,7 +61,7 @@ void GameContext::initialize(const QString &imageOverride) {
     }
     recordTiming("modelLoad", loadClock.nsecsElapsed() / 1e6);
     const int warmups = package.config.value("detector").toObject().value("warmupRuns").toInt(3);
-    if (warmups < 0 || warmups > 50) throw Error(4, "package", "warmupRuns must be 0..50");
+    if (warmups < 0 || warmups > 50) throw Error(ExitPackage, "package", "warmupRuns must be 0..50");
     for (int index = 0; index < (loaded ? warmups : 0); ++index) {
       checkpoint();
       m_detector->run(frame, {});
@@ -104,6 +105,7 @@ bool GameContext::reloadOffline(CasePackage value, const QString &image) {
   allowInput = false;
   frame = {};
   m_assets.clear();
+  m_patternKey.clear();
   m_cachedDetection = {};
   m_detectionKey.clear();
   phaseDeadline = timer.elapsed() + 30000;
@@ -113,13 +115,13 @@ bool GameContext::reloadOffline(CasePackage value, const QString &image) {
 
 void GameContext::checkpoint() const {
   if (timedOut || (phaseDeadline.load() > 0 && timer.elapsed() >= phaseDeadline.load()))
-    throw Error(3, "timeout", "Phase deadline reached");
-  if (cancelled) throw Error(7, "cancelled", "Execution cancelled");
+    throw Error(ExitTimeout, "timeout", "Phase deadline reached");
+  if (cancelled) throw Error(ExitCancelled, "cancelled", "Execution cancelled");
 }
 
 void GameContext::pause(int milliseconds) {
   if (milliseconds < 0 || milliseconds > 3600000)
-    throw Error(2, "script", "Wait must be within 0..3600000 ms");
+    throw Error(ExitScript, "script", "Wait must be within 0..3600000 ms");
   const auto end = timer.elapsed() + milliseconds;
   do {
     checkpoint();
@@ -140,13 +142,13 @@ QJsonObject GameContext::capture() {
   else if (!m_imagePath.isEmpty())
     frame = DesktopCapture::readImage(m_imagePath);
   else
-    throw Error(5, "environment", "Case has no image source");
+    throw Error(ExitEnvironment, "environment", "Case has no image source");
   frame.id = frame.updated || previousId == 0 ? ++m_frameCounter : previousId;
   frame.capturedAt = frame.updated || previousId == 0 ? timer.elapsed() : previousTime;
   const auto calibration = package.config.value("calibration").toObject();
   if ((!calibration.isEmpty() && calibration.value("width").toInt() != frame.width) ||
       (!calibration.isEmpty() && calibration.value("height").toInt() != frame.height))
-    throw Error(5, "environment", "Frame dimensions differ from annotated calibration");
+    throw Error(ExitEnvironment, "environment", "Frame dimensions differ from annotated calibration");
   recordTiming("capture", clock.nsecsElapsed() / 1e6);
   return {{"frameId", frame.id},      {"w", frame.width},
           {"h", frame.height},        {"capturedAt", frame.capturedAt},
@@ -155,74 +157,122 @@ QJsonObject GameContext::capture() {
 
 QJsonObject GameContext::findTemplate(const QJsonObject &args, bool all) {
   checkpoint();
-  if (frame.bgra.isEmpty()) throw Error(2, "script", "capture is required before matching");
+  if (frame.bgra.isEmpty()) throw Error(ExitScript, "script", "capture is required before matching");
 #ifndef GAME_WITH_VISION
   Q_UNUSED(args);
   Q_UNUSED(all);
-  throw Error(5, "environment", "Vision backend is not included in this build");
+  throw Error(ExitEnvironment, "environment", "Vision backend is not included in this build");
 #else
   QElapsedTimer clock;
   clock.start();
   const QString name = args["name"].toString();
   const auto templates = package.config["templates"].toObject();
-  if (!templates.contains(name)) throw Error(2, "script", "Unknown template: " + name);
+  if (!templates.contains(name)) throw Error(ExitScript, "script", "Unknown template: " + name);
   const auto config = templates[name].toObject();
   const QString roiName = args["roi"].toString(config["roi"].toString());
   cv::Rect region(0, 0, frame.width, frame.height);
   if (!roiName.isEmpty()) {
     const auto rois = package.config["rois"].toObject();
-    if (!rois.contains(roiName)) throw Error(2, "script", "Unknown ROI: " + roiName);
+    if (!rois.contains(roiName)) throw Error(ExitScript, "script", "Unknown ROI: " + roiName);
     const auto roi = rois[roiName].toObject();
     region = {roi["x"].toInt(), roi["y"].toInt(), roi["w"].toInt(), roi["h"].toInt()};
   }
   if (region.width <= 0 || region.height <= 0 || region.x < 0 || region.y < 0 ||
       region.x + region.width > frame.width || region.y + region.height > frame.height)
-    throw Error(4, "package", "ROI is outside client image");
+    throw Error(ExitPackage, "package", "ROI is outside client image");
   Frame asset = m_assets.image(package.resolve(config["path"].toString()));
+  // 待搜索尺度：显式 scales 数组（0.1..4，最多 16 档）或单一 scale 参数。
+  // 多尺度用于分辨率适配的兜底搜索，取全档最高分；findAll 仅支持单尺度。
+  QVector<double> scales;
+  if (args.contains("scales")) {
+    if (all) throw Error(ExitScript, "script", "scales applies to single-match search; findAll uses scale");
+    const auto requested = args["scales"].toArray();
+    if (requested.isEmpty() || requested.size() > 16)
+      throw Error(ExitScript, "script", "scales must contain 1..16 values");
+    for (const auto &value : requested) {
+      const double scale = value.toDouble();
+      if (!std::isfinite(scale) || scale < 0.1 || scale > 4)
+        throw Error(ExitScript, "script", "scales must be within 0.1..4");
+      scales.append(scale);
+    }
+  } else {
+    const double scale = args["scale"].toDouble(config["scale"].toDouble(1));
+    if (!std::isfinite(scale) || scale < 0.1 || scale > 4)
+      throw Error(ExitScript, "script", "Template scale must be within 0.1..4");
+    scales.append(scale);
+  }
+  const double threshold = args["threshold"].toDouble(config["threshold"].toDouble(0.9));
+  if (threshold < 0 || threshold > 1) throw Error(ExitScript, "script", "threshold must be 0..1");
   cv::Mat image(frame.height, frame.width, CV_8UC4, frame.bgra.data());
   cv::Mat target(asset.height, asset.width, CV_8UC4, asset.bgra.data());
-  cv::Mat gray, pattern;
-  cv::cvtColor(image(region), gray, cv::COLOR_BGRA2GRAY);
-  cv::cvtColor(target, pattern, cv::COLOR_BGRA2GRAY);
-  const double scale = args["scale"].toDouble(config["scale"].toDouble(1));
-  if (!std::isfinite(scale) || scale < 0.1 || scale > 4)
-    throw Error(2, "script", "Template scale must be within 0.1..4");
-  if (scale != 1) cv::resize(pattern, pattern, {}, scale, scale, cv::INTER_AREA);
-  if (pattern.cols > gray.cols || pattern.rows > gray.rows)
-    throw Error(4, "package", "Template is larger than ROI");
-  cv::Scalar mean, deviation;
-  cv::meanStdDev(pattern, mean, deviation);
-  if (deviation[0] < 0.01) throw Error(4, "package", "Constant templates are unsupported");
-  cv::Mat scores;
-  cv::matchTemplate(gray, pattern, scores, cv::TM_CCOEFF_NORMED);
-  const double threshold = args["threshold"].toDouble(config["threshold"].toDouble(0.9));
-  if (threshold < 0 || threshold > 1) throw Error(2, "script", "threshold must be 0..1");
+  cv::cvtColor(image(region), m_templateGray, cv::COLOR_BGRA2GRAY);
   const int limit = all ? std::clamp(args["maxCount"].toInt(20), 1, 50) : 1;
   QJsonArray items;
   double best = 0;
-  for (int index = 0; index < limit; ++index) {
-    checkpoint();
-    double score = 0;
-    cv::Point point;
-    cv::minMaxLoc(scores, nullptr, &score, nullptr, &point);
-    if (index == 0) best = score;
-    if (score < threshold) break;
-    items.append(QJsonObject{{"x", point.x + region.x},
-                             {"y", point.y + region.y},
-                             {"w", pattern.cols},
-                             {"h", pattern.rows},
-                             {"conf", score}});
-    const cv::Rect suppress = cv::Rect(point.x - pattern.cols / 2, point.y - pattern.rows / 2,
-                                       pattern.cols, pattern.rows) &
-                              cv::Rect(0, 0, scores.cols, scores.rows);
-    scores(suppress).setTo(-1);
+  double bestScale = scales.first();
+  cv::Rect bestRect;
+  for (const double scale : scales) {
+    // pattern 逐尺度重建进复用缓冲；模板+尺度不变时复用常量校验结果。
+    cv::cvtColor(target, m_templatePattern, cv::COLOR_BGRA2GRAY);
+    if (scale != 1)
+      cv::resize(m_templatePattern, m_templatePattern, {}, scale, scale, cv::INTER_AREA);
+    if (m_templatePattern.cols > m_templateGray.cols ||
+        m_templatePattern.rows > m_templateGray.rows) {
+      if (scales.size() == 1) throw Error(ExitPackage, "package", "Template is larger than ROI");
+      continue;  // 多尺度扫描跳过放不下该模板的档位，其余尺度仍可命中
+    }
+    const QString patternKey = config["path"].toString() + "@" + QString::number(scale);
+    if (patternKey != m_patternKey) {
+      cv::Scalar mean, deviation;
+      cv::meanStdDev(m_templatePattern, mean, deviation);
+      if (deviation[0] < 0.01) throw Error(ExitPackage, "package", "Constant templates are unsupported");
+      m_patternKey = patternKey;
+    }
+    cv::matchTemplate(m_templateGray, m_templatePattern, m_templateScores, cv::TM_CCOEFF_NORMED);
+    if (all) {
+      for (int index = 0; index < limit && items.size() < limit; ++index) {
+        checkpoint();
+        double score = 0;
+        cv::Point point;
+        cv::minMaxLoc(m_templateScores, nullptr, &score, nullptr, &point);
+        if (items.isEmpty()) best = score;  // 原 findAll 语义：conf 报告首个（最高分）位置
+        if (score < threshold) break;
+        items.append(QJsonObject{{"x", point.x + region.x},
+                                 {"y", point.y + region.y},
+                                 {"w", m_templatePattern.cols},
+                                 {"h", m_templatePattern.rows},
+                                 {"conf", score}});
+        const cv::Rect suppress =
+            cv::Rect(point.x - m_templatePattern.cols / 2, point.y - m_templatePattern.rows / 2,
+                     m_templatePattern.cols, m_templatePattern.rows) &
+            cv::Rect(0, 0, m_templateScores.cols, m_templateScores.rows);
+        m_templateScores(suppress).setTo(-1);
+      }
+    } else {
+      checkpoint();
+      double score = 0;
+      cv::Point point;
+      cv::minMaxLoc(m_templateScores, nullptr, &score, nullptr, &point);
+      if (score > best) {
+        best = score;
+        bestScale = scale;
+        bestRect = {point.x, point.y, m_templatePattern.cols, m_templatePattern.rows};
+      }
+    }
   }
+  if (!all && best >= threshold)
+    items.append(QJsonObject{{"x", bestRect.x + region.x},
+                             {"y", bestRect.y + region.y},
+                             {"w", bestRect.width},
+                             {"h", bestRect.height},
+                             {"conf", best}});
   QJsonObject result{{"found", !items.isEmpty()},
                      {"items", items},
                      {"conf", best},
                      {"frameId", frame.id},
                      {"ageMs", timer.elapsed() - frame.capturedAt},
                      {"costMs", clock.nsecsElapsed() / 1e6}};
+  if (scales.size() > 1) result["scale"] = bestScale;
   if (!items.isEmpty()) {
     const auto first = items.first().toObject();
     for (auto it = first.begin(); it != first.end(); ++it) result[it.key()] = it.value();
@@ -235,12 +285,12 @@ QJsonObject GameContext::findTemplate(const QJsonObject &args, bool all) {
 QJsonObject GameContext::detect(const QJsonObject &args, bool cached) {
   checkpoint();
 #ifndef GAME_WITH_VISION
-  throw Error(5, "environment", "Vision backend is not included in this build");
+  throw Error(ExitEnvironment, "environment", "Vision backend is not included in this build");
 #else
-  if (frame.bgra.isEmpty()) throw Error(2, "script", "capture is required before detect");
+  if (frame.bgra.isEmpty()) throw Error(ExitScript, "script", "capture is required before detect");
   const qint64 maxAge = args["maxAgeMs"].toInt(250);
   if (maxAge < 0 || timer.elapsed() - frame.capturedAt > maxAge)
-    throw Error(2, "script", "Detection frame is stale; capture again");
+    throw Error(ExitScript, "script", "Detection frame is stale; capture again");
   QJsonObject key{{"frameId", frame.id}, {"args", args}, {"config", package.config["detector"]}};
   const QByteArray encoded = QJsonDocument(key).toJson(QJsonDocument::Compact);
   if (cached && encoded == m_detectionKey) {
@@ -267,8 +317,8 @@ QJsonObject GameContext::detect(const QJsonObject &args, bool cached) {
 }
 
 QString GameContext::evidence(const QString &tag) {
-  if (frame.bgra.isEmpty()) throw Error(2, "script", "No current frame for evidence");
-  if (++m_evidenceCount > 100) throw Error(6, "capability", "Evidence quota exceeded");
+  if (frame.bgra.isEmpty()) throw Error(ExitScript, "script", "No current frame for evidence");
+  if (++m_evidenceCount > 100) throw Error(ExitInternal, "capability", "Evidence quota exceeded");
   QString safe = tag;
   safe.replace(QRegularExpression("[^A-Za-z0-9_-]"), "_");
   safe = safe.left(64);
@@ -277,7 +327,7 @@ QString GameContext::evidence(const QString &tag) {
   DesktopCapture::saveImage(frame, QDir(output).filePath(relative));
   QJsonObject artifact{{"path", relative}, {"frameId", frame.id}, {"tag", tag.left(256)}};
   artifacts.append(artifact);
-  writer.event("artifact", artifact);
+  writer.event(Protocol::kArtifact, artifact);
   return relative;
 }
 
@@ -290,11 +340,11 @@ void GameContext::acknowledge(qint64 ticket) {
 void GameContext::input(QJsonObject command) {
   checkpoint();
   if (!live || !allowInput)
-    throw Error(5, "environment", "Real input requires window source and --allow-input");
+    throw Error(ExitEnvironment, "environment", "Real input requires window source and --allow-input");
   NativeInput::validate(command);
   const auto window = screen.windowInfo(true);
   if (window["w"].toInt() != frame.width || window["h"].toInt() != frame.height)
-    throw Error(5, "environment", "Client size changed since observation; input stopped");
+    throw Error(ExitEnvironment, "environment", "Client size changed since observation; input stopped");
   const QString device = command["device"].toString();
   const bool stateful = device == "key" || device == "button";
   if (stateful && command["down"].toBool()) {
@@ -303,7 +353,7 @@ void GameContext::input(QJsonObject command) {
     std::unique_lock lock(m_ackMutex);
     if (!m_ackCondition.wait_for(lock, std::chrono::seconds(2),
                                  [&] { return m_ackTicket >= ticket; }))
-      throw Error(6, "protocol", "Input ledger acknowledgement timed out");
+      throw Error(ExitInternal, "protocol", "Input ledger acknowledgement timed out");
     m_pressed[NativeInput::stateKey(command)] = command;
   }
   screen.windowInfo(true);

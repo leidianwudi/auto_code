@@ -25,6 +25,7 @@
 
 #include "src/util/ui/component/aui_check_box.h"
 #include "json_vue_editor_helpers.h"
+#include "src/util/common/code_constants.h"
 #include "src/util/common/http_client.h"
 #include "src/util/common/util_json.h"
 #include "src/util/ui/component/aui_message_box.h"
@@ -103,7 +104,7 @@ void JsonVueEditor::onGenerate() {
 
   QString url = m_dataUrlEdit->text().trimmed();
   if (url.isEmpty()) {
-    AuiMessageBox::show(this, QStringLiteral("提示"), QStringLiteral("请输入生成数据URL"));
+    AuiMessageBox::show(this, QString::fromUtf8(CodeConstants::UiText::kTip), QStringLiteral("请输入生成数据URL"));
     return;
   }
 
@@ -112,7 +113,7 @@ void JsonVueEditor::onGenerate() {
   if (m_baseUrl.isEmpty()) {
     // baseUrl 为空时直接使用 url（必须为完整 URL）
     if (!url.startsWith(QStringLiteral("http://")) && !url.startsWith(QStringLiteral("https://"))) {
-      AuiMessageBox::show(this, QStringLiteral("提示"),
+      AuiMessageBox::show(this, QString::fromUtf8(CodeConstants::UiText::kTip),
                           QStringLiteral("baseUrl 为空时，URL 必须以 http:// 或 https:// 开头"));
       return;
     }
@@ -215,7 +216,7 @@ int JsonVueEditor::populateColumnsFromHttp(const QJsonDocument &doc, const QStri
   }
 
   if (listArr.isEmpty()) {
-    AuiMessageBox::show(this, QStringLiteral("提示"),
+    AuiMessageBox::show(this, QString::fromUtf8(CodeConstants::UiText::kTip),
                         QStringLiteral("返回数据中未找到 list 数组,可能数据库没有数据"));
     return -1;
   }
@@ -223,7 +224,7 @@ int JsonVueEditor::populateColumnsFromHttp(const QJsonDocument &doc, const QStri
   // 取第一行的列名
   QJsonObject firstRow = listArr.at(0).toObject();
   if (firstRow.isEmpty()) {
-    AuiMessageBox::show(this, QStringLiteral("提示"), QStringLiteral("返回数据第一行为空"));
+    AuiMessageBox::show(this, QString::fromUtf8(CodeConstants::UiText::kTip), QStringLiteral("返回数据第一行为空"));
     return -1;
   }
 

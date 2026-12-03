@@ -24,6 +24,7 @@
 #include "json_source_finder.h"
 #include "json_upload_model.h"
 #include "src/ui/common/domain_source_service.h"
+#include "src/util/common/code_constants.h"
 #include "src/util/ui/component/aui_tab_widget.h"
 #include "src/ui/json_vue/combobox_config_dialog.h"
 #include "src/ui/json_vue/json_vue_model.h"
@@ -467,7 +468,7 @@ void ViewFieldConfigDialog::buildDomainTab() {
   auto *domainSrcLay = new QHBoxLayout(m_domainSourceRow);
   domainSrcLay->setContentsMargins(0, 0, 0, 0);
   domainSrcLay->setSpacing(2);
-  domainSrcLay->addWidget(AuiButton::createHelpButton(QStringLiteral("数据源作用域"),
+  domainSrcLay->addWidget(AuiButton::createHelpButton(QString::fromUtf8(CodeConstants::UiText::kDataSourceScope),
                                                       jsonVueSourceScopeHelpText(),
                                                       m_domainSourceRow));
   m_domainSourceCombo = new AuiTreeCombo(tab);
@@ -555,7 +556,7 @@ void ViewFieldConfigDialog::setSearchRoot(const QString &dir) {
       }
     }
     for (const auto &u : cfg.uploads) {
-      const QString remark = u.remark.isEmpty() ? QStringLiteral("(未命名)") : u.remark;
+      const QString remark = u.remark.isEmpty() ? QString::fromUtf8(CodeConstants::UiText::kUnnamed) : u.remark;
       const QString text =
           QStringLiteral("%1 - %2（%3）").arg(remark, u.url, QFileInfo(uf).fileName());
       m_uploadSourceCombo->addItem(text, uf + QStringLiteral("#") + u.id);
@@ -744,7 +745,7 @@ void ViewFieldConfigDialog::updateDomainPreview() {
   if (!m_domainPreviewLabel) return;
   const QString ref = currentDomainRef();
   if (ref.isEmpty()) {
-    m_domainPreviewLabel->setText(QStringLiteral("（未选择数据源）"));
+    m_domainPreviewLabel->setText(QString::fromUtf8(CodeConstants::UiText::kNoDataSource));
     return;
   }
   const auto it = m_domainOptionCounts.constFind(ref);

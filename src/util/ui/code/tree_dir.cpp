@@ -1291,7 +1291,7 @@ void TreeDir::contextMenuEvent(QContextMenuEvent *event) {
     menu.addSeparator();
     QAction *newAct = menu.addAction(QString::fromUtf8(CodeConstants::UiText::kNew), "new");
     QAction *renameAct = menu.addAction(QStringLiteral("重命名"), "edit");
-    QAction *deleteAct = menu.addAction(QStringLiteral("删除"), "delete");
+    QAction *deleteAct = menu.addAction(QString::fromUtf8(CodeConstants::UiText::kDelete), "delete");
     // 项目标记：文件夹含 project.acproj 即项目根（数据源下拉框按项目过滤的依据）
     const QString dirPath = buildFolderPath(item, m_rootPath);
     const bool isProject = PathResolver::isProjectRoot(dirPath);
@@ -1348,7 +1348,7 @@ void TreeDir::contextMenuEvent(QContextMenuEvent *event) {
   QAction *showInExplorerAct = menu.addAction(QStringLiteral("在文件资源管理器中显示"), "folder");
   menu.addSeparator();
   QAction *renameAct = menu.addAction(QStringLiteral("重命名"), "edit");
-  QAction *deleteAct = menu.addAction(QStringLiteral("删除"), "delete");
+  QAction *deleteAct = menu.addAction(QString::fromUtf8(CodeConstants::UiText::kDelete), "delete");
   if (filePath.endsWith(AcFileSuffix::kAc, Qt::CaseInsensitive)) {
     menu.addSeparator();
     const bool startup = m_startupFiles.contains(filePath);

@@ -98,7 +98,58 @@ constexpr const char *kRemoveBreakpoint = "移除断点";       ///< 断点右�
 constexpr const char *kJsonParseError =
     "JSON 解析错误: %1";  ///< JSON 解析错误消息（%1 为解析错误说明）
 constexpr const char *kJsonParseErrorTitle = "JSON 解析错误";  ///< JSON 解析错误提示框标题
+
+// ── 跨文件高频通用文案（同一语义出现在多个模块的按钮/列头/提示）──
+constexpr const char *kTip = "提示";                              ///< 通用提示对话框标题
+constexpr const char *kMoveUp = "↑ 上移";                         ///< 行上移按钮
+constexpr const char *kMoveDown = "↓ 下移";                       ///< 行下移按钮
+constexpr const char *kUnnamed = "(未命名)";                      ///< 未命名占位
+constexpr const char *kDescription = "说明";                      ///< 说明列/标签
+constexpr const char *kDescriptionColon = "说明:";                ///< 说明标签（带冒号）
+constexpr const char *kNumber = "数字";                           ///< 字段类型：数字
+constexpr const char *kString = "字符串";                         ///< 字段类型：字符串
+constexpr const char *kType = "类型";                             ///< 类型列/标签
+constexpr const char *kNormal = "普通";                           ///< 查询关系：普通（非范围）
+constexpr const char *kRange = "范围";                            ///< 查询关系：范围
+constexpr const char *kPosition = "位置";                         ///< 位置列/标签
+constexpr const char *kTitle = "标题";                            ///< 标题列/标签
+constexpr const char *kName = "名称";                             ///< 名称列/标签
+constexpr const char *kDefault = "默认";                          ///< 默认值标签
+constexpr const char *kClose = "关闭";                            ///< 关闭按钮
+constexpr const char *kOutput = "输出";                           ///< 输出面板/列
+constexpr const char *kVariable = "变量";                         ///< 变量标签
+constexpr const char *kValueType = "值类型";                      ///< 值类型列
+constexpr const char *kActualValue = "实际值";                    ///< 实际值列
+constexpr const char *kDisplayText = "显示文本";                  ///< 显示文本列
+constexpr const char *kDataSourceScope = "数据源作用域";          ///< 数据源作用域标签
+constexpr const char *kNoDataSource = "（未选择数据源）";         ///< 未选择数据源占位
+constexpr const char *kSelectAll = "全选";                        ///< 全选命令
+constexpr const char *kSave = "保存";                             ///< 保存按钮/命令
+constexpr const char *kSaveFailed = "保存失败";                   ///< 保存失败标题
+constexpr const char *kOpenFileFailed = "无法打开文件: %1";       ///< 打开文件失败（%1 为路径）
+constexpr const char *kExecutionCancelled = "执行已取消";         ///< 脚本/调试取消提示
+constexpr const char *kYearMonthDay = "年月日";                   ///< 日期格式：年月日
 }  // namespace UiText
+
+// ──────────────────────────────────────────────────────────────
+//  控件对象名（objectName 与 QSS 选择器必须一致，集中定义防漂移）
+// ──────────────────────────────────────────────────────────────
+
+namespace ObjectNames {
+constexpr const char *kTitleBar = "AuiTitleBar";                  ///< 自定义标题栏容器
+constexpr const char *kTitleLabel = "AuiTitleLabel";              ///< 标题栏标题文字
+constexpr const char *kAppIcon = "AuiAppIcon";                    ///< AC 程序图标
+constexpr const char *kWindowFrame = "WindowFrame";               ///< 窗口外层 1px 边框
+constexpr const char *kFileMenuButton = "AuiFileMenuButton";      ///< 标题栏「文件」菜单按钮
+constexpr const char *kViewMenuButton = "AuiViewMenuButton";      ///< 标题栏「视图」菜单按钮
+constexpr const char *kHelpMenuButton = "AuiHelpMenuButton";      ///< 标题栏「帮助」菜单按钮
+constexpr const char *kGameWorkspaceButton = "AuiGameWorkspaceButton";  ///< 「工作区」菜单按钮
+constexpr const char *kMessageBoxDialog = "AuiMessageBoxDialog";  ///< 统一消息对话框（测试定位用）
+constexpr const char *kMessageBoxFirst = "AuiMsgFirst";           ///< 消息框首按钮
+constexpr const char *kMessageBoxSecond = "AuiMsgSecond";         ///< 消息框次按钮
+constexpr const char *kMessageBoxCancel = "AuiMsgCancel";         ///< 消息框取消按钮
+constexpr const char *kGameDiagnostics = "gameDiagnostics";       ///< 游戏工作区问题列表（测试定位用）
+}  // namespace ObjectNames
 
 // ──────────────────────────────────────────────────────────────
 //  快捷键定义

@@ -39,6 +39,7 @@
 #include "src/util/ui/component/aui_check_box.h"
 #include "src/util/ui/component/aui_combo_box.h"
 #include "src/util/ui/component/aui_config_dialog.h"
+#include "src/util/ui/component/aui_row_move.h"
 #include "src/util/ui/component/aui_style.h"
 #include "src/util/ui/component/aui_tab_widget.h"
 
@@ -174,7 +175,7 @@ QWidget *JsonVueEditor::buildMetaSection() {
   auto *row = new QHBoxLayout;
   row->setSpacing(kRowSpacing);
 
-  row->addWidget(new QLabel(QStringLiteral("说明:")));
+  row->addWidget(new QLabel(QString::fromUtf8(CodeConstants::UiText::kDescriptionColon)));
   m_descEdit = new QLineEdit(this);
   m_descEdit->setPlaceholderText(QStringLiteral("请输入界面说明"));
   m_descEdit->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);  // 窄面板可压缩
@@ -240,19 +241,17 @@ QWidget *JsonVueEditor::buildColumnsSection() {
   auto *btnRow = new QHBoxLayout;
   m_addColBtn = new QPushButton(QStringLiteral("+ 添加列"), this);
   m_removeColBtn = new QPushButton(QStringLiteral("- 删除列"), this);
-  m_moveUpBtn = new QPushButton(QStringLiteral("↑ 上移"), this);
-  m_moveDownBtn = new QPushButton(QStringLiteral("↓ 下移"), this);
+  auto *colMove = new AuiRowMoveButtons(this);
   btnRow->addWidget(m_addColBtn);
   btnRow->addWidget(m_removeColBtn);
-  btnRow->addWidget(m_moveUpBtn);
-  btnRow->addWidget(m_moveDownBtn);
+  btnRow->addWidget(colMove);
   btnRow->addStretch();
   layout->addLayout(btnRow);
 
   // 列配置表格
   m_columnTable = makeConfigTable(
       {{QStringLiteral("字段名"), QHeaderView::Interactive, 120},
-       {QStringLiteral("标题"), QHeaderView::Interactive, 120},
+       {QString::fromUtf8(CodeConstants::UiText::kTitle), QHeaderView::Interactive, 120},
        {QStringLiteral("列表列"), QHeaderView::Interactive, 70},
        {QStringLiteral("编辑字段"), QHeaderView::Interactive, 70},
        {QString::fromUtf8(CodeConstants::UiText::kConfig), QHeaderView::Stretch, 0}},
@@ -267,8 +266,16 @@ QWidget *JsonVueEditor::buildColumnsSection() {
   m_columnTable->installEventFilter(this);  // 拦截空格键：仅进入编辑，不输入空格
   layout->addWidget(m_columnTable);
 
-  connect(m_moveUpBtn, &QPushButton::clicked, this, &JsonVueEditor::onMoveUp);
-  connect(m_moveDownBtn, &QPushButton::clicked, this, &JsonVueEditor::onMoveDown);
+  colMove->bind(
+      m_columnTable,
+      [this](int from, int to) {
+        JsonVueConfig cfg = collectConfig();
+        if (from >= cfg.columns.size() || to >= cfg.columns.size()) return false;
+        cfg.columns.swapItemsAt(from, to);
+        loadConfig(cfg);
+        return true;
+      },
+      [this] { emit configChanged(); });
   connect(m_addColBtn, &QPushButton::clicked, this, &JsonVueEditor::onAddColumn);
   connect(m_removeColBtn, &QPushButton::clicked, this, &JsonVueEditor::onRemoveColumn);
 
@@ -284,12 +291,10 @@ QWidget *JsonVueEditor::buildQueryFieldsSection() {
   auto *btnRow = new QHBoxLayout;
   m_addQueryBtn = new QPushButton(QStringLiteral("+ 添加查询字段"), this);
   m_removeQueryBtn = new QPushButton(QStringLiteral("- 删除查询字段"), this);
-  m_queryMoveUpBtn = new QPushButton(QStringLiteral("↑ 上移"), this);
-  m_queryMoveDownBtn = new QPushButton(QStringLiteral("↓ 下移"), this);
+  auto *queryMove = new AuiRowMoveButtons(this);
   btnRow->addWidget(m_addQueryBtn);
   btnRow->addWidget(m_removeQueryBtn);
-  btnRow->addWidget(m_queryMoveUpBtn);
-  btnRow->addWidget(m_queryMoveDownBtn);
+  btnRow->addWidget(queryMove);
   btnRow->addStretch();
   layout->addLayout(btnRow);
 
@@ -302,8 +307,16 @@ QWidget *JsonVueEditor::buildQueryFieldsSection() {
       this, 60, 0, QAbstractItemView::SelectRows);
   layout->addWidget(m_queryTable);
 
-  connect(m_queryMoveUpBtn, &QPushButton::clicked, this, &JsonVueEditor::onQueryMoveUp);
-  connect(m_queryMoveDownBtn, &QPushButton::clicked, this, &JsonVueEditor::onQueryMoveDown);
+  queryMove->bind(
+      m_queryTable,
+      [this](int from, int to) {
+        JsonVueConfig cfg = collectConfig();
+        if (from >= cfg.queryFields.size() || to >= cfg.queryFields.size()) return false;
+        cfg.queryFields.swapItemsAt(from, to);
+        loadConfig(cfg);
+        return true;
+      },
+      [this] { emit configChanged(); });
   connect(m_addQueryBtn, &QPushButton::clicked, this, &JsonVueEditor::onAddQueryField);
   connect(m_removeQueryBtn, &QPushButton::clicked, this, &JsonVueEditor::onRemoveQueryField);
 
@@ -319,27 +332,33 @@ QWidget *JsonVueEditor::buildButtonsSection() {
   auto *btnRow = new QHBoxLayout;
   m_addButtonBtn = new QPushButton(QStringLiteral("+ 添加按钮"), this);
   m_removeButtonBtn = new QPushButton(QStringLiteral("- 删除按钮"), this);
-  m_buttonMoveUpBtn = new QPushButton(QStringLiteral("↑ 上移"), this);
-  m_buttonMoveDownBtn = new QPushButton(QStringLiteral("↓ 下移"), this);
+  auto *buttonMove = new AuiRowMoveButtons(this);
   btnRow->addWidget(m_addButtonBtn);
   btnRow->addWidget(m_removeButtonBtn);
-  btnRow->addWidget(m_buttonMoveUpBtn);
-  btnRow->addWidget(m_buttonMoveDownBtn);
+  btnRow->addWidget(buttonMove);
   btnRow->addStretch();
   layout->addLayout(btnRow);
 
   m_buttonTable = makeConfigTable(
       {{QStringLiteral("按钮文字"), QHeaderView::Interactive, 120},
        {QStringLiteral("动作标识"), QHeaderView::Interactive, 120},
-       {QStringLiteral("位置"), QHeaderView::Interactive, 80},
+       {QString::fromUtf8(CodeConstants::UiText::kPosition), QHeaderView::Interactive, 80},
        {QStringLiteral("行为类型"), QHeaderView::Interactive, 100},
        {QString::fromUtf8(CodeConstants::UiText::kConfig), QHeaderView::Stretch, 0}},
       this, 60, 0, QAbstractItemView::SelectRows);
   m_buttonTable->setEditTriggers(QAbstractItemView::NoEditTriggers);
   layout->addWidget(m_buttonTable);
 
-  connect(m_buttonMoveUpBtn, &QPushButton::clicked, this, &JsonVueEditor::onButtonMoveUp);
-  connect(m_buttonMoveDownBtn, &QPushButton::clicked, this, &JsonVueEditor::onButtonMoveDown);
+  buttonMove->bind(
+      m_buttonTable,
+      [this](int from, int to) {
+        if (from >= m_buttons.size() || to >= m_buttons.size()) return false;
+        m_buttons.swapItemsAt(from, to);
+        refreshButtonRow(from);
+        refreshButtonRow(to);
+        return true;
+      },
+      [this] { emit configChanged(); });
   connect(m_addButtonBtn, &QPushButton::clicked, this, &JsonVueEditor::onAddButton);
   connect(m_removeButtonBtn, &QPushButton::clicked, this, &JsonVueEditor::onRemoveButton);
 
@@ -497,7 +516,7 @@ void JsonVueEditor::loadConfig(const JsonVueConfig &config) {
     };
 
     auto *relCell = new AuiCellEditCombo(m_queryTable, QColRelation,
-                                         {QStringLiteral("普通"), QStringLiteral("范围")},
+                                         {QString::fromUtf8(CodeConstants::UiText::kNormal), QString::fromUtf8(CodeConstants::UiText::kRange)},
                                          m_queryTable, true);
     relCell->setText(queryRelDataToText(queryRelationToString(q.relation)));
     m_queryTable->setCellWidget(row, QColRelation, relCell);

@@ -12,6 +12,7 @@
 #include <thread>
 
 #include "game_types.h"
+#include "protocol_keys.h"
 
 namespace GameTest {
 namespace {
@@ -104,13 +105,13 @@ public:
   }
 
   void enqueue(QJsonObject event) {
-    const bool optional = event.value("type") == "worker";
+    const bool optional = event.value("type") == Protocol::kWorker;
     std::lock_guard lock(m_state->mutex);
     if (m_state->broken || m_state->abandon) {
       ++m_state->dropped;
       return;
     }
-    if (event.value("type") == "summary") event["stdout"] = statisticsLocked();
+    if (event.value("type") == Protocol::kSummary) event["stdout"] = statisticsLocked();
     QByteArray bytes = QJsonDocument(event).toJson(QJsonDocument::Compact) + '\n';
     if (optional && m_state->queuedBytes + bytes.size() > kQueueLimit) {
       ++m_state->dropped;
@@ -124,7 +125,7 @@ public:
       m_state->queuedBytes -= found->bytes.size();
       m_state->queue.erase(found);
       ++m_state->dropped;
-      if (event.value("type") == "summary") {
+      if (event.value("type") == Protocol::kSummary) {
         event["stdout"] = statisticsLocked();
         bytes = QJsonDocument(event).toJson(QJsonDocument::Compact) + '\n';
       }
@@ -164,13 +165,13 @@ QJsonObject consoleOutputStatistics() {
 }
 void publishConsoleEvent(const QJsonObject &event) {
   const auto bytes = QJsonDocument(event).toJson(QJsonDocument::Compact) + '\n';
-  if (bytes.size() > 64 * 1024 + 1) throw Error(6, "protocol", "Event exceeds 64 KiB");
+  if (bytes.size() > 64 * 1024 + 1) throw Error(ExitInternal, "protocol", "Event exceeds 64 KiB");
   if (g_output) {
     g_output->enqueue(event);
     return;
   }
   if (std::fwrite(bytes.constData(), 1, bytes.size(), stdout) != size_t(bytes.size()) ||
       std::fflush(stdout) != 0)
-    throw Error(6, "protocol", "Cannot write protocol event");
+    throw Error(ExitInternal, "protocol", "Cannot write protocol event");
 }
 }  // namespace GameTest

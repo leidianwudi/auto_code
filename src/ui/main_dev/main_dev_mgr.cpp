@@ -335,7 +335,7 @@ bool MainDevMgr::flushPendingChanges() {
   }
   updateSaveButtonState();
   if (!errors.isEmpty()) {
-    AuiMessageBox::show(m_ui, QStringLiteral("保存失败"), errors.join(QLatin1Char('\n')));
+    AuiMessageBox::show(m_ui, QString::fromUtf8(CodeConstants::UiText::kSaveFailed), errors.join(QLatin1Char('\n')));
   }
   return errors.isEmpty();
 }
@@ -386,7 +386,7 @@ bool MainDevMgr::confirmExit() {
       AuiMessageBox::question3(m_ui, QStringLiteral("未保存的修改"),
                                QStringLiteral("以下文件有未保存的修改：\n%1\n\n要保存这些修改吗？")
                                    .arg(dirty.join(QStringLiteral("、"))),
-                               QStringLiteral("保存"), QStringLiteral("不保存"));
+                               QString::fromUtf8(CodeConstants::UiText::kSave), QStringLiteral("不保存"));
   switch (ch) {
     case AuiMessageBox::Choice::kFirst: {
       const bool editorsSaved = saveAllEditors();

@@ -186,8 +186,9 @@ QString AuiStyle::mainStyleSheet() {
              // 不在全局样式表里固定成文字色，避免覆盖调色板的高对比配色
              "QStatusBar { background: %1; color: %2; }"
              "QStatusBar::item { border: none; }"
-             "#WindowFrame { background: %1; border: 1px solid %4; }"
-             "#AuiTitleBar { background: %7; }"
+             // 对象名与 QSS 选择器共用 CodeConstants::ObjectNames，避免改名后选择器静默失效
+             "#%10 { background: %1; border: 1px solid %4; }"
+             "#%11 { background: %7; }"
              // 细窄滚动条：透明背景 + 半透明灰色滑块（深浅主题通用，类似 VS Code），无箭头
              "QScrollBar:vertical { background: transparent; width: 10px; margin: 0; border: none; "
              "}"
@@ -210,7 +211,9 @@ QString AuiStyle::mainStyleSheet() {
       .arg(background().name(), textColor().name(), hoverBackground().name(),
            borderDarkColor().name(), borderColor().name(), panelBackground().name(),
            titleBarBackground().name(), mutedTextColor().name(),
-           listSelectionBackground().name()) + menuStyleSheet();
+           listSelectionBackground().name())
+      .arg(CodeConstants::ObjectNames::kWindowFrame, CodeConstants::ObjectNames::kTitleBar) +
+      menuStyleSheet();
 }
 
 QString AuiStyle::dialogStyleSheet() {
@@ -480,7 +483,7 @@ void AuiStyle::ensureFusionTabBar(QTabBar *bar) {
 
 void AuiStyle::applyTitleLabelStyle(QLabel *label) {
   // 标记对象名，供主题切换时快速找到标题文字并重建颜色
-  label->setObjectName(QStringLiteral("AuiTitleLabel"));
+  label->setObjectName(CodeConstants::ObjectNames::kTitleLabel);
   label->setStyleSheet(QStringLiteral("color: %1; font-size: %2px; background: transparent;"
                                       "padding: 0px 2px;")
                            .arg(textColor().name(), QString::number(titleFontSize())));
@@ -499,7 +502,7 @@ void AuiStyle::applyTitleBarStyle(QWidget *titleBar) {
   // 用对象名 + 全局样式表控制标题栏背景，避免在标题栏上单独 setStyleSheet
   // （单独 setStyleSheet 会让 Qt 对标题栏及子控件启用 QStyleSheetStyle，
   //   可能干扰 QToolButton/QMenu 的文字颜色渲染）
-  titleBar->setObjectName(QStringLiteral("AuiTitleBar"));
+  titleBar->setObjectName(CodeConstants::ObjectNames::kTitleBar);
   titleBar->setAutoFillBackground(true);
   QPalette p = titleBar->palette();
   p.setColor(QPalette::Window, titleBarBackground());

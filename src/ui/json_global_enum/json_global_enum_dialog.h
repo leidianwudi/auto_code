@@ -45,10 +45,6 @@ private slots:
   void onAddOption();
   /// 删除选项
   void onRemoveOption();
-  /// 选项上移
-  void onOptionUp();
-  /// 选项下移
-  void onOptionDown();
 
 private:
   void setupUI();
@@ -57,16 +53,12 @@ private:
   QVector<JsonGlobalEnumOption> collectOptions(QString *error) const;
   /// 用选项填充表格
   void populateOptions(const QVector<JsonGlobalEnumOption> &options);
-  /// 交换表格两行（a、b 行号）
-  void swapRows(int a, int b);
 
   QLineEdit *m_nameEdit = nullptr;        ///< 枚举名称（如 is_enable）
   QLineEdit *m_remarkEdit = nullptr;      ///< 说明（备注）
   QTableWidget *m_optionTable = nullptr;  ///< 选项表格（键名/显示文本/实际值/类型）
   QPushButton *m_addOptionBtn = nullptr;
   QPushButton *m_removeOptionBtn = nullptr;
-  QPushButton *m_optionUpBtn = nullptr;
-  QPushButton *m_optionDownBtn = nullptr;
 
   QString m_id;  ///< 编辑时保留的 id（新增时为空）
 };

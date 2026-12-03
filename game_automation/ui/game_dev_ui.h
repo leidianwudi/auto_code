@@ -14,6 +14,8 @@ class QTreeWidget;
 class QPlainTextEdit;
 class QCheckBox;
 class QSplitter;
+class QLabel;
+class QWidget;
 class QCloseEvent;
 class QEventLoopLocker;
 class QTimer;
@@ -75,6 +77,10 @@ private:
   void exportSample();
   /// @brief 保留几何、分割比例和最近打开包，不串用 codegen 配置。
   void saveState();
+  /// @brief 状态栏文字（标题栏下方的 AuiWindow 状态条，替代 QMainWindow 原生状态栏）。
+  void showStatus(const QString &text);
+  /// @brief 应用主题样式（工具栏/日志面板），主题切换时重调。
+  void applyStyle();
 
   QTreeWidget *m_tree = nullptr;
   CodeEditor *m_editor = nullptr;
@@ -82,6 +88,8 @@ private:
   ImageAnnotator *m_preview = nullptr;
   QCheckBox *m_allowInput = nullptr;
   QSplitter *m_splitter = nullptr;
+  QWidget *m_titleBar = nullptr;
+  QLabel *m_statusLabel = nullptr;
   QProcess m_process;
   QProcess m_probe;
   QTimer *m_probeTimeout = nullptr;

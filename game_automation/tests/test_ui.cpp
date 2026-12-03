@@ -8,6 +8,7 @@
 #include <QJsonDocument>
 #include <QMessageBox>
 #include <QProcess>
+#include <QPushButton>
 #include <QSettings>
 #include <QTemporaryDir>
 #include <QThread>
@@ -20,6 +21,7 @@
 #include "game_automation/ui/annotation_draft.h"
 #include "game_automation/ui/game_dev_ui.h"
 #include "game_automation/ui/image_annotator.h"
+#include "src/util/common/code_constants.h"
 #include "src/util/ui/code/code_editor.h"
 #include "src/util/ui/setting_store.h"
 
@@ -76,7 +78,7 @@ int main(int argc, char **argv) {
   preview.setImage(image);
   if (preview.sceneRect().size() != QSizeF(640, 480)) return 3;
   const QString output = argc > 1 ? QString::fromLocal8Bit(argv[1]) : package.filePath("ui.png");
-  auto *diagnostics = window.findChild<QTreeWidget *>("gameDiagnostics");
+  auto *diagnostics = window.findChild<QTreeWidget *>(CodeConstants::ObjectNames::kGameDiagnostics);
   if (!diagnostics) return 6;
   auto *failure = new QTreeWidgetItem(diagnostics, {"failure", "main.ac:2"});
   failure->setData(0, Qt::UserRole, package.filePath("main.ac"));
@@ -104,10 +106,19 @@ int main(int argc, char **argv) {
   if (!label.open(QIODevice::WriteOnly | QIODevice::Truncate)) return 8;
   label.write("0 0.5 0.5 0.25 0.25");
   label.close();
+  // 界面弹窗已统一为 AuiMessageBox（QDialog 实现，objectName=AuiMessageBoxDialog）：
+  // Save/Discard/Cancel 分别对应 首按钮/次按钮/取消 的 objectName
   const auto answerNextDialog = [](QMessageBox::StandardButton answer) {
     QTimer::singleShot(0, qApp, [answer] {
+      const QString target =
+          answer == QMessageBox::Save    ? QString::fromUtf8(CodeConstants::ObjectNames::kMessageBoxFirst)
+          : answer == QMessageBox::Discard
+              ? QString::fromUtf8(CodeConstants::ObjectNames::kMessageBoxSecond)
+              : QString::fromUtf8(CodeConstants::ObjectNames::kMessageBoxCancel);
       for (auto *widget : QApplication::topLevelWidgets())
-        if (auto *box = qobject_cast<QMessageBox *>(widget)) box->done(answer);
+        if (widget->objectName() ==
+            QString::fromUtf8(CodeConstants::ObjectNames::kMessageBoxDialog))
+          if (auto *btn = widget->findChild<QPushButton *>(target)) btn->click();
     });
   };
   QString draftPath;
@@ -204,11 +215,13 @@ int main(int argc, char **argv) {
   auto *title = new QWidget(&host);
   auto *layout = new QHBoxLayout(title);
   auto *view = new QToolButton(title);
-  view->setObjectName("AuiViewMenuButton");
+  view->setObjectName(CodeConstants::ObjectNames::kViewMenuButton);
   layout->addWidget(view);
   host.setCentralWidget(title);
   GameTest::installGameWorkspace(&host, {});
-  if (!host.findChild<QToolButton *>("AuiGameWorkspaceButton") || host.menuWidget()) return 5;
+  if (!host.findChild<QToolButton *>(CodeConstants::ObjectNames::kGameWorkspaceButton) ||
+      host.menuWidget())
+    return 5;
   std::puts("game_ui_tests: script loading, coordinates and existing title menu preserved");
   editor->document()->setModified(false);
   window.close();

@@ -56,6 +56,7 @@ using namespace TableSchema;
 #include "src/ui/json_global_enum/json_global_enum_model.h"
 #include "src/ui/json_vue/button_config_dialog.h"
 #include "src/ui/json_vue/json_vue_model.h"
+#include "src/util/common/code_constants.h"
 #include "src/util/ui/component/aui_button.h"
 #include "src/util/ui/component/aui_cell_edit_combo.h"
 #include "src/util/ui/component/aui_cell_read_box.h"
@@ -64,6 +65,7 @@ using namespace TableSchema;
 #include "src/util/ui/component/aui_icon.h"
 #include "src/util/ui/component/aui_input_dialog.h"
 #include "src/util/ui/component/aui_message_box.h"
+#include "src/util/ui/component/aui_row_move.h"
 #include "src/util/ui/component/aui_splitter.h"
 #include "src/util/ui/component/aui_style.h"
 #include "src/util/ui/component/aui_tab_widget.h"
@@ -101,13 +103,13 @@ QStringList colTypePresets() {
 /// 查询模式下拉候选（显示文本 ↔ 配置值双向映射；下拉只显示文本，收集时转回值）
 QStringList queryModePresets() {
   return {QStringLiteral("不查询"), QStringLiteral("精确"), QStringLiteral("模糊"),
-          QStringLiteral("范围"),   QStringLiteral("仅接口")};
+          QString::fromUtf8(CodeConstants::UiText::kRange),   QStringLiteral("仅接口")};
 }
 
 QString queryModeData(const QString &display) {
   if (display == QStringLiteral("精确")) return QStringLiteral("eq");
   if (display == QStringLiteral("模糊")) return QStringLiteral("like");
-  if (display == QStringLiteral("范围")) return QStringLiteral("gap");
+  if (display == QString::fromUtf8(CodeConstants::UiText::kRange)) return QStringLiteral("gap");
   if (display == QStringLiteral("仅接口")) return QStringLiteral("api");
   return QStringLiteral("none");
 }
@@ -115,7 +117,7 @@ QString queryModeData(const QString &display) {
 QString queryModeDisplay(const QString &data) {
   if (data == QStringLiteral("eq")) return QStringLiteral("精确");
   if (data == QStringLiteral("like")) return QStringLiteral("模糊");
-  if (data == QStringLiteral("gap")) return QStringLiteral("范围");
+  if (data == QStringLiteral("gap")) return QString::fromUtf8(CodeConstants::UiText::kRange);
   if (data == QStringLiteral("api")) return QStringLiteral("仅接口");
   return QStringLiteral("不查询");
 }
@@ -321,13 +323,11 @@ void JsonTableDesigner::setupUI() {
   colHeader->addStretch();
   auto *addColBtn = makeCompactButton(QStringLiteral("+ 加列"), this);
   auto *delColBtn = makeCompactButton(QStringLiteral("- 删列"), this);
-  auto *upColBtn = makeCompactButton(QStringLiteral("↑ 上移"), this);
-  auto *downColBtn = makeCompactButton(QStringLiteral("↓ 下移"), this);
+  auto *colMove = new AuiRowMoveButtons(this);
   m_refreshFieldsBtn = makeCompactButton(QStringLiteral("从数据库刷新字段"), this);
   colHeader->addWidget(addColBtn);
   colHeader->addWidget(delColBtn);
-  colHeader->addWidget(upColBtn);
-  colHeader->addWidget(downColBtn);
+  colHeader->addWidget(colMove);
   colHeader->addSpacing(8);
   colHeader->addWidget(m_refreshFieldsBtn);
   fieldTab->addLayout(colHeader);
@@ -361,10 +361,8 @@ void JsonTableDesigner::setupUI() {
   auto *viewHeader = new QHBoxLayout;
   viewHeader->addWidget(new QLabel(QStringLiteral("字段呈现:"), this));
   viewHeader->addStretch();
-  auto *upViewBtn = makeCompactButton(QStringLiteral("↑ 上移"), this);
-  auto *downViewBtn = makeCompactButton(QStringLiteral("↓ 下移"), this);
-  viewHeader->addWidget(upViewBtn);
-  viewHeader->addWidget(downViewBtn);
+  auto *viewMove = new AuiRowMoveButtons(this);
+  viewHeader->addWidget(viewMove);
   // 三段式垂直分隔：字段呈现 / 默认排序 / 操作按钮 各占一段，
   // 拖动任意分隔条即可调整高度；短窗口下排序/按钮区不会被压到只剩一两行。
   auto *presentSplit = new AuiSplitter(Qt::Vertical, this);
@@ -381,9 +379,9 @@ void JsonTableDesigner::setupUI() {
   // 来源（数据库/联表/多语言/接口返回/临时请求）不单独占列：联表/多语言
   // 可从各自配置页看出，接口/临时字段的来源改为字段引用单元格的悬停提示。
   m_viewTable = makeConfigTable({{QStringLiteral("字段引用"), QHeaderView::Interactive, 170},
-                                 {QStringLiteral("标题"), QHeaderView::Interactive, 130},
+                                 {QString::fromUtf8(CodeConstants::UiText::kTitle), QHeaderView::Interactive, 130},
                                  {QStringLiteral("写入"), QHeaderView::Interactive, 56},
-                                 {QStringLiteral("输出"), QHeaderView::Interactive, 56},
+                                 {QString::fromUtf8(CodeConstants::UiText::kOutput), QHeaderView::Interactive, 56},
                                  {QStringLiteral("查询"), QHeaderView::Interactive, 88},
                                  {QStringLiteral("列表"), QHeaderView::Interactive, 56},
                                  {QStringLiteral("展示"), QHeaderView::Interactive, 56},
@@ -429,20 +427,23 @@ void JsonTableDesigner::setupUI() {
   sortHeader->addStretch();
   auto *addSortBtn = makeCompactButton(QStringLiteral("+ 加排序"), this);
   auto *delSortBtn = makeCompactButton(QStringLiteral("- 删排序"), this);
-  auto *upSortBtn = makeCompactButton(QStringLiteral("↑ 上移"), this);
-  auto *downSortBtn = makeCompactButton(QStringLiteral("↓ 下移"), this);
+  auto *sortMove = new AuiRowMoveButtons(this);
   sortHeader->addWidget(addSortBtn);
   sortHeader->addWidget(delSortBtn);
-  sortHeader->addWidget(upSortBtn);
-  sortHeader->addWidget(downSortBtn);
+  sortHeader->addWidget(sortMove);
   sortLay->addLayout(sortHeader);
-  connect(upSortBtn, &QPushButton::clicked, this, [this]() { moveSortRow(-1); });
-  connect(downSortBtn, &QPushButton::clicked, this, [this]() { moveSortRow(1); });
 
   m_sortTable = makeConfigTable({{QStringLiteral("排序列"), QHeaderView::Interactive, 140},
                                  {QStringLiteral("方向"), QHeaderView::Stretch, 0}},
                                 this, 60, 0, QAbstractItemView::SelectItems);
   sortLay->addWidget(m_sortTable, 1);
+  sortMove->bind(
+      m_sortTable,
+      [this](int from, int to) { return AuiRowMove::swapTableRows(m_sortTable, from, to); },
+      [this] {
+        if (!m_loading) emit configChanged();
+      },
+      0);
   // 排序列用常驻下拉（cellWidget，点右侧箭头展开、Alt+↓/F4 亦可），
   // 不走委托编辑：编辑器生命周期会让弹层连带销毁（双击后一闪即收）
 
@@ -455,17 +456,15 @@ void JsonTableDesigner::setupUI() {
   auto *addBtnBtn = makeCompactButton(QStringLiteral("+ 加按钮"), this);
   auto *copyBtnBtn = makeCompactButton(QStringLiteral("复制按钮"), this);
   auto *delBtnBtn = makeCompactButton(QStringLiteral("- 删按钮"), this);
-  auto *upBtnBtn = makeCompactButton(QStringLiteral("↑ 上移"), this);
-  auto *downBtnBtn = makeCompactButton(QStringLiteral("↓ 下移"), this);
+  auto *buttonMove = new AuiRowMoveButtons(this);
   btnHeader->addWidget(addBtnBtn);
   btnHeader->addWidget(copyBtnBtn);
   btnHeader->addWidget(delBtnBtn);
-  btnHeader->addWidget(upBtnBtn);
-  btnHeader->addWidget(downBtnBtn);
+  btnHeader->addWidget(buttonMove);
   btnLay->addLayout(btnHeader);
 
   m_buttonTable = makeConfigTable({{QStringLiteral("按钮文字"), QHeaderView::Interactive, 140},
-                                   {QStringLiteral("位置"), QHeaderView::Interactive, 80},
+                                   {QString::fromUtf8(CodeConstants::UiText::kPosition), QHeaderView::Interactive, 80},
                                    {QStringLiteral("行为"), QHeaderView::Interactive, 90},
                                    {QStringLiteral("显示"), QHeaderView::Interactive, 150},
                                    {QStringLiteral("动作"), QHeaderView::Stretch, 0}},
@@ -481,8 +480,25 @@ void JsonTableDesigner::setupUI() {
   connect(addBtnBtn, &QPushButton::clicked, this, &JsonTableDesigner::onAddButton);
   connect(copyBtnBtn, &QPushButton::clicked, this, &JsonTableDesigner::onCopyButton);
   connect(delBtnBtn, &QPushButton::clicked, this, &JsonTableDesigner::onRemoveButton);
-  connect(upBtnBtn, &QPushButton::clicked, this, [this]() { moveButtonRow(-1); });
-  connect(downBtnBtn, &QPushButton::clicked, this, [this]() { moveButtonRow(1); });
+  buttonMove->bind(
+      m_buttonTable,
+      [this](int from, int to) {
+        auto groups = buttonRowGroups();
+        if (from < 0 || to < 0 || from >= groups.size() || to >= groups.size()) return false;
+        // 按显示行整体移动：组内状态顺序不变，双状态组不会被拆散；交换后平铺回
+        // m_buttons（所有显示行覆盖全部下标，顺序即新顺序）
+        groups.swapItemsAt(from, to);
+        QVector<ButtonConfig> ordered;
+        ordered.reserve(m_buttons.size());
+        for (const auto &group : groups)
+          for (int index : group) ordered.append(m_buttons.at(index));
+        m_buttons = ordered;
+        fillButtons();  // 表格条目是摘要（真实数据在 m_buttons），整表重建最可靠
+        return true;
+      },
+      [this] {
+        if (!m_loading) emit configChanged();
+      });
   connect(m_buttonTable, &QTableWidget::cellDoubleClicked, this,
           [this](int row, int) { onEditButton(row); });
   fillButtons();
@@ -533,7 +549,7 @@ void JsonTableDesigner::setupUI() {
   m_genEditCheck = new QCheckBox(QStringLiteral("编辑"), this);
   m_genEditCheck->setToolTip(QStringLiteral("行操作列「编辑」图标（打开编辑弹窗修改）"));
   genRow->addWidget(m_genEditCheck);
-  m_genDeleteCheck = new QCheckBox(QStringLiteral("删除"), this);
+  m_genDeleteCheck = new QCheckBox(QString::fromUtf8(CodeConstants::UiText::kDelete), this);
   m_genDeleteCheck->setToolTip(
       QStringLiteral("行操作列「删除」图标 + 工具栏「删除」批量按钮（两者同一开关）"));
   genRow->addWidget(m_genDeleteCheck);
@@ -613,20 +629,16 @@ void JsonTableDesigner::setupUI() {
   joinHeader->addStretch();
   auto *addJoinBtn = makeCompactButton(QStringLiteral("+ 加联表"), this);
   auto *delJoinBtn = makeCompactButton(QStringLiteral("- 删联表"), this);
-  auto *upJoinBtn = makeCompactButton(QStringLiteral("↑ 上移"), this);
-  auto *downJoinBtn = makeCompactButton(QStringLiteral("↓ 下移"), this);
+  auto *joinMove = new AuiRowMoveButtons(this);
   joinHeader->addWidget(addJoinBtn);
   joinHeader->addWidget(delJoinBtn);
-  joinHeader->addWidget(upJoinBtn);
-  joinHeader->addWidget(downJoinBtn);
-  connect(upJoinBtn, &QPushButton::clicked, this, [this]() { moveJoinRow(-1); });
-  connect(downJoinBtn, &QPushButton::clicked, this, [this]() { moveJoinRow(1); });
+  joinHeader->addWidget(joinMove);
 
   // 联表声明独占「联表」页上半（索引已拆到独立页签；下半为输出字段主从表格）
   joinTab->addLayout(joinHeader);
 
   m_joinTable = makeConfigTable({{QStringLiteral("联表表"), QHeaderView::Interactive, 110},
-                                 {QStringLiteral("类型"), QHeaderView::Interactive, 76},
+                                 {QString::fromUtf8(CodeConstants::UiText::kType), QHeaderView::Interactive, 76},
                                  {QStringLiteral("主表列"), QHeaderView::Interactive, 100},
                                  {QStringLiteral("联表列"), QHeaderView::Interactive, 100}},
                                 this, 110, 0, QAbstractItemView::SelectRows);
@@ -637,6 +649,31 @@ void JsonTableDesigner::setupUI() {
                      "查询能力在「字段呈现」页的查询视图（精确/模糊）里按输出别名配置。\n"
                      "生成端产出 EnXxxView 视图 + querySpec 联表流水线"));
   joinTab->addWidget(m_joinTable);
+  joinMove->bind(
+      m_joinTable,
+      [this](int from, int to) {
+        if (!AuiRowMove::swapTableRows(m_joinTable, from, to)) return false;
+        // 联表行含 cellWidget（类型/输出字段下拉）：条目交换不动 cellWidget，
+        // 交换后按 m_joinDrafts 重建两行 + drafts 同步交换
+        syncJoinColsToDraft(from);
+        syncJoinColsToDraft(to);
+        m_joinDrafts.swapItemsAt(from, to);
+        for (int r : {from, to}) {
+          auto *tc =
+              dynamic_cast<AuiCellEditCombo *>(m_joinTable->cellWidget(r, JoinColType));
+          if (tc)
+            tc->setText(m_joinDrafts.at(r).type == QStringLiteral("INNER")
+                            ? QStringLiteral("INNER")
+                            : QStringLiteral("LEFT"));
+          // 联表表/ON 两列文本已随条目交换；联表列候选随目标表刷新
+          refreshJoinRowCandidates(r);
+        }
+        return true;
+      },
+      [this] {
+        if (!m_loading) emit configChanged();
+      },
+      JoinColTable);
 
   // ── 联表输出字段（主从联动，对齐表内枚举/多语言：选中上方声明行，下方编辑
   //    该声明的输出字段 + 显示标题；标题空 = 回退目标列注释/列名）──
@@ -708,12 +745,10 @@ void JsonTableDesigner::setupUI() {
   enumHeader->addStretch();
   auto *addEnumBtn = makeCompactButton(QStringLiteral("+ 加枚举"), this);
   auto *delEnumBtn = makeCompactButton(QStringLiteral("- 删枚举"), this);
-  auto *upEnumBtn = makeCompactButton(QStringLiteral("↑ 上移"), this);
-  auto *downEnumBtn = makeCompactButton(QStringLiteral("↓ 下移"), this);
+  auto *enumMove = new AuiRowMoveButtons(this);
   enumHeader->addWidget(addEnumBtn);
   enumHeader->addWidget(delEnumBtn);
-  enumHeader->addWidget(upEnumBtn);
-  enumHeader->addWidget(downEnumBtn);
+  enumHeader->addWidget(enumMove);
 
   // 上下两段可拖动：枚举主表 / 枚举选项
   auto *enumSplit = new AuiSplitter(Qt::Vertical, this);
@@ -724,10 +759,21 @@ void JsonTableDesigner::setupUI() {
   enumSplit->addWidget(enumLay->parentWidget());
 
   m_enumTable = makeConfigTable({{QStringLiteral("枚举列"), QHeaderView::Interactive, 150},
-                                 {QStringLiteral("说明"), QHeaderView::Stretch, 0}},
+                                 {QString::fromUtf8(CodeConstants::UiText::kDescription), QHeaderView::Stretch, 0}},
                                 this, 72, 0, QAbstractItemView::SelectRows);
   m_enumTable->setToolTip(QStringLiteral("枚举列需与字段表格中的列名一致（如 status）"));
   enumLay->addWidget(m_enumTable, 1);
+  enumMove->bind(
+      m_enumTable,
+      [this](int from, int to) {
+        syncEnumDrafts();  // 主表/选项表的当前编辑内容先落 draft（切行同款语义）
+        m_enums.swapItemsAt(from, to);
+        rebuildEnumMaster();  // 按新顺序重建主表（内部 m_enumSyncing 守卫）
+        return true;
+      },
+      [this] {
+        if (!m_loading) emit configChanged();
+      });
   // 枚举列候选（预设 = 字段表格列名）由 refreshColumnCandidates 遍历行刷新
   m_enumTable->verticalHeader()->setDefaultSectionSize(30);
 
@@ -736,14 +782,10 @@ void JsonTableDesigner::setupUI() {
   optHeader->addStretch();
   auto *addOptBtn = makeCompactButton(QStringLiteral("+ 加选项"), this);
   auto *delOptBtn = makeCompactButton(QStringLiteral("- 删选项"), this);
-  auto *upOptBtn = makeCompactButton(QStringLiteral("↑ 上移"), this);
-  auto *downOptBtn = makeCompactButton(QStringLiteral("↓ 下移"), this);
+  auto *optMove = new AuiRowMoveButtons(this);
   optHeader->addWidget(addOptBtn);
   optHeader->addWidget(delOptBtn);
-  optHeader->addWidget(upOptBtn);
-  optHeader->addWidget(downOptBtn);
-  connect(upOptBtn, &QPushButton::clicked, this, [this]() { moveEnumOptRow(-1); });
-  connect(downOptBtn, &QPushButton::clicked, this, [this]() { moveEnumOptRow(1); });
+  optHeader->addWidget(optMove);
   auto *optLay = makeSection(enumSplit);
   optLay->addLayout(optHeader);
   enumSplit->addWidget(optLay->parentWidget());
@@ -751,9 +793,24 @@ void JsonTableDesigner::setupUI() {
   m_enumOptTable = makeConfigTable({{QStringLiteral("成员名(key)"), QHeaderView::Interactive, 120},
                                     {QStringLiteral("说明(label)"), QHeaderView::Stretch, 0},
                                     {QStringLiteral("值(value)"), QHeaderView::Interactive, 90},
-                                    {QStringLiteral("值类型"), QHeaderView::Interactive, 96}},
+                                    {QString::fromUtf8(CodeConstants::UiText::kValueType), QHeaderView::Interactive, 96}},
                                    this, 100, 0, QAbstractItemView::SelectItems);
   optLay->addWidget(m_enumOptTable, 1);
+  optMove->bind(
+      m_enumOptTable,
+      [this](int from, int to) {
+        if (m_enumCurRow < 0 || m_enumCurRow >= m_enums.size()) return false;
+        syncEnumDrafts();  // 选项表的当前编辑内容先落 draft（切行同款语义）
+        auto &options = m_enums[m_enumCurRow].options;
+        if (from < 0 || to < 0 || from >= options.size() || to >= options.size()) return false;
+        options.swapItemsAt(from, to);
+        fillEnumOptions(m_enumCurRow);  // 按新顺序重建选项表（含值类型下拉）
+        return true;
+      },
+      [this] {
+        if (!m_loading) emit configChanged();
+      },
+      0);
   enumSplit->setStretchFactor(0, 1);
   enumSplit->setStretchFactor(1, 2);
   enumSplit->setSizes({160, 320});
@@ -910,8 +967,9 @@ void JsonTableDesigner::setupUI() {
   connect(m_refreshFieldsBtn, &QPushButton::clicked, this, &JsonTableDesigner::importFromDatabase);
   connect(addColBtn, &QPushButton::clicked, this, [this]() { addColumn(); });
   connect(delColBtn, &QPushButton::clicked, this, [this]() { deleteColumn(); });
-  connect(upColBtn, &QPushButton::clicked, this, [this]() { moveColumn(-1); });
-  connect(downColBtn, &QPushButton::clicked, this, [this]() { moveColumn(1); });
+  // 列顺序调整：整行搬运（setItem 触发 itemChanged → configChanged，无需额外广播）
+  colMove->bind(m_colsTable, [this](int from, int to) { return swapColumns(from, to); },
+                nullptr, ColColName);
   connect(addIdxBtn, &QPushButton::clicked, this, [this]() { appendIndexRow(); });
   connect(delIdxBtn, &QPushButton::clicked, this, [this]() {
     const int row = m_indexTable->currentRow();
@@ -949,8 +1007,11 @@ void JsonTableDesigner::setupUI() {
     }
   });
   // 联表行自动跟随「联表」页的输出字段（不再手动添加）；物理列行跟随字段表格
-  connect(upViewBtn, &QPushButton::clicked, this, [this]() { moveViewRow(-1); });
-  connect(downViewBtn, &QPushButton::clicked, this, [this]() { moveViewRow(1); });
+  viewMove->bind(m_viewTable, [this](int from, int to) { return swapViewRows(from, to); },
+                 [this] {
+                   if (!m_loading) emit configChanged();
+                 },
+                 UColRef);
   connect(addEnumBtn, &QPushButton::clicked, this, [this]() {
     syncEnumDrafts();
     JsonTableEnum e;
@@ -972,8 +1033,7 @@ void JsonTableDesigner::setupUI() {
     const int next = qMin(row, m_enumTable->rowCount() - 1);
     if (next >= 0) m_enumTable->selectRow(next);
   });
-  connect(upEnumBtn, &QPushButton::clicked, this, [this]() { moveEnumRow(-1); });
-  connect(downEnumBtn, &QPushButton::clicked, this, [this]() { moveEnumRow(1); });
+  // 枚举主表移动已在创建时绑定（交换 + 重建后由 AuiRowMoveButtons 选中目标行触发主从联动）
   connect(addOptBtn, &QPushButton::clicked, this, [this]() {
     if (m_enumCurRow < 0) return;
     appendEnumOptRow();
@@ -1023,6 +1083,13 @@ void JsonTableDesigner::setupUI() {
   m_validateLabel->setCursor(Qt::IBeamCursor);
   m_validateLabel->setContentsMargins(4, 0, 4, 0);
   layout->addWidget(m_validateLabel);
+  // 整体样式表固化构造时的主题色：主题切换后需用当前色重建（applyStyle 内部
+  // 已同步重建 AuiTabWidget 内容区样式），否则已打开的设计器在深色下残留浅色。
+  // 交叉校验标签的颜色也固化在样式表里，随主题一并重建
+  connect(&SettingStore::ins(), &SettingStore::themeChanged, this, [this]() {
+    applyStyle();
+    updateValidateStatus();
+  });
   applyStyle();
 }
 
@@ -1480,34 +1547,34 @@ void JsonTableDesigner::deleteColumn() {
   updateValidateStatus();
 }
 
-void JsonTableDesigner::moveColumn(int delta) {
-  const int row = m_colsTable->currentRow();
-  const int target = row + delta;
-  if (row < 0 || target < 0 || target >= m_colsTable->rowCount()) return;
-
-  // 整行搬运：先摘下条目，删行后按新位置插回（复选框状态随条目保留）
+bool JsonTableDesigner::swapColumns(int from, int to) {
+  if (from == to || from < 0 || to < 0 || from >= m_colsTable->rowCount() ||
+      to >= m_colsTable->rowCount())
+    return false;
+  // 整行搬运：先摘下条目，删行后按目标位置插回（复选框状态随条目保留）
   // 类型列的常驻下拉随 removeRow 销毁，搬完按保存的文本重新绑定
-  const QString typeText = cellText(row, ColColType);
+  const QString typeText = cellText(from, ColColType);
   QVector<QTableWidgetItem *> items(ColColCount);
-  for (int c = 0; c < ColColCount; ++c) items[c] = m_colsTable->takeItem(row, c);
-  m_colsTable->removeRow(row);
-  m_colsTable->insertRow(target);
-  for (int c = 0; c < ColColCount; ++c) m_colsTable->setItem(target, c, items[c]);
-  bindColTypeCombo(target, typeText);
-  m_colsTable->setCurrentCell(target, ColColName);
+  for (int c = 0; c < ColColCount; ++c) items[c] = m_colsTable->takeItem(from, c);
+  m_colsTable->removeRow(from);
+  m_colsTable->insertRow(to);
+  for (int c = 0; c < ColColCount; ++c) m_colsTable->setItem(to, c, items[c]);
+  bindColTypeCombo(to, typeText);
   refreshColumnCandidates();  // 行搬运不触发 itemChanged，显式刷新候选
+  return true;
 }
 
-/// @brief 字段呈现表格行上移/下移（delta=-1 上移，1 下移）
+/// @brief 字段呈现表格两行交换（from/to 相邻行）
 /// 查询模式值持久化在引用条目 +27，其余列（含只读的「字段引用」文本条目）
 /// 整行 takeItem 搬运（复选框/⚙/行内元数据随条目保留），全程块信号
-void JsonTableDesigner::moveViewRow(int delta) {
-  const int row = m_viewTable->currentRow();
-  const int target = row + delta;
-  if (row < 0 || target < 0 || target >= m_viewTable->rowCount()) return;
+/// @return 是否交换成功；选中目标行与广播由 AuiRowMoveButtons 统一完成
+bool JsonTableDesigner::swapViewRows(int from, int to) {
+  if (from == to || from < 0 || to < 0 || from >= m_viewTable->rowCount() ||
+      to >= m_viewTable->rowCount())
+    return false;
   // 交换全程块信号：逐列 setItem 触发的 itemChanged 会中途跑
   // refreshViewCfgSummary（把 i18n 行的「🌐 多语言」徽标覆盖成普通摘要）、
-  // 连发 configChanged；成功后由本函数末尾显式广播一次
+  // 连发 configChanged；成功后由调用方（组件）显式广播一次
   m_viewTable->blockSignals(true);
   for (int c = 0; c < UColCount; ++c) {
     if (c == UColQuery) {
@@ -1517,15 +1584,15 @@ void JsonTableDesigner::moveViewRow(int delta) {
     }
     // 含「字段引用」只读文本条目：整条 takeItem 搬运（文本+元数据一起走；
     // 引用列已无常驻下拉，旧版「item 与 indexWidget 冲突」不复存在）
-    QTableWidgetItem *it1 = m_viewTable->takeItem(row, c);
-    QTableWidgetItem *it2 = m_viewTable->takeItem(target, c);
-    m_viewTable->setItem(row, c, it2);
-    m_viewTable->setItem(target, c, it1);
+    QTableWidgetItem *it1 = m_viewTable->takeItem(from, c);
+    QTableWidgetItem *it2 = m_viewTable->takeItem(to, c);
+    m_viewTable->setItem(from, c, it2);
+    m_viewTable->setItem(to, c, it1);
   }
   m_viewTable->blockSignals(false);
   // 查询模式下拉固定在行位置（cellWidget 不随条目走），模式值已随引用条目
   // （+27）交换 → 按条目数据重置两行显示（i18n 行 +27 恒 none = 不查询）
-  for (int r : {row, target}) {
+  for (int r : {from, to}) {
     auto *mc = dynamic_cast<AuiCellEditCombo *>(m_viewTable->cellWidget(r, UColQuery));
     if (!mc) continue;
     const QString queryMode = m_viewTable->item(r, UColRef)
@@ -1535,7 +1602,7 @@ void JsonTableDesigner::moveViewRow(int delta) {
   }
   // 字段引用列只读文本框同样固定在行位置（cellWidget 不随条目走），条目已随
   // takeItem 交换 → 按条目文本重置两行显示
-  for (int r : {row, target}) {
+  for (int r : {from, to}) {
     auto *e = dynamic_cast<AuiCellReadBox *>(m_viewTable->cellWidget(r, UColRef));
     if (!e) continue;
     const auto *it = m_viewTable->item(r, UColRef);
@@ -1543,7 +1610,7 @@ void JsonTableDesigner::moveViewRow(int delta) {
   }
   // 标题列只读行（i18n / 联表）同样挂只读控件：交换后按每行的只读性校正
   //（只读 item 无 ItemIsEditable；cellWidget 固定行位，须移除/重建/同步文本）
-  for (int r : {row, target}) {
+  for (int r : {from, to}) {
     auto *titleIt = m_viewTable->item(r, UColTitle);
     const bool ro = titleIt && !titleIt->flags().testFlag(Qt::ItemIsEditable);
     auto *rb = dynamic_cast<AuiCellReadBox *>(m_viewTable->cellWidget(r, UColTitle));
@@ -1558,118 +1625,11 @@ void JsonTableDesigner::moveViewRow(int delta) {
       rb->setText(titleIt->text());
     }
   }
-  m_viewTable->setCurrentCell(target, UColRef);
-  if (!m_loading) emit configChanged();
-}
-
-// ════════════════════════════════════════════════════════════
-//  其余配置表行上移/下移（排序 / 操作按钮 / 联表 / 枚举选项）
-// ════════════════════════════════════════════════════════════
-
-/// @brief 通用两行整行交换：普通条目 takeItem 搬运；cellWidget 下拉逐列交换文本。
-/// 交换全程块信号（表格 model 信号 + 下拉自身信号），避免逐项触发 configChanged，
-/// 由调用方在成功后显式广播一次。可编辑下拉用 setEditText，固定项下拉按文本回选。
-bool JsonTableDesigner::swapConfigRows(QTableWidget *tw, int a, int b) {
-  if (!tw || a < 0 || b < 0 || a >= tw->rowCount() || b >= tw->rowCount() || a == b) {
-    return false;
-  }
-  tw->blockSignals(true);
-  for (int c = 0; c < tw->columnCount(); ++c) {
-    // 普通条目交换（widget 列取到的是 nullptr，setItem(nullptr) 等价清位）
-    QTableWidgetItem *ia = tw->takeItem(a, c);
-    QTableWidgetItem *ib = tw->takeItem(b, c);
-    tw->setItem(a, c, ib);
-    tw->setItem(b, c, ia);
-    // cellWidget 下拉交换当前文本（程序性 setText 不触发用户信号，无需块信号）
-    auto *wa = dynamic_cast<AuiCellEditCombo *>(tw->cellWidget(a, c));
-    auto *wb = dynamic_cast<AuiCellEditCombo *>(tw->cellWidget(b, c));
-    if (!wa || !wb) continue;
-    const QString ta = wa->text();
-    const QString tb = wb->text();
-    wa->setText(tb);
-    wb->setText(ta);
-  }
-  tw->blockSignals(false);
   return true;
 }
 
-void JsonTableDesigner::moveSortRow(int delta) {
-  const int row = m_sortTable->currentRow();
-  const int target = row + delta;
-  if (row < 0 || target < 0 || target >= m_sortTable->rowCount()) return;
-  if (swapConfigRows(m_sortTable, row, target)) {
-    m_sortTable->setCurrentCell(target, 0);
-    if (!m_loading) emit configChanged();
-  }
-}
-
-void JsonTableDesigner::moveJoinRow(int delta) {
-  const int row = m_joinTable->currentRow();
-  const int target = row + delta;
-  if (row < 0 || target < 0 || target >= m_joinTable->rowCount()) return;
-  if (swapConfigRows(m_joinTable, row, target)) {
-    // 联表行含 cellWidget（类型/输出字段下拉）：条目交换不动 cellWidget，
-    // 交换后按 m_joinDrafts 重建两行 + drafts 同步交换
-    syncJoinColsToDraft(row);
-    syncJoinColsToDraft(target);
-    m_joinDrafts.swapItemsAt(row, target);
-    // 类型下拉文本互换（cellWidget 固定在行位置）
-    for (int r : {row, target}) {
-      auto *tc = dynamic_cast<AuiCellEditCombo *>(m_joinTable->cellWidget(r, JoinColType));
-      if (tc) tc->setText(m_joinDrafts.at(r).type == QStringLiteral("INNER")
-                              ? QStringLiteral("INNER")
-                              : QStringLiteral("LEFT"));
-      // 联表表/ON 两列文本已随 swapConfigRows 互换；联表列候选随目标表刷新
-      refreshJoinRowCandidates(r);
-    }
-    m_joinTable->setCurrentCell(target, JoinColTable);
-    if (!m_loading) emit configChanged();
-  }
-}
-
-void JsonTableDesigner::moveButtonRow(int delta) {
-  auto groups = buttonRowGroups();
-  const int row = m_buttonTable->currentRow();
-  const int target = row + delta;
-  if (row < 0 || target < 0 || target >= groups.size()) return;
-  // 按显示行整体移动：组内状态顺序不变，双状态组不会被拆散；交换后平铺回
-  // m_buttons（所有显示行覆盖全部下标，顺序即新顺序）
-  groups.swapItemsAt(row, target);
-  QVector<ButtonConfig> ordered;
-  ordered.reserve(m_buttons.size());
-  for (const auto &g : groups) {
-    for (int idx : g) ordered.append(m_buttons.at(idx));
-  }
-  m_buttons = ordered;
-  fillButtons();  // 按钮表格条目是摘要（真实数据在 m_buttons），整表重建最可靠
-  m_buttonTable->selectRow(target);
-  if (!m_loading) emit configChanged();
-}
-
-/// @brief 表内枚举主表行上移/下移（delta=-1 上移，1 下移）
-void JsonTableDesigner::moveEnumRow(int delta) {
-  const int row = m_enumTable->currentRow();
-  const int target = row + delta;
-  if (row < 0 || target < 0 || target >= m_enumTable->rowCount()) return;
-  syncEnumDrafts();  // 主表/选项表的当前编辑内容先落 draft（切行同款语义）
-  m_enums.swapItemsAt(row, target);
-  rebuildEnumMaster();  // 按新顺序重建主表（内部 m_enumSyncing 守卫）
-  m_enumTable->selectRow(target);  // 触发主从联动：选项表跟随新选中枚举
-  if (!m_loading) emit configChanged();
-}
-
-void JsonTableDesigner::moveEnumOptRow(int delta) {
-  if (m_enumCurRow < 0 || m_enumCurRow >= m_enums.size()) return;
-  syncEnumDrafts();  // 选项表的当前编辑内容先落 draft（切行同款语义）
-  auto &opts = m_enums[m_enumCurRow].options;
-  const int row = m_enumOptTable->currentRow();
-  const int target = row + delta;
-  if (row < 0 || target < 0 || target >= opts.size()) return;
-  opts.swapItemsAt(row, target);
-  fillEnumOptions(m_enumCurRow);  // 按新顺序重建选项表（含值类型下拉）
-  m_enumOptTable->setCurrentCell(target, 0);
-  if (!m_loading) emit configChanged();
-}
+// 其余配置表（排序 / 操作按钮 / 联表 / 枚举主从表）的上移/下移动作
+// 已在各工具行创建处直接绑定到 AuiRowMoveButtons，不再保留单独的 moveXxx 实现。
 
 // ════════════════════════════════════════════════════════════
 //  索引表格
@@ -2767,7 +2727,7 @@ void JsonTableDesigner::editAppOutCols() {
   frame.contentLayout->addWidget(tip);
 
   auto *toolRow = new QHBoxLayout;
-  auto *allBtn = makeCompactButton(QStringLiteral("全选"), &dlg);
+  auto *allBtn = makeCompactButton(QString::fromUtf8(CodeConstants::UiText::kSelectAll), &dlg);
   auto *noneBtn = makeCompactButton(QStringLiteral("全不选"), &dlg);
   auto *summary = new QLabel(&dlg);
   toolRow->addWidget(allBtn);

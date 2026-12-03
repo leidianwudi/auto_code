@@ -71,7 +71,7 @@ DebugPanel::DebugPanel(QWidget *parent) : QWidget(parent) {
 
   m_stackTree = AuiTree::createListTree();
   m_stackTree->setColumnCount(2);
-  m_stackTree->setHeaderLabels({QStringLiteral("函数"), QStringLiteral("位置")});
+  m_stackTree->setHeaderLabels({QStringLiteral("函数"), QString::fromUtf8(CodeConstants::UiText::kPosition)});
   m_stackTree->setRootIsDecorated(false);
   m_stackTree->setColumnWidth(0, 150);
   m_stackTree->setColumnWidth(1, 90);
@@ -90,8 +90,8 @@ DebugPanel::DebugPanel(QWidget *parent) : QWidget(parent) {
 
   m_varTree = AuiTree::createListTree();
   m_varTree->setColumnCount(4);
-  m_varTree->setHeaderLabels({QStringLiteral("作用域"), QStringLiteral("名称"),
-                              QStringLiteral("值"), QStringLiteral("位置")});
+  m_varTree->setHeaderLabels({QStringLiteral("作用域"), QString::fromUtf8(CodeConstants::UiText::kName),
+                              QStringLiteral("值"), QString::fromUtf8(CodeConstants::UiText::kPosition)});
   m_varTree->setRootIsDecorated(true);  // 在最左侧显示展开/折叠箭头，点击箭头展开
   m_varTree->setColumnWidth(0, 50);
   m_varTree->setColumnWidth(1, 100);
@@ -99,7 +99,7 @@ DebugPanel::DebugPanel(QWidget *parent) : QWidget(parent) {
   m_varTree->setColumnWidth(3, 120);
   // 双击只定位，不展开/折叠（展开只能通过最左侧箭头）
   m_varTree->setExpandsOnDoubleClick(false);
-  tabs->addTab(m_varTree, QStringLiteral("变量"));
+  tabs->addTab(m_varTree, QString::fromUtf8(CodeConstants::UiText::kVariable));
 
   // 双击变量条目：打开对应文件并定位到变量声明行
   connect(m_varTree, &QTreeWidget::itemDoubleClicked, this, [this](QTreeWidgetItem *item, int) {

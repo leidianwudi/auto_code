@@ -53,10 +53,6 @@ private slots:
   void onAddEnum();
   /// 删除枚举
   void onRemoveEnum();
-  /// 上移选中枚举
-  void onMoveUp();
-  /// 下移选中枚举
-  void onMoveDown();
   /// 编辑选中枚举（配置按钮）
   void onEditEnum();
 
@@ -73,8 +69,6 @@ private:
   QTableWidget *m_table = nullptr;  ///< 枚举列表表格
   QPushButton *m_addBtn = nullptr;
   QPushButton *m_removeBtn = nullptr;
-  QPushButton *m_moveUpBtn = nullptr;
-  QPushButton *m_moveDownBtn = nullptr;
 
   QVector<JsonGlobalEnum> m_enums;  ///< 枚举数据（表格编辑态）
 

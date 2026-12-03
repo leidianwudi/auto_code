@@ -20,6 +20,7 @@
 #include "src/ui/json_vue/json_vue_editor.h"
 #include "src/ui/json_vue/json_vue_widget.h"
 #include "src/ui/schema_json/schema_json_widget.h"
+#include "src/util/common/code_constants.h"
 #include "src/util/ui/code/code_editor.h"
 #include "src/util/ui/code/code_find_bar.h"
 #include "src/util/ui/component/aui_message_box.h"
@@ -165,7 +166,7 @@ void MainDevMgr::onTabCloseRequested(int index) {
   if (QWidget *w = tabs->widget(index)) {
     CodeEditor *editor = editorFromWidget(w);
     if (editor && editor->document() && editor->document()->isModified()) {
-      if (!AuiMessageBox::confirm(m_ui, QStringLiteral("提示"),
+      if (!AuiMessageBox::confirm(m_ui, QString::fromUtf8(CodeConstants::UiText::kTip),
                                   QStringLiteral("代码未保存，您确定关闭吗？"))) {
         return;
       }

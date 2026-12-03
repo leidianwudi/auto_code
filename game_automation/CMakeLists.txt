@@ -61,6 +61,12 @@ target_link_libraries(game_desktop_fixture PRIVATE Qt6::Core user32 gdi32)
 target_compile_options(game_desktop_fixture PRIVATE /utf-8)
 set_target_properties(game_desktop_fixture PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/$<CONFIG>")
 
+# 纯函数回归（客户区裁剪、退出码聚合），无窗口、无桌面依赖。
+add_executable(game_framework_tests EXCLUDE_FROM_ALL tests/test_framework.cpp)
+target_link_libraries(game_framework_tests PRIVATE game_framework)
+target_compile_options(game_framework_tests PRIVATE /utf-8)
+set_target_properties(game_framework_tests PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/$<CONFIG>")
+
 if(AC_BUILD_IDE)
   add_library(ac_ui_game STATIC ui/annotation_draft.cpp ui/game_dev_ui.cpp ui/game_dev_ui.h
     ui/image_annotator.h ui/workspace_switch.cpp)

@@ -20,6 +20,7 @@
 #include "json_vue_editor.h"
 #include "json_vue_editor_helpers.h"
 #include "src/ui/common/domain_source_service.h"
+#include "src/util/common/code_constants.h"
 #include "src/util/ui/component/aui_button.h"
 #include "src/util/ui/component/aui_cell_edit_combo.h"
 #include "src/util/ui/component/aui_config_dialog.h"
@@ -207,7 +208,7 @@ void JsonVueEditor::onConfigureQuerySelect() {
                                    frame.contentWidget),
                         1);
     // 问号帮助：说明数据源候选的作用域规则（与字段设置面板共用文案）
-    labelRow->addWidget(AuiButton::createHelpButton(QStringLiteral("数据源作用域"),
+    labelRow->addWidget(AuiButton::createHelpButton(QString::fromUtf8(CodeConstants::UiText::kDataSourceScope),
                                                     jsonVueSourceScopeHelpText(),
                                                     frame.contentWidget));
     lay->addLayout(labelRow);
@@ -341,7 +342,7 @@ void JsonVueEditor::onRemoveButton() {
   if (row < 0) {
     return;
   }
-  if (!AuiMessageBox::confirm(this, QStringLiteral("确认删除"),
+  if (!AuiMessageBox::confirm(this, QString::fromUtf8(CodeConstants::UiText::kConfirmDelete),
                               QStringLiteral("确定要删除当前操作按钮吗？"))) {
     return;
   }
@@ -349,27 +350,6 @@ void JsonVueEditor::onRemoveButton() {
   if (row < m_buttons.size()) {
     m_buttons.removeAt(row);
   }
-  emit configChanged();
-}
-
-void JsonVueEditor::onButtonMoveUp() {
-  int row = m_buttonTable->currentRow();
-  if (row <= 0 || row >= m_buttons.size()) return;
-  m_buttons.swapItemsAt(row, row - 1);
-  refreshButtonRow(row - 1);
-  refreshButtonRow(row);
-  m_buttonTable->selectRow(row - 1);
-  emit configChanged();
-}
-
-void JsonVueEditor::onButtonMoveDown() {
-  int row = m_buttonTable->currentRow();
-  if (row < 0 || row >= m_buttonTable->rowCount() - 1) return;
-  if (row >= m_buttons.size() - 1) return;
-  m_buttons.swapItemsAt(row, row + 1);
-  refreshButtonRow(row);
-  refreshButtonRow(row + 1);
-  m_buttonTable->selectRow(row + 1);
   emit configChanged();
 }
 

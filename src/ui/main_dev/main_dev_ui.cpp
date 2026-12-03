@@ -112,7 +112,7 @@ void MainDevUi::setupTitleBar() {
   m_settingsAction = fileMenu->addAction(QStringLiteral("设置(&S)..."), "settings");
 
   auto *fileBtn = new AuiToolButton;
-  fileBtn->setObjectName("AuiFileMenuButton");
+  fileBtn->setObjectName(CodeConstants::ObjectNames::kFileMenuButton);
   fileBtn->setText(QStringLiteral("文件(&F)"));
   fileBtn->setPopupMode(QToolButton::InstantPopup);
   AuiStyle::applyMenuButtonStyle(fileBtn);
@@ -129,7 +129,7 @@ void MainDevUi::setupTitleBar() {
   m_closeAction->setShortcut(QKeySequence(QStringLiteral("Ctrl+W")));
 
   auto *viewBtn = new AuiToolButton;
-  viewBtn->setObjectName("AuiViewMenuButton");
+  viewBtn->setObjectName(CodeConstants::ObjectNames::kViewMenuButton);
   viewBtn->setText(QStringLiteral("视图(&V)"));
   viewBtn->setPopupMode(QToolButton::InstantPopup);
   AuiStyle::applyMenuButtonStyle(viewBtn);
@@ -145,7 +145,7 @@ void MainDevUi::setupTitleBar() {
   m_aboutAction = helpMenu->addAction(QStringLiteral("关于(&A)..."), "about");
 
   auto *helpBtn = new AuiToolButton;
-  helpBtn->setObjectName("AuiHelpMenuButton");
+  helpBtn->setObjectName(CodeConstants::ObjectNames::kHelpMenuButton);
   helpBtn->setText(QStringLiteral("帮助(&H)"));
   helpBtn->setPopupMode(QToolButton::InstantPopup);
   AuiStyle::applyMenuButtonStyle(helpBtn);
@@ -329,7 +329,7 @@ void MainDevUi::setupBottomPanel() {
   // BottomTabWidget 复用 AuiCodeTabBar 自绘样式（选中蓝色指示条/主题背景/文字），
   // 纯标签页不显示关闭按钮，始终高亮选中标签（VSCode 风格）。
   m_outputTabs = new BottomTabWidget;
-  m_outputTabs->addTab(m_outputPanel, QStringLiteral("输出"));
+  m_outputTabs->addTab(m_outputPanel, QString::fromUtf8(CodeConstants::UiText::kOutput));
   m_outputTabs->addTab(m_problemPanel, QStringLiteral("问题"));
 }
 
@@ -545,28 +545,9 @@ void MainDevUi::applyTabDimming(QTabWidget *active) {
 }
 
 void MainDevUi::refreshTitleBarStyle() {
-  if (!m_titleBar) return;
-  // 清除标题栏上可能残留的旧样式表（避免 QStyleSheetStyle 干扰子控件颜色）
-  m_titleBar->setStyleSheet(QString());
-  // 重新应用标题栏背景（调色板方式，不设样式表）
-  AuiStyle::applyTitleBarStyle(m_titleBar);
-  // 刷新标题文字样式
-  if (m_titleLabel) AuiStyle::applyTitleLabelStyle(m_titleLabel);
-  // 刷新菜单按钮（QToolButton）和弹出菜单（QMenu）的样式表 + 调色板，
-  // 确保主题切换后文字色随主题更新
-  for (QToolButton *btn : m_titleBar->findChildren<QToolButton *>()) {
-    AuiStyle::applyMenuButtonStyle(btn);
-  }
-  for (QMenu *menu : m_titleBar->findChildren<QMenu *>()) {
-    AuiStyle::applyMenuStyle(menu);
-  }
-  // 重绘标题栏控制按钮图标（最大化按钮自绘图标随主题变色）
-  AuiButton::refreshThemedButtons(m_titleBar);
-  // 重绘标题栏 AC 应用图标（背景/文字色随主题变色）
-  AuiWindow::refreshAppIcons(m_titleBar);
-  // 触发标题栏及所有子控件重绘（同步 repaint 确保主题切换即时生效）
-  m_titleBar->repaint();
-  for (QWidget *child : m_titleBar->findChildren<QWidget *>()) child->update();
+  // 统一实现集中在 AuiWindow::refreshTitleBar（标题栏背景/标题文字/菜单按钮/
+  // 窗口控制图标/AC 图标），主窗口不再单独维护一套，避免两处逻辑漂移。
+  AuiWindow::refreshTitleBar(m_titleBar);
 }
 
 // ══════════════════════════════════════════════════════════════

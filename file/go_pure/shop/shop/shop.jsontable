@@ -2,6 +2,13 @@
   table: {
     adminPkgComment: '商店管理端模块（CRUD）',
     adminQueryMode: 'read',
+    adminPage: {
+      customSave: true,
+      saveUrl: '/api/market/shop/profile',
+      keyField: 'id',
+      editFields: ['desc'],
+      notice: '仅编辑店铺名称、简介和管理员备注；名称及简介支持动态多语言，管理员备注仅后台可见。结算规则通过独立图标修改。',
+    },
     appAuth: 'public',
     appOutCols: [
       'id',
@@ -192,6 +199,8 @@
       {
         label: '店铺图标',
         ref: 'logo_img',
+        writable: false,
+        editEditable: false,
       },
       {
         editEditable: false,
@@ -203,6 +212,8 @@
         label: '星级',
         ref: 'level',
         widget: 'number',
+        writable: false,
+        editEditable: false,
       },
       {
         editEditable: false,
@@ -231,19 +242,27 @@
       {
         label: '是否开店',
         ref: 'is_open',
+        writable: false,
+        editEditable: false,
       },
       {
         label: '店铺状态',
         ref: 'status',
+        writable: false,
+        editEditable: false,
       },
       {
         label: '启用状态',
         ref: 'enable',
         widget: 'boolean',
+        writable: false,
+        editEditable: false,
       },
       {
         label: '店铺ID',
         ref: 'id',
+        writable: false,
+        editEditable: false,
       },
       {
         editEditable: false,
@@ -261,10 +280,15 @@
         label: '备注',
         ref: 'desc',
         widget: 'textarea',
+        maxlength: 512,
+        writable: true,
+        editEditable: true,
       },
       {
         label: '结算等待（天）',
         ref: 'settlement_days',
+        writable: false,
+        editEditable: false,
       },
     ],
     enums: [
@@ -346,7 +370,7 @@
     genAdd: false,
     genCache: true,
     genDelete: false,
-    genEdit: false,
+    genEdit: true,
     i18n: {
       defaultLang: 'zh',
       extKey: 'ext_id',

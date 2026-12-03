@@ -226,6 +226,12 @@
             valueType: 'string',
           },
           {
+            key: 'shop',
+            label: '商店',
+            value: 'shop',
+            valueType: 'string',
+          },
+          {
             key: 'other',
             label: '其他',
             value: 'other',

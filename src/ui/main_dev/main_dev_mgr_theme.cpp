@@ -19,8 +19,8 @@
 #include "src/ui/json_vue/json_vue_editor.h"
 #include "src/ui/json_vue/json_vue_widget.h"
 #include "src/ui/schema_json/schema_json_widget.h"
+#include "src/util/ui/aui_window.h"
 #include "src/util/ui/code/code_editor.h"
-#include "src/util/ui/component/aui_button.h"
 #include "src/util/ui/component/aui_style.h"
 #include "src/util/ui/setting_store.h"
 
@@ -63,30 +63,23 @@ void MainDevMgr::refreshTheme() {
     }
   }
 
-  // ── 刷新所有打开的顶层窗口（主窗口 + 对话框），保证文字随主题变色 ──
+  // ── 刷新所有打开的顶层窗口（主窗口 + 对话框 + 其他 Aui 窗口），保证文字随主题变色 ──
   // 背景色由全局调色板自动变化，但文字控件（QLabel/QPushButton）若持有创建时
   // 固化的样式表，深色下仍是浅色主题的深色文字而看不清，这里统一用当前文字色重建。
   const QWidgetList toplevels = qApp->topLevelWidgets();
   for (QWidget *w : toplevels) {
     // 对话框重建窗口级样式表与标题栏
     if (auto *dlg = qobject_cast<QDialog *>(w)) {
-      dlg->setStyleSheet(AuiStyle::mainStyleSheet() + AuiStyle::dialogStyleSheet());
-      const auto bars = dlg->findChildren<QWidget *>(QStringLiteral("AuiTitleBar"));
-      for (QWidget *tb : bars) {
-        AuiStyle::applyTitleBarStyle(tb);
-        tb->update();
-        for (QWidget *child : tb->findChildren<QWidget *>()) child->update();
-      }
-      // 刷新标题文字（如「设置」）颜色
-      if (QLabel *tl = dlg->findChild<QLabel *>(QStringLiteral("AuiTitleLabel")))
-        AuiStyle::applyTitleLabelStyle(tl);
-      // 重建对话框标准按钮样式 + 标题栏控制按钮图标
-      AuiButton::refreshThemedButtons(dlg);
+      AuiWindow::refreshWindowTheme(dlg, true);
+    } else if (w != m_ui && w->property("auiFramelessWindow").toBool()) {
+      // 其他顶层 Aui 窗口（如游戏工作区）：setupFramelessWindow 时固化的窗口级
+      // 样式表优先级高于 qApp 级，不重建就会在切主题后残留旧色（整个标题栏不跟随）。
+      AuiWindow::refreshWindowTheme(w);
     }
     // 重建无专门样式表的普通 QLabel 文字色（标题文字与有自定义样式的标签除外），
     // 用 auiAutoLabel 属性标记，使每次切换主题都用当前文字色重建、不固化旧色
     for (QLabel *l : w->findChildren<QLabel *>()) {
-      if (l->objectName() == QStringLiteral("AuiTitleLabel")) continue;
+      if (l->objectName() == QString::fromUtf8(CodeConstants::ObjectNames::kTitleLabel)) continue;
       if (l->styleSheet().isEmpty() || l->property("auiAutoLabel").toBool()) {
         l->setProperty("auiAutoLabel", true);
         l->setStyleSheet(QStringLiteral("color: %1;").arg(AuiStyle::textColor().name()));

@@ -21,6 +21,7 @@
 #include "src/util/common/code_constants.h"
 #include "src/util/common/util_json.h"
 #include "src/util/ui/component/aui_config_dialog.h"
+#include "src/util/ui/component/aui_row_move.h"
 #include "src/util/ui/component/aui_message_box.h"
 #include "src/util/ui/component/aui_style.h"
 
@@ -49,17 +50,15 @@ void JsonUploadEditor::setupUI() {
   auto *btnRow = new QHBoxLayout;
   m_addBtn = new QPushButton(QStringLiteral("+ 添加上传预设"), group);
   m_removeBtn = new QPushButton(QStringLiteral("- 删除上传预设"), group);
-  m_moveUpBtn = new QPushButton(QStringLiteral("↑ 上移"), group);
-  m_moveDownBtn = new QPushButton(QStringLiteral("↓ 下移"), group);
+  auto *moveButtons = new AuiRowMoveButtons(group);
   btnRow->addWidget(m_addBtn);
   btnRow->addWidget(m_removeBtn);
-  btnRow->addWidget(m_moveUpBtn);
-  btnRow->addWidget(m_moveDownBtn);
+  btnRow->addWidget(moveButtons);
   btnRow->addStretch();
   layout->addLayout(btnRow);
 
   m_table = makeConfigTable(
-      {{QStringLiteral("说明"), QHeaderView::Interactive, 150},
+      {{QString::fromUtf8(CodeConstants::UiText::kDescription), QHeaderView::Interactive, 150},
        {QStringLiteral("函数名"), QHeaderView::Interactive, 140},
        {QStringLiteral("上传地址"), QHeaderView::Interactive, 220},
        {QStringLiteral("文件字段"), QHeaderView::Interactive, 90},
@@ -76,8 +75,20 @@ void JsonUploadEditor::setupUI() {
 
   connect(m_addBtn, &QPushButton::clicked, this, &JsonUploadEditor::onAddUpload);
   connect(m_removeBtn, &QPushButton::clicked, this, &JsonUploadEditor::onRemoveUpload);
-  connect(m_moveUpBtn, &QPushButton::clicked, this, &JsonUploadEditor::onMoveUp);
-  connect(m_moveDownBtn, &QPushButton::clicked, this, &JsonUploadEditor::onMoveDown);
+  // 行序调整：交换数据模型后整表重载，由 AuiRowMoveButtons 统一选中目标行
+  moveButtons->bind(
+      m_table,
+      [this](int from, int to) {
+        if (from >= m_uploads.size() || to >= m_uploads.size()) return false;
+        m_uploads.swapItemsAt(from, to);
+        JsonUploadConfig cfg;
+        cfg.uploads = m_uploads;
+        loadConfig(cfg);
+        return true;
+      },
+      [this] {
+        if (!m_loading) emit configChanged();
+      });
 
   // 双击数据行进入子界面编辑（配置按钮为另一入口，行为一致）
   connect(m_table, &QTableWidget::cellDoubleClicked, this, [this](int row, int) {
@@ -199,34 +210,12 @@ void JsonUploadEditor::onEditUpload() {
 void JsonUploadEditor::onRemoveUpload() {
   int row = m_table->currentRow();
   if (row < 0 || row >= m_uploads.size()) return;
-  if (!AuiMessageBox::confirm(this, QStringLiteral("确认删除"),
+  if (!AuiMessageBox::confirm(this, QString::fromUtf8(CodeConstants::UiText::kConfirmDelete),
                               QStringLiteral("确定要删除当前上传预设吗？"))) {
     return;
   }
   m_table->removeRow(row);
   m_uploads.removeAt(row);
-  if (!m_loading) emit configChanged();
-}
-
-void JsonUploadEditor::onMoveUp() {
-  int row = m_table->currentRow();
-  if (row <= 0 || row >= m_uploads.size()) return;
-  m_uploads.swapItemsAt(row, row - 1);
-  JsonUploadConfig cfg;
-  cfg.uploads = m_uploads;
-  loadConfig(cfg);
-  m_table->selectRow(row - 1);
-  if (!m_loading) emit configChanged();
-}
-
-void JsonUploadEditor::onMoveDown() {
-  int row = m_table->currentRow();
-  if (row < 0 || row >= m_uploads.size() - 1) return;
-  m_uploads.swapItemsAt(row, row + 1);
-  JsonUploadConfig cfg;
-  cfg.uploads = m_uploads;
-  loadConfig(cfg);
-  m_table->selectRow(row + 1);
   if (!m_loading) emit configChanged();
 }
 

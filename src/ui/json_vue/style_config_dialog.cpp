@@ -234,7 +234,7 @@ void ColumnStyleDialog::setupUI() {
   auto *domainSrcLay = new QHBoxLayout(m_domainSourceRow);
   domainSrcLay->setContentsMargins(0, 0, 0, 0);
   domainSrcLay->setSpacing(2);
-  domainSrcLay->addWidget(AuiButton::createHelpButton(QStringLiteral("数据源作用域"),
+  domainSrcLay->addWidget(AuiButton::createHelpButton(QString::fromUtf8(CodeConstants::UiText::kDataSourceScope),
                                                       jsonVueSourceScopeHelpText(), m_domainSourceRow));
   m_domainSourceCombo = new AuiTreeCombo(this);
   domainSrcLay->addWidget(m_domainSourceCombo, 1);
@@ -606,7 +606,7 @@ void ColumnStyleDialog::updateDomainPreview() {
   }
   const auto it = m_domainOptionPreviews.constFind(currentDomainRef());
   m_domainPreviewLabel->setText(it == m_domainOptionPreviews.constEnd()
-                                    ? QStringLiteral("（未选择数据源）")
+                                    ? QString::fromUtf8(CodeConstants::UiText::kNoDataSource)
                                     : it.value());
 }
 
@@ -926,7 +926,7 @@ void ColumnStyleDialog::rebuildEditStyleControls() {
                                  QString::fromLatin1(JsonVueStyle::kDatetime));
       m_dateFormatCombo->addItem(QStringLiteral("时分秒"),
                                  QString::fromLatin1(JsonVueStyle::kTime));
-      m_dateFormatCombo->addItem(QStringLiteral("年月日"),
+      m_dateFormatCombo->addItem(QString::fromUtf8(CodeConstants::UiText::kYearMonthDay),
                                  QString::fromLatin1(JsonVueStyle::kDate));
       m_dateFormatCombo->addItem(QString::fromUtf8(CodeConstants::UiText::kYearMonth),
                                  QString::fromLatin1(JsonVueStyle::kMonth));
@@ -968,7 +968,7 @@ void ColumnStyleDialog::rebuildEditStyleControls() {
           }
         }
         for (const auto &u : cfg.uploads) {
-          const QString remark = u.remark.isEmpty() ? QStringLiteral("(未命名)") : u.remark;
+          const QString remark = u.remark.isEmpty() ? QString::fromUtf8(CodeConstants::UiText::kUnnamed) : u.remark;
           // 显示：说明 - 上传地址（文件名）
           const QString text =
               QStringLiteral("%1 - %2（%3）").arg(remark, u.url, QFileInfo(uf).fileName());

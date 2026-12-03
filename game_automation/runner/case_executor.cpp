@@ -10,6 +10,7 @@
 #include "game_automation/capability/game_api.h"
 #include "game_automation/capability/game_context.h"
 #include "game_types.h"
+#include "protocol_keys.h"
 #include "result_writer.h"
 #include "src/engine/function/fun_mgr.h"
 #include "src/engine/script/ac_engine.h"
@@ -60,7 +61,7 @@ int executeWorker(const WorkerOptions &options) {
     if (options.useVm) engine.setExecMode(AcExecMode::kBytecode);
     engine.setLogCallback([&](const QString &text, bool error) {
       if (++context.logCount <= 2000)
-        writer.event("log", {{"text", text.left(4096)}, {"error", error}});
+        writer.event(Protocol::kLog, {{"text", text.left(4096)}, {"error", error}});
     });
 
     // 工作线程阻塞执行脚本时，控制线程仍能处理取消和输入账本回执。
@@ -107,7 +108,7 @@ int executeWorker(const WorkerOptions &options) {
             started = true;
           else if (message["type"] == "inputAck")
             context.acknowledge(qint64(message["ticket"].toDouble()));
-          else if (message["type"] == "cancel") {
+          else if (message["type"] == Protocol::kCancel) {
             context.cancelled = true;
             engine.requestCancel();
           }
@@ -139,7 +140,7 @@ int executeWorker(const WorkerOptions &options) {
     writer.event("ready", {{"gameId", package.gameId}});
     while (!started) {
       if (total.elapsed() > package.timeout("startup", 10000))
-        throw Error(3, "timeout", "Parent startup handshake timed out");
+        throw Error(ExitTimeout, "timeout", "Parent startup handshake timed out");
       context.pause(5);
     }
     context.phaseDeadline = context.timer.elapsed() + package.timeout("startup", 10000);
@@ -153,7 +154,7 @@ int executeWorker(const WorkerOptions &options) {
     QStringList phases;
     if (options.recoveryOnly) {
       if (!package.manifest.contains("recovery"))
-        throw Error(6, "recovery", "No recovery entry configured for this game case");
+        throw Error(ExitInternal, "recovery", "No recovery entry configured for this game case");
       phases << "recovery";
     } else {
       if (package.manifest.contains("setup")) phases << "setup";

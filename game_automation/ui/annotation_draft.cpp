@@ -11,6 +11,9 @@
 #include <QStandardPaths>
 #include <QUuid>
 
+#include "game_automation/runner/protocol_keys.h"
+#include "game_settings_keys.h"
+
 namespace GameTest {
 namespace {
 constexpr qint64 kDraftLimit = 32 * 1024 * 1024;
@@ -27,7 +30,7 @@ QString AnnotationDraft::directory() {
   const QString override = qEnvironmentVariable("GAME_AUTOMATION_DRAFT_ROOT");
   return override.isEmpty()
              ? QDir(QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation))
-                   .filePath("gamedev/annotation-drafts")
+                   .filePath(SettingsKeys::kAnnotationDraftsDir)
              : QDir(override).absolutePath();
 }
 
@@ -43,7 +46,7 @@ bool AnnotationDraft::save(QJsonObject snapshot, QString *error) {
       return fail(error, "Cannot lock annotation draft");
     }
   }
-  snapshot["schemaVersion"] = 1;
+  snapshot[Protocol::kSchemaVersion] = 1;
   snapshot["savedAt"] = QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs);
   const auto bytes = QJsonDocument(snapshot).toJson(QJsonDocument::Compact);
   if (bytes.size() > kDraftLimit) return fail(error, "Annotation draft exceeds 32 MiB");
@@ -66,7 +69,7 @@ bool AnnotationDraft::load(const QString &path, QJsonObject *snapshot, QString *
   if (!file.open(QIODevice::ReadOnly) || file.size() > kDraftLimit)
     return fail(error, "Cannot read draft");
   const auto document = QJsonDocument::fromJson(file.readAll());
-  if (!document.isObject() || document.object().value("schemaVersion").toInt() != 1)
+  if (!document.isObject() || document.object().value(Protocol::kSchemaVersion).toInt() != 1)
     return fail(error, "Invalid annotation draft schema");
   *snapshot = document.object();
   m_lock = std::move(lock);

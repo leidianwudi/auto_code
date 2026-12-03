@@ -26,6 +26,7 @@
 #include "src/ui/json_global_enum/json_global_enum_model.h"
 #include "src/ui/json_source/json_source_finder.h"
 #include "src/ui/json_source/json_source_model.h"
+#include "src/util/common/code_constants.h"
 #include "src/util/ui/component/aui_button.h"
 #include "src/util/ui/component/aui_config_dialog.h"
 #include "src/util/ui/component/aui_message_box.h"
@@ -49,7 +50,7 @@ void ComboboxConfigDialog::setupUI() {
   auto *srcRow = new QHBoxLayout;
   srcRow->addWidget(new QLabel(QStringLiteral("数据源:")));
   // 问号帮助按钮：说明数据源列表受「右键设为项目」作用域过滤，并含全局枚举
-  srcRow->addWidget(AuiButton::createHelpButton(QStringLiteral("数据源作用域"),
+  srcRow->addWidget(AuiButton::createHelpButton(QString::fromUtf8(CodeConstants::UiText::kDataSourceScope),
                                                 jsonVueSourceScopeHelpText(), frame.contentWidget));
   srcRow->addSpacing(2);
   m_sourceTree = new AuiTreeCombo(frame.contentWidget);
@@ -89,9 +90,9 @@ void ComboboxConfigDialog::setupUI() {
   // ── 静态数据源选项只读预览（选中静态数据源/全局枚举时展示实际选项内容）──
   // 不设最大高度：拉伸填充提示行以下的全部剩余空间，避免大面积空白
   m_staticOptions = makeConfigTable(
-      {{QStringLiteral("显示文本"), QHeaderView::Stretch, 0},
-       {QStringLiteral("实际值"), QHeaderView::Stretch, 0},
-       {QStringLiteral("值类型"), QHeaderView::ResizeToContents, 0}},
+      {{QString::fromUtf8(CodeConstants::UiText::kDisplayText), QHeaderView::Stretch, 0},
+       {QString::fromUtf8(CodeConstants::UiText::kActualValue), QHeaderView::Stretch, 0},
+       {QString::fromUtf8(CodeConstants::UiText::kValueType), QHeaderView::ResizeToContents, 0}},
       frame.contentWidget, 96, 0);
   m_staticOptions->setSelectionMode(QAbstractItemView::NoSelection);  // 纯展示，不可选择
   m_staticOptions->setEditTriggers(QAbstractItemView::NoEditTriggers);  // 不可编辑
@@ -163,7 +164,7 @@ void ComboboxConfigDialog::rebuildSourceTree() {
       // 统一「说明 - 标识（N 项）」格式（与字段设置面板的取值数据源树一致）：
       // 动态源显示接口 url；静态源显示 url 值（函数名推导值，如 status）+ 选项数；
       // 旧静态数据无 url 时回退为派生函数名
-      QString text = s.remark.isEmpty() ? QStringLiteral("(未命名)") : s.remark;
+      QString text = s.remark.isEmpty() ? QString::fromUtf8(CodeConstants::UiText::kUnnamed) : s.remark;
       if (s.isDynamic()) {
         text += QStringLiteral(" - %1").arg(s.url);
       } else {
@@ -221,7 +222,7 @@ void ComboboxConfigDialog::rebuildSourceTree() {
       }
       // 显示：说明（remark）在前 + 枚举名（如 is_open），与「说明 - url」格式统一；
       // 生成侧函数名由 js.url（= 枚举名）按 global_enum 基名推导，不在列表展示
-      const QString remark = e.remark.isEmpty() ? QStringLiteral("(未命名)") : e.remark;
+      const QString remark = e.remark.isEmpty() ? QString::fromUtf8(CodeConstants::UiText::kUnnamed) : e.remark;
       QString text = QStringLiteral("%1 - %2").arg(remark, e.name);
       SourceCandidate c;
       c.fileRef = QStringLiteral("global_enum.jsonsource");

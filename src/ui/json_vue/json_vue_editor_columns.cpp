@@ -2,8 +2,9 @@
  * @file json_vue_editor_columns.cpp
  * @brief JsonVueEditor 的列 / 查询字段列表操作实现
  *
- * 从 json_vue_editor.cpp 拆分：onMoveUp / onMoveDown / onAddColumn / onRemoveColumn /
+ * 从 json_vue_editor.cpp 拆分：onAddColumn / onRemoveColumn /
  * onAddQueryField / onRemoveQueryField / columnDataNames / refreshQueryFieldDataNames。
+ * 行上移/下移已统一由 AuiRowMoveButtons 调度。
  */
 
 #include <QCheckBox>
@@ -14,6 +15,7 @@
 
 #include "json_vue_editor.h"
 
+#include "src/util/common/code_constants.h"
 #include "src/util/ui/component/aui_check_box.h"
 #include "src/util/ui/component/aui_cell_edit_combo.h"
 #include "json_vue_editor_helpers.h"
@@ -22,32 +24,6 @@
 // ════════════════════════════════════════════════════════════
 //  列配置操作
 // ════════════════════════════════════════════════════════════
-
-void JsonVueEditor::onMoveUp() {
-  int row = m_columnTable->currentRow();
-  if (row <= 0) return;
-  // 简单实现：用 collectConfig + loadConfig 重新加载（避免 cellWidget 复杂性）
-  JsonVueConfig cfg = collectConfig();
-  if (row - 1 >= 0 && row < cfg.columns.size()) {
-    cfg.columns.swapItemsAt(row, row - 1);
-    loadConfig(cfg);
-    m_columnTable->selectRow(row - 1);
-    emit configChanged();
-  }
-}
-
-void JsonVueEditor::onMoveDown() {
-  int row = m_columnTable->currentRow();
-  if (row < 0 || row >= m_columnTable->rowCount() - 1) return;
-
-  JsonVueConfig cfg = collectConfig();
-  if (row + 1 < cfg.columns.size()) {
-    cfg.columns.swapItemsAt(row, row + 1);
-    loadConfig(cfg);
-    m_columnTable->selectRow(row + 1);
-    emit configChanged();
-  }
-}
 
 void JsonVueEditor::onAddColumn() {
   int row = m_columnTable->rowCount();
@@ -91,7 +67,7 @@ void JsonVueEditor::onAddColumn() {
 void JsonVueEditor::onRemoveColumn() {
   int row = m_columnTable->currentRow();
   if (row < 0) return;
-  if (!AuiMessageBox::confirm(this, QStringLiteral("确认删除"),
+  if (!AuiMessageBox::confirm(this, QString::fromUtf8(CodeConstants::UiText::kConfirmDelete),
                               QStringLiteral("确定要删除当前列配置吗？"))) {
     return;
   }
@@ -129,7 +105,7 @@ void JsonVueEditor::onAddQueryField() {
   };
 
   auto *relCell = new AuiCellEditCombo(m_queryTable, QColRelation,
-                                       {QStringLiteral("普通"), QStringLiteral("范围")},
+                                       {QString::fromUtf8(CodeConstants::UiText::kNormal), QString::fromUtf8(CodeConstants::UiText::kRange)},
                                        m_queryTable, true);
   m_queryTable->setCellWidget(row, QColRelation, relCell);
   connectCellWidgetSignals(relCell);
@@ -147,37 +123,12 @@ void JsonVueEditor::onAddQueryField() {
 void JsonVueEditor::onRemoveQueryField() {
   int row = m_queryTable->currentRow();
   if (row < 0) return;
-  if (!AuiMessageBox::confirm(this, QStringLiteral("确认删除"),
+  if (!AuiMessageBox::confirm(this, QString::fromUtf8(CodeConstants::UiText::kConfirmDelete),
                               QStringLiteral("确定要删除当前查询字段吗？"))) {
     return;
   }
   m_queryTable->removeRow(row);
   emit configChanged();
-}
-
-void JsonVueEditor::onQueryMoveUp() {
-  int row = m_queryTable->currentRow();
-  if (row <= 0) return;
-  // 与列配置上移/下移一致：collectConfig + loadConfig 往返（收集已无损）
-  JsonVueConfig cfg = collectConfig();
-  if (row - 1 >= 0 && row < cfg.queryFields.size()) {
-    cfg.queryFields.swapItemsAt(row, row - 1);
-    loadConfig(cfg);
-    m_queryTable->selectRow(row - 1);
-    emit configChanged();
-  }
-}
-
-void JsonVueEditor::onQueryMoveDown() {
-  int row = m_queryTable->currentRow();
-  if (row < 0 || row >= m_queryTable->rowCount() - 1) return;
-  JsonVueConfig cfg = collectConfig();
-  if (row + 1 < cfg.queryFields.size()) {
-    cfg.queryFields.swapItemsAt(row, row + 1);
-    loadConfig(cfg);
-    m_queryTable->selectRow(row + 1);
-    emit configChanged();
-  }
 }
 
 QStringList JsonVueEditor::columnDataNames() const {

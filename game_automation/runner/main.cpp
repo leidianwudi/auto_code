@@ -15,6 +15,7 @@
 #include "game_automation/capability/screen/dxgi_capture.h"
 #include "game_types.h"
 #include "probe_session.h"
+#include "protocol_keys.h"
 #include "result_writer.h"
 #include "src/engine/ac_api_version.h"
 #include "worker_supervisor.h"
@@ -56,12 +57,12 @@ int main(int argc, char **argv) {
       const QString arg = args[index];
       if (valueOptions.contains(arg)) {
         if (values.contains(arg) || index + 1 >= args.size() || args[index + 1].startsWith("--"))
-          throw GameTest::Error(4, "package", "Missing or duplicate CLI option: " + arg);
+          throw GameTest::Error(GameTest::ExitPackage, "package", "Missing or duplicate CLI option: " + arg);
         values[arg] = args[++index];
       } else if (flagOptions.contains(arg))
         flags.insert(arg);
       else
-        throw GameTest::Error(4, "package", "Unknown CLI argument: " + arg);
+        throw GameTest::Error(GameTest::ExitPackage, "package", "Unknown CLI argument: " + arg);
     }
     if (flags.contains("--list-adapters")) {
       const QByteArray bytes =
@@ -74,8 +75,8 @@ int main(int argc, char **argv) {
     if (flags.contains("--version") || flags.contains("--list-capabilities")) {
       QJsonObject info{{"name", "game_runner"},
                        {"version", "0.2.1"},
-                       {"engineApiVersion", AcApi::kVersion},
-                       {"capabilityVersion", GameTest::kCapabilityVersion},
+                       {GameTest::Protocol::kEngineApiVersion, AcApi::kVersion},
+                       {GameTest::Protocol::kCapabilityVersion, GameTest::kCapabilityVersion},
                        {"protocolVersion", GameTest::kProtocolVersion},
                        {"resultSchemaVersion", GameTest::kResultVersion},
                        {"functions", QJsonArray::fromStringList(GameTest::gameFunctions())},
@@ -100,7 +101,7 @@ int main(int argc, char **argv) {
     }
     const int modes = int(values.contains("--run")) + int(values.contains("--worker")) +
                       int(values.contains("--probe")) + int(values.contains("--probe-session"));
-    if (modes != 1) throw GameTest::Error(4, "package", "Choose exactly one run mode");
+    if (modes != 1) throw GameTest::Error(GameTest::ExitPackage, "package", "Choose exactly one run mode");
     if (values.contains("--models-root"))
       qputenv("GAME_TEST_MODELS_ROOT", QDir(values["--models-root"]).absolutePath().toUtf8());
     if (values.contains("--probe-session"))
@@ -108,7 +109,7 @@ int main(int argc, char **argv) {
     if (values.contains("--worker")) {
       if (!values.contains("--output") || !values.contains("--run-id") ||
           !values.contains("--attempt-id"))
-        throw GameTest::Error(4, "package", "Worker requires parent identifiers and output");
+        throw GameTest::Error(GameTest::ExitPackage, "package", "Worker requires parent identifiers and output");
       GameTest::WorkerOptions worker;
       worker.directory = values["--worker"];
       worker.output = values["--output"];
@@ -133,16 +134,17 @@ int main(int argc, char **argv) {
     bool valid = false;
     options.repeat = values.value("--repeat", "1").toInt(&valid);
     if (!valid || options.repeat < 1 || options.repeat > 1000)
-      throw GameTest::Error(4, "package", "--repeat must be 1..1000");
+      throw GameTest::Error(GameTest::ExitPackage, "package", "--repeat must be 1..1000");
     if (options.probe && options.image.isEmpty())
-      throw GameTest::Error(4, "package", "--probe requires --image and cannot send real input");
+      throw GameTest::Error(GameTest::ExitPackage, "package", "--probe requires --image and cannot send real input");
     return GameTest::runSuite(options, g_cancelled);
   } catch (const GameTest::Error &error) {
-    writer.event("error",
+    writer.event(GameTest::Protocol::kError,
                  {{"exitCode", error.code}, {"kind", error.kind}, {"message", error.message}});
     return error.code;
   } catch (const std::exception &error) {
-    writer.event("error", {{"exitCode", 6}, {"kind", "capability"}, {"message", error.what()}});
+    writer.event(GameTest::Protocol::kError,
+                 {{"exitCode", 6}, {"kind", "capability"}, {"message", error.what()}});
     return 6;
   }
 }

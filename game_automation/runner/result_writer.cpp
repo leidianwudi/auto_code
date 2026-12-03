@@ -25,11 +25,11 @@ void ResultWriter::event(const QString &type, QJsonObject data) {
 
 void ResultWriter::save(const QString &path, const QJsonObject &result) {
   if (!QDir().mkpath(QFileInfo(path).absolutePath()))
-    throw Error(6, "protocol", "Cannot create result directory: " + path);
+    throw Error(ExitInternal, "protocol", "Cannot create result directory: " + path);
   QSaveFile file(path);
   const auto bytes = QJsonDocument(result).toJson(QJsonDocument::Indented);
   if (!file.open(QIODevice::WriteOnly) || file.write(bytes) != bytes.size() || !file.commit())
-    throw Error(6, "protocol", "Cannot commit result: " + path);
+    throw Error(ExitInternal, "protocol", "Cannot commit result: " + path);
 }
 
 QJsonObject ResultWriter::result(const QString &caseId, int attempt, int code,

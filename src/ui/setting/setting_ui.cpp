@@ -103,7 +103,7 @@ void SettingUi::setupUI() {
   // ── 底部按钮（关闭） ──
   auto *btnLayout = new QHBoxLayout;
   btnLayout->addStretch();
-  auto *closeBtn = new QPushButton(QStringLiteral("关闭"), this);
+  auto *closeBtn = new QPushButton(QString::fromUtf8(CodeConstants::UiText::kClose), this);
   AuiButton::applyDialogButtonStyle(closeBtn);
   closeBtn->setMinimumWidth(90);
   btnLayout->addWidget(closeBtn);
@@ -181,7 +181,7 @@ void SettingUi::buildColorPage() {
 
   m_colorTable = new QTableWidget(page);
   m_colorTable->setColumnCount(4);
-  m_colorTable->setHorizontalHeaderLabels({QStringLiteral("分类"), QStringLiteral("名称"),
+  m_colorTable->setHorizontalHeaderLabels({QStringLiteral("分类"), QString::fromUtf8(CodeConstants::UiText::kName),
                                            QString::fromUtf8(CodeConstants::UiText::kColor),
                                            QStringLiteral("操作")});
   m_colorTable->setFont(AuiStyle::createEditorFont());
@@ -257,7 +257,7 @@ void SettingUi::buildFontPage() {
     l->setFont(f);
     return l;
   };
-  grid->addWidget(makeHeader(QStringLiteral("名称")), 0, 0);
+  grid->addWidget(makeHeader(QString::fromUtf8(CodeConstants::UiText::kName)), 0, 0);
   grid->addWidget(makeHeader(QStringLiteral("大小")), 0, 1);
   grid->addWidget(makeHeader(QStringLiteral("字体风格")), 0, 2);
   grid->addWidget(new QWidget(page), 0, 3);  // 操作列占位
@@ -283,7 +283,7 @@ void SettingUi::buildFontPage() {
               &SettingUi::onFontValueChanged);
 
       auto *combo = AuiComboBox::create(page);
-      combo->addItem(QStringLiteral("默认"), QString());  // 首项=跟随默认字体
+      combo->addItem(QString::fromUtf8(CodeConstants::UiText::kDefault), QString());  // 首项=跟随默认字体
       for (const QString &fam : families) combo->addItem(fam, fam);
       combo->setMinimumWidth(170);
       combo->setProperty("fontKey", e.key);
@@ -384,7 +384,7 @@ void SettingUi::refreshStyle() {
     // 重绘标题栏 AC 应用图标（背景/文字色随主题变色）
     AuiWindow::refreshAppIcons(m_titleBar);
   }
-  if (QLabel *tl = findChild<QLabel *>(QStringLiteral("AuiTitleLabel")))
+  if (QLabel *tl = findChild<QLabel *>(CodeConstants::ObjectNames::kTitleLabel))
     AuiStyle::applyTitleLabelStyle(tl);
 
   // 左侧分区导航列表（颜色 / 快捷键 tab）

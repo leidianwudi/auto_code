@@ -113,6 +113,8 @@ add_library(ac_ui STATIC
     src/util/ui/component/aui_required_label.h
     src/util/ui/component/aui_splitter.h
     src/util/ui/component/aui_splitter.cpp
+    src/util/ui/component/aui_row_move.h
+    src/util/ui/component/aui_row_move.cpp
     src/util/ui/component/aui_combo_delete.h
     src/util/ui/component/aui_combo_delete.cpp
     src/util/ui/component/aui_tree_combo.h

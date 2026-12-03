@@ -38,11 +38,11 @@ enum ParamCols {
 
 /// 值类型下拉显示文本 ↔ 存储标记（"字符串"→"" / "数字"→"number"）
 inline QString valueTypeTextToData(const QString &text) {
-  return text == QStringLiteral("数字") ? QStringLiteral("number") : QString();
+  return text == QString::fromUtf8(CodeConstants::UiText::kNumber) ? QStringLiteral("number") : QString();
 }
 
 inline QString valueTypeDataToText(const QString &data) {
-  return data == QStringLiteral("number") ? QStringLiteral("数字") : QStringLiteral("字符串");
+  return data == QStringLiteral("number") ? QString::fromUtf8(CodeConstants::UiText::kNumber) : QString::fromUtf8(CodeConstants::UiText::kString);
 }
 }  // namespace
 
@@ -65,7 +65,7 @@ void JsonUploadDialog::setupUI() {
 
   m_remarkEdit = new QLineEdit(this);
   m_remarkEdit->setPlaceholderText(QStringLiteral("如: 商品主图上传"));
-  form->addRow(QStringLiteral("说明:"), m_remarkEdit);
+  form->addRow(QString::fromUtf8(CodeConstants::UiText::kDescriptionColon), m_remarkEdit);
 
   m_funcNameEdit = new QLineEdit(this);
   m_funcNameEdit->setPlaceholderText(
@@ -112,7 +112,7 @@ void JsonUploadDialog::setupUI() {
   auto makeThumbSpin = [this](QWidget *row, const QString &tip) {
     auto *spin = new QSpinBox(row);
     spin->setRange(0, 999);
-    spin->setSpecialValueText(QStringLiteral("默认"));
+    spin->setSpecialValueText(QString::fromUtf8(CodeConstants::UiText::kDefault));
     spin->setToolTip(tip);
     return spin;
   };
@@ -157,7 +157,7 @@ void JsonUploadDialog::setupUI() {
   m_paramsTable = makeConfigTable(
       {{QStringLiteral("参数名"), QHeaderView::Stretch, 0},
        {QStringLiteral("参数值"), QHeaderView::Stretch, 0},
-       {QStringLiteral("值类型"), QHeaderView::Interactive, 90},
+       {QString::fromUtf8(CodeConstants::UiText::kValueType), QHeaderView::Interactive, 90},
        {QString::fromUtf8(CodeConstants::UiText::kDelete), QHeaderView::Interactive, 60}},
       this, 80, 160, QAbstractItemView::SelectRows);
   m_paramsTable->setMinimumWidth(360);
@@ -170,7 +170,7 @@ void JsonUploadDialog::setupUI() {
     m_paramsTable->setItem(row, ParamColValue, new QTableWidgetItem(QString()));
     // 值类型：常驻只读下拉（字符串默认/数字；文字可拖选复制，点箭头展开候选）
     auto *typeCombo = new AuiCellEditCombo(m_paramsTable, ParamColValueType,
-                                           {QStringLiteral("字符串"), QStringLiteral("数字")},
+                                           {QString::fromUtf8(CodeConstants::UiText::kString), QString::fromUtf8(CodeConstants::UiText::kNumber)},
                                            this, true);
     m_paramsTable->setCellWidget(row, ParamColValueType, typeCombo);
     m_paramsTable->setCellWidget(row, ParamColDelete,
@@ -193,7 +193,7 @@ void JsonUploadDialog::fillParams(const QVector<JsonUploadParam> &params) {
     m_paramsTable->setItem(row, ParamColName, new QTableWidgetItem(p.name));
     m_paramsTable->setItem(row, ParamColValue, new QTableWidgetItem(p.value));
     auto *typeCombo = new AuiCellEditCombo(m_paramsTable, ParamColValueType,
-                                           {QStringLiteral("字符串"), QStringLiteral("数字")},
+                                           {QString::fromUtf8(CodeConstants::UiText::kString), QString::fromUtf8(CodeConstants::UiText::kNumber)},
                                            this, true);
     typeCombo->setText(valueTypeDataToText(p.valueType));
     m_paramsTable->setCellWidget(row, ParamColValueType, typeCombo);

@@ -15,6 +15,7 @@
 #include <QToolButton>
 #include <QVBoxLayout>
 
+#include "src/util/common/code_constants.h"
 #include "src/util/ui/aui_window.h"
 #include "src/util/ui/code/code_editor.h"
 #include "src/util/ui/component/aui_button.h"
@@ -122,7 +123,7 @@ void DemoUi::setupUI() {
   auto *outputLayout = new QVBoxLayout(outputPanel);
   outputLayout->setContentsMargins(0, 0, 0, 0);
   outputLayout->setSpacing(4);
-  auto *outputLabel = new QLabel(QStringLiteral("输出"));
+  auto *outputLabel = new QLabel(QString::fromUtf8(CodeConstants::UiText::kOutput));
   outputLabel->setFont(sectionFont);
   m_outputEdit = new CodeEditor;
   m_outputEdit->setReadOnly(true);

@@ -64,6 +64,7 @@ const i18nLangs = ref<any[]>([{ lang: i18nInfo.defaultLang, name: i18nInfo.defau
 const i18nFields: any[] = i18nInfo.fields || [];
 ${if hasCustomSave}const detailLoading = ref(false);
 const detailError = ref('');
+const originalI18n = ref<Record<string, Record<string, string>>>({});
 let detailVersion = 0;
 ${/if}
 
@@ -111,6 +112,8 @@ ${each field in customEditFields}    form['${field}'] = res.data['${field}'] ?? 
 ${/each}${/if}
     if (res?.code === 0 && res.data?.i18n) {
       form.i18n = res.data.i18n;
+${if hasCustomSave}      originalI18n.value = JSON.parse(JSON.stringify(res.data.i18n));
+${/if}
     }
   } catch (e) {
 ${if hasCustomSave}    if (version === detailVersion && String(form.id) === String(id)) detailError.value = e instanceof Error ? e.message : '详情读取失败';
@@ -269,20 +272,21 @@ ${if hasCustomSave}${if hasI18n}  if (detailLoading.value || detailError.value !
 ${/if}${/if}
   const valid = await formRef.value?.validate().catch(() => false);
   if (!valid) return false;
-${if hasCustomSave}${if hasI18n}  // 业务保存只提交启用语言及已填写翻译，保留未启用语言的原数据。
+${if hasCustomSave}${if hasI18n}  // 提交启用语言的已填写翻译及明确清空的旧翻译，保留未启用语言。
   const translations = Object.fromEntries(i18nLangs.value.map((lg: any) => [
     lg.lang,
     Object.fromEntries(i18nFields.map((field: any) => [field.name, String(form.i18n[lg.lang]?.[field.name] ?? '')]))
-  ]).filter(([, text]) => Object.values(text).some(value => String(value).trim() !== '')));
+  ]).filter(([lang, text]) => Object.values(text).some(value => String(value).trim() !== '') || Object.values(originalI18n.value[String(lang)] ?? {}).some(value => value.trim() !== '')));
 ${/if}${/if}
-  // 展示字段可以只读回显，提交仅包含元数据允许写入的列。
+  // 业务保存按专用白名单提交，普通CRUD按数据库列的可写配置提交。
   await ${updateApi}({
-    id: form.id,
-${if hasI18n}${if hasCustomSave}    i18n: translations,
-${else}    i18n: form.i18n,
-${/if}
+${if hasCustomSave}    ['${customKeyField}']: form['${customKeyField}'],
+${each field in customEditFields}    ['${field}']: form['${field}'],
+${/each}${if hasI18n}    i18n: translations,
+${/if}${else}    id: form.id,
+${if hasI18n}    i18n: form.i18n,
 ${/if}${each col in formColumns}${if col.submitWritable}    ${col.dataName}: form.${col.dataName},
-${/if}${/each}  });
+${/if}${/each}${/if}  });
   return true;
 };
 defineExpose({ submit });
@@ -357,7 +361,7 @@ ${else if col.isImageEdit}${if col.hasUpload}          <!-- 上传控件嵌在�
 ${else}          <el-input v-model="form.${col.dataName}"${if col.hasPlaceholder} placeholder="${col.placeholder}"${else} placeholder="图片地址"${/if} />
 ${/if}
 ${else if col.isMoney}          <el-input-number v-model="form.${col.dataName}" :precision="${col.precision}" style="width: 100%"${if !col.editEditable} disabled${/if} />
-${else if col.isTextArea}          <el-input v-model="form.${col.dataName}" type="textarea" :rows="${col.textareaRows}"${if col.hasPlaceholder} placeholder="${col.placeholder}"${/if}${if !col.editEditable} disabled${/if} />
+${else if col.isTextArea}          <el-input v-model="form.${col.dataName}" type="textarea" :rows="${col.textareaRows}"${if col.hasMaxlength} :maxlength="${col.maxlength}"${/if}${if col.hasPlaceholder} placeholder="${col.placeholder}"${/if}${if !col.editEditable} disabled${/if} />
 ${else if col.isDate}${if col.isTime}          <el-time-picker v-model="form.${col.dataName}" value-format="HH:mm:ss" placeholder="请选择时间" style="width: 100%"${if !col.editEditable} disabled${/if} />
 ${else}          <el-date-picker v-model="form.${col.dataName}" type="${col.dateFormat}"${if col.isDatetimeFormat} value-format="YYYY-MM-DD HH:mm:ss"${else} value-format="YYYY-MM-DD"${/if} placeholder="请选择日期" style="width: 100%"${if !col.editEditable} disabled${/if} />
 ${/if}
