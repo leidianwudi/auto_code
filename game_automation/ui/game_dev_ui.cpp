@@ -10,16 +10,14 @@
 #include <QEventLoop>
 #include <QFileDialog>
 #include <QFileInfo>
+#include <QFutureWatcher>
 #include <QHBoxLayout>
-#include <QImageReader>
 #include <QInputDialog>
 #include <QJsonDocument>
 #include <QLabel>
 #include <QPlainTextEdit>
 #include <QRegularExpression>
 #include <QSaveFile>
-#include <QScopedValueRollback>
-#include <QSet>
 #include <QSettings>
 #include <QSplitter>
 #include <QStandardPaths>
@@ -31,9 +29,11 @@
 #include <QTreeWidget>
 #include <QUrl>
 #include <QVBoxLayout>
+#include <QtConcurrent/QtConcurrentRun>
 #include <cmath>
 
 #include "annotation_draft.h"
+#include "game_automation/common/json_io.h"
 #include "game_automation/runner/protocol_keys.h"
 #include "game_settings_keys.h"
 #include "image_annotator.h"
@@ -201,12 +201,7 @@ GameDevUi::GameDevUi(QWidget *parent) : QMainWindow(parent) {
     }
     if (!resolveAnnotations()) return;
     resetAnnotationContext();
-    m_datasetRoot.clear();
-    m_datasetImages.clear();
-    m_datasetClasses = {};
-    m_annotations.clear();
-    m_imagePath.clear();
-    m_boxes = {};
+    m_session.reset();
     showAnnotationImage(path);
   });
   assets->addAction(QStringLiteral("保存 ROI"), this, [this] { saveSelection(false); });
@@ -224,23 +219,20 @@ GameDevUi::GameDevUi(QWidget *parent) : QMainWindow(parent) {
   });
   assets->addAction(QStringLiteral("导入 YOLO 数据集"), this, [this] {
     const auto root = QFileDialog::getExistingDirectory(this, QStringLiteral("YOLO 数据集"));
-    if (root.isEmpty()) return;
-    QString error;
-    if (!openDataset(root, &error) && !error.isEmpty())
-      AuiMessageBox::show(this, QStringLiteral("数据集错误"), error);
+    if (!root.isEmpty()) importDataset(root);
   });
   auto *previous = assets->addAction(QStringLiteral("上一张"), this,
-                                     [this] { selectSample(m_sampleIndex - 1); });
+                                     [this] { selectSample(m_session.currentIndex() - 1); });
   previous->setShortcut(QKeySequence("Alt+Left"));
   auto *next = assets->addAction(QStringLiteral("下一张"), this,
-                                 [this] { selectSample(m_sampleIndex + 1); });
+                                 [this] { selectSample(m_session.currentIndex() + 1); });
   next->setShortcut(QKeySequence("Alt+Right"));
   assets->addAction(QStringLiteral("撤销目标框"), this, [this] {
-    if (m_boxes.isEmpty()) return;
-    m_boxes.removeLast();
+    if (m_session.boxes().isEmpty()) return;
+    m_session.removeLastBox();
     annotationChanged();
     m_preview->setImage(m_image);
-    for (const auto &value : m_boxes) {
+    for (const auto &value : m_session.boxes()) {
       const auto box = value.toObject();
       m_preview->box(QRectF(box["x"].toDouble(), box["y"].toDouble(), box["w"].toDouble(),
                             box["h"].toDouble()));
@@ -256,10 +248,7 @@ GameDevUi::GameDevUi(QWidget *parent) : QMainWindow(parent) {
     const auto path =
         QInputDialog::getItem(this, QStringLiteral("恢复标注草稿"),
                               QStringLiteral("选择上次保存的草稿"), candidates, 0, false);
-    if (path.isEmpty()) return;
-    QString error;
-    if (!restoreAnnotationDraft(path, &error) && !error.isEmpty())
-      AuiMessageBox::show(this, QStringLiteral("恢复失败"), error);
+    if (!path.isEmpty()) restoreDraft(path);
   });
   connect(m_tree, &QTreeWidget::itemDoubleClicked, this,
           [this](QTreeWidgetItem *item, int) { openFile(item->data(0, Qt::UserRole).toString()); });
@@ -301,9 +290,7 @@ GameDevUi::GameDevUi(QWidget *parent) : QMainWindow(parent) {
     if (!AuiMessageBox::confirm(this, QStringLiteral("发现标注草稿"),
                                 QStringLiteral("恢复上次未导出的标注？也可以稍后从工具栏恢复。")))
       return;
-    QString error;
-    if (!restoreAnnotationDraft(candidates.first(), &error) && !error.isEmpty())
-      AuiMessageBox::show(this, QStringLiteral("恢复失败"), error);
+    restoreDraft(candidates.first());
   });
 }
 
@@ -434,7 +421,7 @@ void GameDevUi::createPackage() {
 
 void GameDevUi::run(bool probe) {
   if (m_package.isEmpty() || m_process.state() != QProcess::NotRunning || !saveEditor()) return;
-  if (probe && m_imagePath.isEmpty()) {
+  if (probe && m_session.currentImage().isEmpty()) {
     AuiMessageBox::show(this, QStringLiteral("离线试跑"), QStringLiteral("请先载入截图"));
     return;
   }
@@ -458,13 +445,13 @@ void GameDevUi::run(bool probe) {
                    QDir(QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation))
                        .filePath("game-results")};
   if (probe)
-    args << "--image" << m_imagePath;
+    args << "--image" << m_session.currentImage();
   else if (m_allowInput->isChecked())
     args << "--allow-input";
   if (!m_models.isEmpty()) args << "--models-root" << m_models;
   m_log->clear();
   m_diagnostics->clear();
-  m_pending.clear();
+  m_outputDecoder.clear();
   m_runLock = std::make_unique<QEventLoopLocker>();
   m_process.start(m_runner, args);
   showStatus(QStringLiteral("正在运行"));
@@ -482,12 +469,13 @@ void GameDevUi::stopProbe() {
     }
   }
   m_probeRequest.clear();
-  m_probePending.clear();
+  m_probeDecoder.clear();
   m_probeIdentity.clear();
 }
 
 void GameDevUi::trial(bool detector) {
-  if (!saveEditor() || m_package.isEmpty() || m_imagePath.isEmpty() || !m_probeRequest.isEmpty())
+  if (!saveEditor() || m_package.isEmpty() || m_session.currentImage().isEmpty() ||
+      !m_probeRequest.isEmpty())
     return;
   bool accepted = false;
   const QString text = QInputDialog::getMultiLineText(
@@ -506,7 +494,7 @@ void GameDevUi::trial(bool detector) {
   m_probeIdentity = identity;
   m_probeRequest = QJsonDocument(QJsonObject{{"type", Protocol::kProbe},
                                              {Protocol::kRequestId, QString::number(++m_probeId)},
-                                             {"image", m_imagePath},
+                                             {"image", m_session.currentImage()},
                                              {"action", detector ? "detect" : "template"},
                                              {"args", args.object()}})
                        .toJson(QJsonDocument::Compact) +
@@ -523,15 +511,12 @@ void GameDevUi::trial(bool detector) {
 }
 
 void GameDevUi::consumeProbe() {
-  m_probePending += m_probe.readAllStandardOutput();
-  if (m_probePending.size() > 128 * 1024) {
+  if (!m_probeDecoder.append(m_probe.readAllStandardOutput(), 128 * 1024)) {
     stopProbe();
     return;
   }
-  qsizetype end = 0;
-  while ((end = m_probePending.indexOf('\n')) >= 0) {
-    const auto event = QJsonDocument::fromJson(m_probePending.left(end)).object();
-    m_probePending.remove(0, end + 1);
+  QJsonObject event;
+  while (m_probeDecoder.next(&event)) {
     if (event.value("type") == Protocol::kProbeReady) m_probe.write(m_probeRequest);
     if (event.value("type") != Protocol::kProbeResult) continue;
     m_probeRequest.clear();
@@ -549,17 +534,12 @@ void GameDevUi::consumeProbe() {
 }
 
 void GameDevUi::consumeOutput() {
-  m_pending += m_process.readAllStandardOutput();
-  if (m_pending.size() > 1024 * 1024) {
+  if (!m_outputDecoder.append(m_process.readAllStandardOutput(), 1024 * 1024)) {
     m_process.write(controlLine(Protocol::kCancel));
-    m_pending.clear();
     return;
   }
-  qsizetype index = 0;
-  while ((index = m_pending.indexOf('\n')) >= 0) {
-    const auto event = QJsonDocument::fromJson(m_pending.left(index)).object();
-    m_pending.remove(0, index + 1);
-    if (event.isEmpty()) continue;
+  QJsonObject event;
+  while (m_outputDecoder.next(&event)) {
     if (event["type"] == Protocol::kWorkerStarted)
       m_attemptRoot = event[Protocol::kResultDirectory].toString();
     if (event["type"] == Protocol::kWorker) {
@@ -609,10 +589,14 @@ void GameDevUi::saveSelection(bool asTemplate) {
       QInputDialog::getText(this, QStringLiteral("资产名称"), QStringLiteral("字母、数字、下划线"));
   if (!QRegularExpression("^[A-Za-z0-9_-]{1,64}$").match(name).hasMatch()) return;
   const QString configPath = QDir(m_package).filePath("case.json");
-  QFile configFile(configPath);
-  if (!configFile.open(QIODevice::ReadOnly)) return;
-  auto config = QJsonDocument::fromJson(configFile.readAll()).object();
-  configFile.close();
+  // 严格解析：损坏的 case.json 不能当成空对象再写回，否则会静默清空其它配置
+  QJsonObject config;
+  QString readError;
+  if (!readJsonObject(configPath, 4 * 1024 * 1024, &config, &readError)) {
+    AuiMessageBox::show(this, QStringLiteral("读取配置失败"),
+                        QStringLiteral("无法解析 case.json，未写入任何资产：\n") + readError);
+    return;
+  }
   if (asTemplate) {
     QDir().mkpath(QDir(m_package).filePath("assets/tpl"));
     const QString relative = "assets/tpl/" + name + ".png";
@@ -628,56 +612,40 @@ void GameDevUi::saveSelection(bool asTemplate) {
   }
   config["calibration"] = QJsonObject{{"width", m_image.width()},
                                       {"height", m_image.height()},
-                                      {"source", QFileInfo(m_imagePath).fileName()}};
+                                      {"source", QFileInfo(m_session.currentImage()).fileName()}};
   if (!saveBytes(configPath, QJsonDocument(config).toJson()))
     AuiMessageBox::show(this, QStringLiteral("资产保存失败"), configPath);
   if (m_file == configPath) openFile(configPath);
 }
 
-/// @brief 草稿绑定原图内容，避免恢复时把旧坐标套到已被替换的图片。
-static QString annotationImageHash(const QString &path) {
-  QFile file(path);
-  QCryptographicHash hash(QCryptographicHash::Sha256);
-  if (!file.open(QIODevice::ReadOnly) || !hash.addData(&file)) return {};
-  return QString::fromLatin1(hash.result().toHex());
-}
+/// @brief 后台任务结果（扫描/校验产物 + 错误），跨线程以值返回。
+struct DatasetScanResult {
+  bool ok = false;
+  QString error;
+  DatasetSnapshot data;
+};
+
+struct DraftRestoreResult {
+  bool ok = false;
+  QString error;
+  DraftSnapshotData data;
+};
 
 bool GameDevUi::addAnnotation(const QRect &rectangle, const QString &category) {
-  if (m_image.isNull() || m_imagePath.isEmpty() || category.isEmpty() || rectangle.isEmpty() ||
-      !m_image.rect().contains(rectangle))
+  if (m_image.isNull() || m_session.currentImage().isEmpty() || category.isEmpty() ||
+      rectangle.isEmpty() || !m_image.rect().contains(rectangle))
     return false;
-  m_boxes.append(QJsonObject{{"class", category},
-                             {"x", rectangle.x()},
-                             {"y", rectangle.y()},
-                             {"w", rectangle.width()},
-                             {"h", rectangle.height()}});
+  m_session.appendBox(rectangle, category);
   m_preview->box(rectangle);
   annotationChanged();
   return true;
 }
 
 void GameDevUi::annotationChanged() {
-  if (m_imagePath.isEmpty()) return;
-  if (!m_dirtyImages.contains(m_imagePath)) {
-    QJsonArray baseline;
-    for (const auto &value : m_annotations.value(m_imagePath)) {
-      auto box = value.toObject();
-      if (box.contains("cx")) {
-        box["x"] = (box["cx"].toDouble() - box["nw"].toDouble() / 2) * m_image.width();
-        box["y"] = (box["cy"].toDouble() - box["nh"].toDouble() / 2) * m_image.height();
-        box["w"] = box["nw"].toDouble() * m_image.width();
-        box["h"] = box["nh"].toDouble() * m_image.height();
-        for (const auto &key : {"cx", "cy", "nw", "nh"}) box.remove(key);
-      }
-      baseline.append(box);
-    }
-    m_annotationBaselines[m_imagePath] = baseline;
-  }
-  m_annotations[m_imagePath] = m_boxes;
-  m_dirtyImages.insert(m_imagePath);
-  if (!m_annotationHashes.contains(m_imagePath))
-    m_annotationHashes[m_imagePath] = annotationImageHash(m_imagePath);
-  m_annotationSizes[m_imagePath] = m_image.size();
+  if (m_session.currentImage().isEmpty()) return;
+  if (!m_session.hasCurrentHash())
+    m_session.setCurrentHash(fileContentHash(m_session.currentImage()));
+  m_session.markChanged(m_image.size());
   m_draftTimer->start(500);
   showStatus(QStringLiteral("标注尚未导出，恢复草稿自动保存中"));
 }
@@ -686,53 +654,21 @@ QString GameDevUi::annotationDraftPath() const { return m_draft->path(); }
 
 bool GameDevUi::saveAnnotationDraft(QString *error) {
   m_draftTimer->stop();
-  if (m_dirtyImages.isEmpty()) return m_draft->discard();
-  if (m_dirtyImages.contains(m_imagePath)) m_annotations[m_imagePath] = m_boxes;
-  auto paths = m_dirtyImages.values();
-  paths.sort();
-  QJsonArray entries;
-  QJsonArray classes = m_datasetClasses;
-  for (const auto &path : paths) {
-    const QString hash = m_annotationHashes.value(path);
-    if (hash.isEmpty()) {
-      if (error) *error = "Cannot hash original annotation image";
-      return false;
-    }
-    const auto size = m_annotationSizes.value(path);
-    const auto boxes = m_annotations.value(path);
-    for (const auto &value : boxes) {
-      const auto name = value.toObject().value("class");
-      if (!classes.contains(name)) classes.append(name);
-    }
-    entries.append(QJsonObject{{"path", path},
-                               {"imageHash", hash},
-                               {"width", size.width()},
-                               {"height", size.height()},
-                               {"boxes", boxes},
-                               {"baselineBoxes", m_annotationBaselines.value(path)}});
-  }
-  return m_draft->save(
-      QJsonObject{
-          {"datasetRoot", m_datasetRoot},
-          {"classes", classes},
-          {"currentImage", m_dirtyImages.contains(m_imagePath) ? m_imagePath : paths.first()},
-          {"entries", entries}},
-      error);
+  if (!m_session.hasUnsaved()) return m_draft->discard();
+  m_session.flushCurrent();
+  QJsonObject snapshot;
+  if (!m_session.draftSnapshot(&snapshot, error)) return false;
+  return m_draft->save(snapshot, error);
 }
 
 bool GameDevUi::discardAnnotationDraft() {
   if (!m_draft->discard()) return false;
   m_draftTimer->stop();
-  const QString current = m_imagePath;
-  const bool restoreCurrent = m_dirtyImages.contains(current);
-  for (const auto &image : m_dirtyImages) m_annotations[image] = m_annotationBaselines.value(image);
-  m_dirtyImages.clear();
-  m_annotationHashes.clear();
-  m_annotationSizes.clear();
-  m_annotationBaselines.clear();
+  const QString current = m_session.currentImage();
+  const bool restoreCurrent = m_session.isDirty(current);
+  m_session.revertDirty();
   if (restoreCurrent) {
-    m_imagePath.clear();
-    m_boxes = {};
+    m_session.clearCurrent();
     showAnnotationImage(current);
   }
   return true;
@@ -757,180 +693,114 @@ bool GameDevUi::resolveAnnotations() {
 void GameDevUi::resetAnnotationContext() {
   m_draftTimer->stop();
   // 已保留的旧上下文草稿继续留在恢复目录，新上下文分配独立文件。
-  m_draft = std::make_unique<AnnotationDraft>();
-  m_dirtyImages.clear();
-  m_annotationHashes.clear();
-  m_annotationSizes.clear();
-  m_annotationBaselines.clear();
+  m_draft = std::make_shared<AnnotationDraft>();
+  m_session.clearDirty();
 }
 
 bool GameDevUi::restoreAnnotationDraft(const QString &path, QString *error) {
-  const auto fail = [error](const QString &message) {
-    if (error) *error = message;
-    return false;
-  };
-  auto candidate = std::make_unique<AnnotationDraft>();
-  QJsonObject snapshot;
-  if (!candidate->load(path, &snapshot, error)) return false;
-  const auto entries = snapshot.value("entries").toArray();
-  if (entries.isEmpty() || entries.size() > 10000) return fail("Invalid draft entry count");
-  QMap<QString, QJsonArray> annotations;
-  QMap<QString, QString> hashes;
-  QMap<QString, QSize> sizes;
-  QMap<QString, QJsonArray> baselines;
-  int count = 0;
-  // 全部原图及坐标验证成立后才替换当前上下文，失败不会删除恢复文件。
-  for (const auto &value : entries) {
-    const auto entry = value.toObject();
-    const QString image = entry.value("path").toString();
-    const QString hash = entry.value("imageHash").toString();
-    const QSize size(entry.value("width").toInt(), entry.value("height").toInt());
-    if (image.isEmpty() || hash.isEmpty() || hashes.contains(image) || !size.isValid() ||
-        annotationImageHash(image) != hash || QImageReader(image).size() != size)
-      return fail("Original image is missing or changed: " + image);
-    if (!entry.value("boxes").isArray()) return fail("Invalid annotation boxes");
-    const auto boxes = entry.value("boxes").toArray();
-    if (entry.contains("baselineBoxes") && !entry.value("baselineBoxes").isArray())
-      return fail("Invalid baseline annotation boxes");
-    QJsonArray checkedBoxes = boxes;
-    for (const auto &baseline : entry.value("baselineBoxes").toArray())
-      checkedBoxes.append(baseline);
-    for (const auto &boxValue : checkedBoxes) {
-      const auto box = boxValue.toObject();
-      const double x = box.value("x").toDouble(-1), y = box.value("y").toDouble(-1);
-      const double w = box.value("w").toDouble(-1), h = box.value("h").toDouble(-1);
-      if (++count > 200000 || box.value("class").toString().isEmpty() ||
-          !std::isfinite(x + y + w + h) || x < 0 || y < 0 || w <= 0 || h <= 0 ||
-          x + w > size.width() || y + h > size.height())
-        return fail("Draft box outside original image");
+  DraftSnapshotData data;
+  if (!validateDraftSnapshot(path, &data, error)) return false;
+  return applyDraftRestore(std::move(data), error);
+}
+
+void GameDevUi::restoreDraft(const QString &path) {
+  if (m_draftRestoring) return;
+  m_draftRestoring = true;
+  showStatus(QStringLiteral("正在后台校验标注草稿…"));
+  auto *watcher = new QFutureWatcher<DraftRestoreResult>(this);
+  connect(watcher, &QFutureWatcher<DraftRestoreResult>::finished, this, [this, watcher] {
+    watcher->deleteLater();
+    m_draftRestoring = false;
+    auto result = watcher->result();
+    if (!result.ok) {
+      showStatus(QStringLiteral("标注草稿校验失败"));
+      if (!result.error.isEmpty())
+        AuiMessageBox::show(this, QStringLiteral("恢复失败"), result.error);
+      return;
     }
-    annotations[image] = boxes;
-    if (entry.value("baselineBoxes").isArray())
-      baselines[image] = entry.value("baselineBoxes").toArray();
-    hashes[image] = hash;
-    sizes[image] = size;
-  }
-  QString current = snapshot.value("currentImage").toString();
-  if (!annotations.contains(current)) current = annotations.firstKey();
-  if (QImage(current).isNull()) return fail("Cannot decode recovery image");
+    QString error;
+    if (!applyDraftRestore(std::move(result.data), &error) && !error.isEmpty())
+      AuiMessageBox::show(this, QStringLiteral("恢复失败"), error);
+  });
+  watcher->setFuture(QtConcurrent::run([path] {
+    DraftRestoreResult result;
+    result.ok = validateDraftSnapshot(path, &result.data, &result.error);
+    return result;
+  }));
+}
+
+bool GameDevUi::applyDraftRestore(DraftSnapshotData data, QString *error) {
   if (!resolveAnnotations()) {
     if (error) error->clear();
     return false;
   }
-  const QString root = snapshot.value("datasetRoot").toString();
-  if (!root.isEmpty()) {
-    QScopedValueRollback<bool> restoring(m_restoringDraft, true);
-    if (!openDataset(root, error)) return false;
-  } else {
+  if (data.dataset.root.isEmpty()) {
     resetAnnotationContext();
-    m_datasetRoot.clear();
-    m_datasetImages.clear();
-    m_annotations.clear();
-    m_imagePath.clear();
-    m_boxes = {};
+    m_session.reset();
+  } else {
+    applyDataset(std::move(data.dataset));
   }
-  m_datasetClasses = snapshot.value("classes").toArray();
-  for (auto it = annotations.begin(); it != annotations.end(); ++it) {
-    if (!baselines.contains(it.key())) baselines[it.key()] = m_annotations.value(it.key());
-    m_annotations[it.key()] = it.value();
-  }
-  m_annotationBaselines = baselines;
-  m_dirtyImages = QSet<QString>(hashes.keyBegin(), hashes.keyEnd());
-  m_annotationHashes = hashes;
-  m_annotationSizes = sizes;
-  m_draft = std::move(candidate);
+  m_session.setClasses(data.snapshot.value("classes").toArray());
+  m_session.applyRestored(std::move(data.annotations), std::move(data.baselines),
+                          std::move(data.hashes), std::move(data.sizes));
+  m_draft = std::move(data.draft);
   // 避免图像切换把原导入标签重新写回刚恢复的修改。
-  m_imagePath.clear();
-  m_boxes = {};
-  return showAnnotationImage(current);
+  m_session.clearCurrent();
+  return showAnnotationImage(data.current);
 }
 
 bool GameDevUi::openDataset(const QString &root, QString *error) {
-  const auto fail = [error](const QString &message) {
-    if (error) *error = message;
-    return false;
-  };
-  QFile classFile(QDir(root).filePath("classes.json"));
-  if (!classFile.open(QIODevice::ReadOnly) || classFile.size() > 1024 * 1024)
-    return fail("Cannot read classes.json");
-  const auto document = QJsonDocument::fromJson(classFile.readAll());
-  if (!document.isArray() || document.array().isEmpty()) return fail("Expected nonempty classes");
-  if (document.array().size() > 1000) return fail("Too many classes");
-  QSet<QString> classes;
-  for (const auto &name : document.array()) {
-    if (!name.isString() || name.toString().isEmpty() || classes.contains(name.toString()))
-      return fail("Classes must have unique nonempty names");
-    classes.insert(name.toString());
-  }
-  // 导入先整体校验，全部成立后再切换当前样本，避免部分导入破坏编辑状态。
-  QStringList images;
-  qint64 labelBytes = 0;
-  int boxCount = 0;
-  QMap<QString, QString> contentSplit;
-  QMap<QString, QJsonArray> annotations;
-  for (const auto &split : {"train", "val", "test"}) {
-    const QDir directory(QDir(root).filePath("images/" + QString(split)));
-    for (const auto &file : directory.entryInfoList(QDir::Files, QDir::Name)) {
-      if (!QStringList{"png", "jpg", "jpeg", "bmp"}.contains(file.suffix().toLower())) continue;
-      if (images.size() >= 10000) return fail("Dataset exceeds 10000-image UI limit");
-      QFile image(file.absoluteFilePath());
-      QCryptographicHash hash(QCryptographicHash::Sha256);
-      if (!image.open(QIODevice::ReadOnly) || !hash.addData(&image))
-        return fail("Cannot hash image");
-      const QString digest = QString::fromLatin1(hash.result().toHex());
-      if (contentSplit.contains(digest) && contentSplit[digest] != split)
-        return fail("Image occurs in multiple splits: " + file.fileName());
-      contentSplit[digest] = split;
-      QFile labels(
-          QDir(root).filePath("labels/" + QString(split) + "/" + file.completeBaseName() + ".txt"));
-      if (!labels.open(QIODevice::ReadOnly) || labels.size() > 1024 * 1024)
-        return fail("Missing or oversized label: " + file.fileName());
-      labelBytes += labels.size();
-      if (labelBytes > 16 * 1024 * 1024) return fail("Labels exceed 16 MiB UI limit");
-      QJsonArray boxes;
-      const auto lines = QString::fromUtf8(labels.readAll()).split('\n', Qt::SkipEmptyParts);
-      for (const auto &line : lines) {
-        const auto fields = line.simplified().split(' ');
-        if (fields.size() != 5) return fail("Expected class cx cy w h: " + file.fileName());
-        bool valid = false;
-        const int category = fields[0].toInt(&valid);
-        if (!valid || category < 0 || category >= document.array().size())
-          return fail("Invalid class id");
-        double values[4]{};
-        for (int index = 0; index < 4; ++index) {
-          values[index] = fields[index + 1].toDouble(&valid);
-          if (!valid || !std::isfinite(values[index])) return fail("Invalid box number");
-        }
-        const double cx = values[0], cy = values[1], w = values[2], h = values[3];
-        if (w <= 0 || h <= 0 || cx - w / 2 < -1e-6 || cy - h / 2 < -1e-6 || cx + w / 2 > 1 + 1e-6 ||
-            cy + h / 2 > 1 + 1e-6)
-          return fail("Box outside normalized image");
-        if (++boxCount > 100000) return fail("Labels exceed 100000-box UI limit");
-        boxes.append(QJsonObject{
-            {"class", document.array()[category]}, {"cx", cx}, {"cy", cy}, {"nw", w}, {"nh", h}});
-      }
-      images.append(file.absoluteFilePath());
-      annotations[file.absoluteFilePath()] = boxes;
-    }
-  }
-  if (images.isEmpty()) return fail("No dataset images");
-  if (!m_restoringDraft && !resolveAnnotations()) {
+  DatasetSnapshot snapshot;
+  if (!scanDataset(root, &snapshot, error)) return false;
+  if (!resolveAnnotations()) {
     if (error) error->clear();
     return false;
   }
-  resetAnnotationContext();
-  m_datasetRoot = QDir(root).absolutePath();
-  m_datasetImages = images;
-  m_datasetClasses = document.array();
-  m_annotations = annotations;
-  m_imagePath.clear();
-  m_boxes = {};
-  selectSample(0);
+  applyDataset(std::move(snapshot));
   return true;
 }
 
+void GameDevUi::importDataset(const QString &root) {
+  if (m_datasetScanning) return;
+  m_datasetScanning = true;
+  showStatus(QStringLiteral("正在后台校验数据集…"));
+  auto *watcher = new QFutureWatcher<DatasetScanResult>(this);
+  connect(watcher, &QFutureWatcher<DatasetScanResult>::finished, this, [this, watcher] {
+    watcher->deleteLater();
+    m_datasetScanning = false;
+    auto result = watcher->result();
+    if (!result.ok) {
+      showStatus(QStringLiteral("数据集校验失败"));
+      if (!result.error.isEmpty())
+        AuiMessageBox::show(this, QStringLiteral("数据集错误"), result.error);
+      return;
+    }
+    // 主线程确认未导出标注后再整体切换，后台线程只做校验。
+    if (!resolveAnnotations()) {
+      showStatus(QStringLiteral("已取消数据集导入"));
+      return;
+    }
+    applyDataset(std::move(result.data));
+  });
+  watcher->setFuture(QtConcurrent::run([root] {
+    DatasetScanResult result;
+    result.ok = scanDataset(root, &result.data, &result.error);
+    return result;
+  }));
+}
+
+void GameDevUi::applyDataset(DatasetSnapshot snapshot) {
+  resetAnnotationContext();
+  m_session.setDataset(std::move(snapshot.root), std::move(snapshot.images),
+                       std::move(snapshot.classes));
+  m_session.setAnnotations(std::move(snapshot.annotations));
+  m_session.clearCurrent();
+  selectSample(0);
+}
+
 void GameDevUi::selectSample(int index) {
-  if (index >= 0 && index < m_datasetImages.size()) showAnnotationImage(m_datasetImages[index]);
+  const QString path = m_session.sampleAt(index);
+  if (!path.isEmpty()) showAnnotationImage(path);
 }
 
 bool GameDevUi::showAnnotationImage(const QString &path) {
@@ -940,27 +810,22 @@ bool GameDevUi::showAnnotationImage(const QString &path) {
     return false;
   }
   // 导航时暂存尚未导出的修改；只有显式导出才写数据集文件。
-  if (!m_imagePath.isEmpty()) m_annotations[m_imagePath] = m_boxes;
-  m_sampleIndex = m_datasetImages.indexOf(path);
-  m_imagePath = path;
+  m_session.openImage(path);
   m_image = image;
-  m_boxes = {};
   m_preview->setImage(image);
-  for (const auto &value : m_annotations.value(m_imagePath)) {
+  QJsonArray boxes;
+  for (const auto &value : m_session.annotationsFor(path)) {
     auto box = value.toObject();
-    if (box.contains("cx")) {
-      box["x"] = (box["cx"].toDouble() - box["nw"].toDouble() / 2) * image.width();
-      box["y"] = (box["cy"].toDouble() - box["nh"].toDouble() / 2) * image.height();
-      box["w"] = box["nw"].toDouble() * image.width();
-      box["h"] = box["nh"].toDouble() * image.height();
-      for (const auto &key : {"cx", "cy", "nw", "nh"}) box.remove(key);
-    }
-    m_boxes.append(box);
+    AnnotationSession::toPixelBox(&box, image.size());
+    boxes.append(box);
     m_preview->box(
         QRectF(box["x"].toDouble(), box["y"].toDouble(), box["w"].toDouble(), box["h"].toDouble()));
   }
-  showStatus(
-      QString("%1 / %2: %3").arg(m_sampleIndex + 1).arg(m_datasetImages.size()).arg(m_imagePath));
+  m_session.setBoxes(std::move(boxes));
+  showStatus(QString("%1 / %2: %3")
+                 .arg(m_session.currentIndex() + 1)
+                 .arg(m_session.images().size())
+                 .arg(path));
   return true;
 }
 void GameDevUi::exportSample() {
@@ -984,16 +849,16 @@ bool GameDevUi::exportAnnotations(const QString &directory, const QString &split
   if (m_image.isNull() || directory.isEmpty() ||
       !QStringList{"train", "val", "test"}.contains(split))
     return fail("Choose an image, output directory and explicit split");
-  QJsonArray classes = m_datasetClasses;
-  QFile classFile(QDir(directory).filePath("classes.json"));
-  if (classFile.exists()) {
-    if (!classFile.open(QIODevice::ReadOnly)) return fail("Cannot read classes.json");
-    const auto document = QJsonDocument::fromJson(classFile.readAll());
+  QJsonArray classes = m_session.classes();
+  const QString classPath = QDir(directory).filePath("classes.json");
+  if (QFileInfo::exists(classPath)) {
+    QJsonDocument document;
+    QString readError;
+    if (!readJsonDocument(classPath, 1024 * 1024, &document, &readError)) return fail(readError);
     if (!document.isArray()) return fail("Invalid classes.json");
     classes = document.array();
   }
-  classFile.close();
-  if (classes.isEmpty() && m_boxes.isEmpty()) {
+  if (classes.isEmpty() && m_session.boxes().isEmpty()) {
     return fail(QStringLiteral("请先导入类别映射或在目标数据集建立 classes.json"));
   }
   const auto canonical = m_image.convertToFormat(QImage::Format_RGBA8888);
@@ -1008,7 +873,7 @@ bool GameDevUi::exportAnnotations(const QString &directory, const QString &split
       return fail(QStringLiteral("相同图像已在其他划分中"));
     }
   QByteArray labels;
-  for (const auto &value : m_boxes) {
+  for (const auto &value : m_session.boxes()) {
     const auto box = value.toObject();
     const QString name = box["class"].toString();
     int category = -1;
@@ -1040,10 +905,7 @@ bool GameDevUi::exportAnnotations(const QString &directory, const QString &split
       saveBytes(QDir(directory).filePath("classes.json"), QJsonDocument(classes).toJson()) &&
       saveBytes(QDir(directory).filePath("data.yaml"), yaml);
   if (!ok) return fail(QStringLiteral("导出失败，未清除标注修改状态"));
-  m_dirtyImages.remove(m_imagePath);
-  m_annotationHashes.remove(m_imagePath);
-  m_annotationSizes.remove(m_imagePath);
-  m_annotationBaselines.remove(m_imagePath);
+  m_session.dropDirty(m_session.currentImage());
   QString draftError;
   if (!saveAnnotationDraft(&draftError)) m_log->appendPlainText(draftError);
   showStatus(QStringLiteral("样本已导出，请继续保持按采集场次划分"));

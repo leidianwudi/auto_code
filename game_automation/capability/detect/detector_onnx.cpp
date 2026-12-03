@@ -19,6 +19,7 @@
 #include <functional>
 #include <opencv2/imgproc.hpp>
 
+#include "game_automation/common/json_io.h"
 #include "game_automation/runner/game_types.h"
 
 namespace GameTest {
@@ -57,12 +58,11 @@ struct DetectorOnnx::State {
 
 /// @brief 模型描述使用严格 JSON，拒绝缺失及格式错误。
 static QJsonObject modelObject(const QString &path) {
-  QFile file(path);
-  if (!file.open(QIODevice::ReadOnly) || file.size() > 1024 * 1024)
-    throw Error(ExitPackage, "package", "Cannot read model metadata: " + path);
-  const auto document = QJsonDocument::fromJson(file.readAll());
-  if (!document.isObject()) throw Error(ExitPackage, "package", "Invalid model metadata: " + path);
-  return document.object();
+  QJsonObject object;
+  QString error;
+  if (!readJsonObject(path, 1024 * 1024, &object, &error))
+    throw Error(ExitPackage, "package", error);
+  return object;
 }
 
 /// @brief 只遍历 ONNX protobuf 的结构字段，跳过大权重字节；外置数据不能逃过模型 hash。

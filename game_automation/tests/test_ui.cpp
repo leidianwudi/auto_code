@@ -6,6 +6,8 @@
 #include <QHBoxLayout>
 #include <QJsonArray>
 #include <QJsonDocument>
+#include <QJsonObject>
+#include <QMap>
 #include <QMessageBox>
 #include <QPalette>
 #include <QProcess>
@@ -21,6 +23,7 @@
 #include <cstdlib>
 
 #include "game_automation/ui/annotation_draft.h"
+#include "game_automation/ui/annotation_session.h"
 #include "game_automation/ui/game_dev_ui.h"
 #include "game_automation/ui/image_annotator.h"
 #include "src/util/common/code_constants.h"
@@ -55,6 +58,61 @@ int main(int argc, char **argv) {
   QApplication::setFont(QFont(QStringLiteral("Microsoft YaHei"), 10));
   SettingStore::ins().init();
   SettingStore::ins().applyGlobalStyle();
+  // AnnotationSession 纯模型回归：归一化基线、脏图写回、草稿快照与回退/恢复。
+  {
+    GameTest::AnnotationSession session;
+    session.setDataset("root", {"a.png", "b.png"}, QJsonArray{"unit"});
+    if (session.currentIndex() != -1 || !session.currentImage().isEmpty()) return 42;
+    const QJsonArray normalized{
+        QJsonObject{{"class", "unit"}, {"cx", 0.5}, {"cy", 0.5}, {"nw", 0.25}, {"nh", 0.5}}};
+    session.setAnnotations(QMap<QString, QJsonArray>{{"a.png", normalized}});
+    session.openImage("a.png");
+    if (session.currentIndex() != 0 || session.boxes() != normalized) return 42;
+    session.setBoxes(QJsonArray{
+        QJsonObject{{"class", "unit"}, {"x", 10}, {"y", 20}, {"w", 50}, {"h", 40}}});
+    const QJsonArray edited = session.boxes();
+    session.setCurrentHash("hash-a");
+    if (!session.markChanged(QSize(640, 480)) || !session.hasUnsaved() ||
+        !session.isDirty("a.png") || session.annotationsFor("a.png") != edited)
+      return 42;
+    QJsonObject snapshot;
+    QString error;
+    if (!session.draftSnapshot(&snapshot, &error) ||
+        snapshot["currentImage"].toString() != "a.png")
+      return 42;
+    const auto entries = snapshot["entries"].toArray();
+    if (entries.size() != 1) return 42;
+    const auto baseline = entries[0].toObject()["baselineBoxes"].toArray();
+    if (baseline.size() != 1) return 42;
+    const auto pixel = baseline[0].toObject();
+    if (pixel.contains("cx") || qRound(pixel["x"].toDouble()) != 240 ||
+        qRound(pixel["y"].toDouble()) != 120 || qRound(pixel["w"].toDouble()) != 160 ||
+        qRound(pixel["h"].toDouble()) != 240)
+      return 42;
+    // 切图写回修改；回退脏图后恢复像素基线
+    const QJsonArray pixelBaseline{
+        QJsonObject{{"class", "unit"}, {"x", 240}, {"y", 120}, {"w", 160}, {"h", 240}}};
+    session.openImage("b.png");
+    if (session.currentIndex() != 1 || !session.boxes().isEmpty() ||
+        session.annotationsFor("a.png") != edited)
+      return 42;
+    if (session.revertDirty() || session.hasUnsaved() ||
+        session.annotationsFor("a.png") != pixelBaseline)
+      return 42;
+    // 恢复草稿：基线缺省时以现有注释表补齐
+    session.applyRestored({{"a.png", edited}}, {}, {{"a.png", "hash-a"}},
+                          {{"a.png", QSize(640, 480)}});
+    if (!session.isDirty("a.png") || session.annotationsFor("a.png") != edited) return 42;
+    if (!session.draftSnapshot(&snapshot, &error)) return 42;
+    const auto restored = snapshot["entries"].toArray()[0].toObject()["baselineBoxes"].toArray();
+    if (restored != pixelBaseline) return 42;
+    session.dropDirty("a.png");
+    if (session.hasUnsaved() || session.isDirty("a.png")) return 42;
+    session.reset();
+    if (!session.currentImage().isEmpty() || !session.images().isEmpty() ||
+        !session.annotations().isEmpty())
+      return 42;
+  }
   QTemporaryDir package;
   QFile file(package.filePath("main.ac"));
   if (!file.open(QIODevice::WriteOnly)) return 1;

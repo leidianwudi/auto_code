@@ -11,6 +11,7 @@
 #include <QStandardPaths>
 #include <QUuid>
 
+#include "game_automation/common/json_io.h"
 #include "game_automation/runner/protocol_keys.h"
 #include "game_settings_keys.h"
 
@@ -65,13 +66,13 @@ bool AnnotationDraft::load(const QString &path, QJsonObject *snapshot, QString *
   auto lock = std::make_unique<QLockFile>(resolved + ".lock");
   lock->setStaleLockTime(0);
   if (!lock->tryLock()) return fail(error, "Draft is already open in another workspace");
-  QFile file(resolved);
-  if (!file.open(QIODevice::ReadOnly) || file.size() > kDraftLimit)
-    return fail(error, "Cannot read draft");
-  const auto document = QJsonDocument::fromJson(file.readAll());
-  if (!document.isObject() || document.object().value(Protocol::kSchemaVersion).toInt() != 1)
+  QJsonObject object;
+  QString parseError;
+  if (!readJsonObject(resolved, kDraftLimit, &object, &parseError))
+    return fail(error, QStringLiteral("Cannot read draft: ") + parseError);
+  if (object.value(Protocol::kSchemaVersion).toInt() != 1)
     return fail(error, "Invalid annotation draft schema");
-  *snapshot = document.object();
+  *snapshot = object;
   m_lock = std::move(lock);
   m_path = resolved;
   return true;

@@ -68,8 +68,9 @@ target_compile_options(game_framework_tests PRIVATE /utf-8)
 set_target_properties(game_framework_tests PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/$<CONFIG>")
 
 if(AC_BUILD_IDE)
-  add_library(ac_ui_game STATIC ui/annotation_draft.cpp ui/game_dev_ui.cpp ui/game_dev_ui.h
-    ui/image_annotator.h ui/workspace_switch.cpp)
+  add_library(ac_ui_game STATIC ui/annotation_draft.cpp ui/annotation_session.cpp
+    ui/annotation_session.h ui/game_dev_ui.cpp ui/game_dev_ui.h ui/image_annotator.h
+    ui/workspace_switch.cpp)
   target_link_libraries(ac_ui_game PUBLIC ac_ui)
   target_compile_features(ac_ui_game PUBLIC cxx_std_20)
   target_compile_options(ac_ui_game PRIVATE /utf-8)
@@ -78,4 +79,18 @@ if(AC_BUILD_IDE)
   target_compile_options(game_ui_tests PRIVATE /utf-8)
   add_dependencies(game_ui_tests auto_code)
   set_target_properties(game_ui_tests PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/$<CONFIG>")
+endif()
+
+# ── CTest 一键回归（需先构建对应测试目标；UI 用 offscreen 平台避免弹窗）──
+add_test(NAME game_framework_tests COMMAND game_framework_tests)
+if(AC_BUILD_IDE)
+  add_test(NAME game_ui_tests COMMAND game_ui_tests)
+  set_tests_properties(game_ui_tests PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+endif()
+# runner 协议回归（Python）：找不到解释器时静默跳过
+find_package(Python3 COMPONENTS Interpreter QUIET)
+if(Python3_Interpreter_FOUND)
+  add_test(NAME game_runner_protocol
+    COMMAND ${Python3_EXECUTABLE} "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_runner.py"
+            --runner "$<TARGET_FILE:game_runner>")
 endif()

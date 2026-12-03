@@ -8,22 +8,18 @@
 #include <QRegularExpression>
 
 #include "game_types.h"
+#include "game_automation/common/json_io.h"
 #include "protocol_keys.h"
 #include "src/engine/ac_api_version.h"
 
 namespace GameTest {
 /// @brief 结构文件使用严格 JSON，错误携带路径与字节偏移。
 static QJsonObject readObject(const QString &path) {
-  QFile file(path);
-  if (!file.open(QIODevice::ReadOnly)) throw Error(ExitPackage, "package", "Cannot read: " + path);
-  if (file.size() > 4 * 1024 * 1024)
-    throw Error(ExitPackage, "package", "Configuration exceeds 4 MiB: " + path);
-  QJsonParseError error;
-  const auto doc = QJsonDocument::fromJson(file.readAll(), &error);
-  if (error.error != QJsonParseError::NoError || !doc.isObject())
-    throw Error(ExitPackage, "package",
-                QString("%1: %2 at byte %3").arg(path, error.errorString()).arg(error.offset));
-  return doc.object();
+  QJsonObject object;
+  QString error;
+  if (!readJsonObject(path, 4 * 1024 * 1024, &object, &error))
+    throw Error(ExitPackage, "package", error);
+  return object;
 }
 
 QString CasePackage::resolve(const QString &relative) const {

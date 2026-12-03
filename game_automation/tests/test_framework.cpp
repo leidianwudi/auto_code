@@ -1,8 +1,10 @@
 #include <QByteArray>
+#include <QJsonObject>
 #include <cstdio>
 #include <cstring>
 
 #include "game_automation/capability/screen/dxgi_capture.h"
+#include "game_automation/common/runner_events.h"
 #include "game_automation/runner/game_types.h"
 
 /// @brief game_framework 纯函数回归：客户区裁剪边界与退出码聚合，不弹窗、不抓屏。
@@ -82,11 +84,47 @@ void testExitCodes() {
   CHECK(GameTest::aggregateCode(-1, GameTest::ExitOk) == GameTest::ExitInternal);
 }
 
+/// @brief JSONL 解码：跨 append 的半行拼接、多行顺序、非法/空行跳过与超限清空。
+void testRunnerEventDecoder() {
+  GameTest::RunnerEventDecoder decoder;
+  QJsonObject event;
+
+  // 半行跨两次 append 才能解析
+  CHECK(decoder.append("{\"type\":\"start\"}\n{\"type\":", 4096));
+  CHECK(decoder.next(&event));
+  CHECK(event.value("type").toString() == QStringLiteral("start"));
+  CHECK(!decoder.next(&event));
+  CHECK(decoder.append("\"log\",\"text\":\"a\"}\n", 4096));
+  CHECK(decoder.next(&event));
+  CHECK(event.value("type").toString() == QStringLiteral("log"));
+  CHECK(!decoder.next(&event));
+  CHECK(decoder.pendingBytes() == 0);
+
+  // 空行、非 JSON、非对象、空对象行一律跳过，不在输出中出现
+  CHECK(decoder.append("\n   \nnot-json\n[1,2]\n{}\n{\"ok\":1}\n", 4096));
+  CHECK(decoder.next(&event));
+  CHECK(event.value("ok").toInt() == 1);
+  CHECK(!decoder.next(&event));
+
+  // 超限视为协议异常：缓冲清空并返回 false
+  CHECK(!decoder.append(QByteArray(4097, 'x'), 4096));
+  CHECK(decoder.pendingBytes() == 0);
+
+  // clear 丢弃未消费的半行
+  CHECK(decoder.append("{\"type\":\"log\"}", 4096));
+  decoder.clear();
+  CHECK(decoder.pendingBytes() == 0);
+  CHECK(decoder.append("\n{\"type\":\"end\"}\n", 4096));
+  CHECK(decoder.next(&event));
+  CHECK(event.value("type").toString() == QStringLiteral("end"));
+}
+
 }  // namespace
 
 int main() {
   testCropClientFrame();
   testExitCodes();
+  testRunnerEventDecoder();
   if (failures != 0) {
     std::printf("game_framework_tests: %d failure(s)\n", failures);
     return 1;

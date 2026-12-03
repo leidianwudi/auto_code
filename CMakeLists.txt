@@ -1,5 +1,7 @@
 cmake_minimum_required(VERSION 3.19)
 project(auto_code LANGUAGES CXX)
+# 一键回归：构建测试目标后执行 ctest --test-dir build -C Debug
+enable_testing()
 # Qt 安装路径：优先读环境变量 QT_HOME（跨机器），未设置时回退到本机默认安装路径；
 # 也可在命令行显式 -DCMAKE_PREFIX_PATH=... 覆盖
 if(NOT DEFINED CMAKE_PREFIX_PATH)
@@ -429,6 +431,13 @@ target_link_libraries(auto_code_tests PRIVATE
     ac_engine_db
     Qt::Core
 )
+
+# ── CTest 一键回归（需先构建 auto_code_tests / auto_code_ui_tests）──
+add_test(NAME auto_code_tests COMMAND auto_code_tests)
+if(TARGET auto_code_ui_tests)
+  add_test(NAME auto_code_ui_tests COMMAND auto_code_ui_tests)
+  set_tests_properties(auto_code_ui_tests PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+endif()
 
 # ════════════════════════════════════════════════════════════
 #  基准测试套件（阶段 4，EXCLUDE_FROM_ALL：不随主程序构建）

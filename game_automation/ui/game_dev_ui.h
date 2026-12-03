@@ -3,11 +3,13 @@
 #include <QImage>
 #include <QJsonArray>
 #include <QMainWindow>
-#include <QMap>
 #include <QProcess>
-#include <QSet>
+#include <QStringList>
 #include <functional>
 #include <memory>
+
+#include "game_automation/common/runner_events.h"
+#include "game_automation/ui/annotation_session.h"
 
 class CodeEditor;
 class QTreeWidget;
@@ -36,8 +38,8 @@ public:
   bool openDataset(const QString &root, QString *error = nullptr);
   /// @brief 标注变更与恢复入口；草稿独立于正式数据集，导出成功后清理对应修改。
   bool addAnnotation(const QRect &rectangle, const QString &category);
-  QJsonArray currentAnnotations() const { return m_boxes; }
-  bool hasUnsavedAnnotations() const { return !m_dirtyImages.isEmpty(); }
+  QJsonArray currentAnnotations() const { return m_session.boxes(); }
+  bool hasUnsavedAnnotations() const { return m_session.hasUnsaved(); }
   bool saveAnnotationDraft(QString *error = nullptr);
   bool restoreAnnotationDraft(const QString &path, QString *error = nullptr);
   bool discardAnnotationDraft();
@@ -81,6 +83,14 @@ private:
   void showStatus(const QString &text);
   /// @brief 应用主题样式（工具栏/日志面板），主题切换时重调。
   void applyStyle();
+  /// @brief 后台校验并通过结果切换数据集（导入入口不阻塞 UI）。
+  void importDataset(const QString &root);
+  /// @brief 后台校验并恢复草稿（启动提示/工具栏入口不阻塞 UI）。
+  void restoreDraft(const QString &path);
+  /// @brief 应用已扫描的数据集；调用方负责未导出标注的确认。
+  void applyDataset(DatasetSnapshot snapshot);
+  /// @brief 应用已校验的草稿；调用方负责未导出标注的确认。
+  bool applyDraftRestore(DraftSnapshotData data, QString *error);
 
   QTreeWidget *m_tree = nullptr;
   CodeEditor *m_editor = nullptr;
@@ -94,34 +104,25 @@ private:
   QProcess m_probe;
   QTimer *m_probeTimeout = nullptr;
   QTimer *m_probeIdle = nullptr;
-  QByteArray m_probePending;
+  RunnerEventDecoder m_probeDecoder;  ///< 离线试跑 JSONL 解码
   QByteArray m_probeRequest;
   QString m_probeIdentity;
   int m_probeId = 0;
   QTreeWidget *m_diagnostics = nullptr;
-  QByteArray m_pending;
+  RunnerEventDecoder m_outputDecoder;  ///< 运行用例 JSONL 解码
   QString m_package;
   QString m_file;
-  QString m_imagePath;
   QString m_runner;
   QString m_models;
   QString m_resultRoot;
   QString m_attemptRoot;
   std::unique_ptr<QEventLoopLocker> m_runLock;
   QImage m_image;
-  QJsonArray m_boxes;
-  QString m_datasetRoot;
-  QSet<QString> m_dirtyImages;
-  QMap<QString, QString> m_annotationHashes;
-  QMap<QString, QSize> m_annotationSizes;
-  QMap<QString, QJsonArray> m_annotationBaselines;
-  std::unique_ptr<AnnotationDraft> m_draft;
+  AnnotationSession m_session;
+  std::shared_ptr<AnnotationDraft> m_draft;
   QTimer *m_draftTimer = nullptr;
-  bool m_restoringDraft = false;
-  QStringList m_datasetImages;
-  QMap<QString, QJsonArray> m_annotations;
-  QJsonArray m_datasetClasses;
-  int m_sampleIndex = -1;
+  bool m_datasetScanning = false;
+  bool m_draftRestoring = false;
 };
 
 /// @brief --game-dev/--open 转发到已有工作区；普通代码生成启动保持既有行为。
