@@ -207,7 +207,7 @@
     "genAdd": false,
     "genEdit": false,
     "genDelete": false,
-    "genDetail": false,
+    "genDetail": true,
     "manualUpdateTime": true,
     "selCols": [
       {

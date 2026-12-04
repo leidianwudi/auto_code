@@ -1754,7 +1754,8 @@ export function buildAdminTplData(json: Object, file: String, suffixes: Object,
 
   // ── 操作列宽度（详情/编辑/删除为 16px 图标按钮 + 相邻 margin 12px，
   //    约每按钮 28px；自定义行按钮按“文字长度 * 16px + 图标 + 间隔”估算，
-  //    避免带图标+文字的多按钮被固定列宽裁掉文字）────────────────────
+  //    避免带图标+文字的多按钮被固定列宽裁掉文字；末尾 20px 为单元格
+  //    左右留白，纯自定义按钮操作列同样需要，否则会被省略成三个点）──────
   let baseActionCount = 0;
   if (!noDetail) { baseActionCount = baseActionCount + 1; }
   if (!noEdit) { baseActionCount = baseActionCount + 1; }
@@ -1768,7 +1769,10 @@ export function buildAdminTplData(json: Object, file: String, suffixes: Object,
     let rbTextLen: Int = 0;
     if (rb["showLabel"] == true && rbLabel != null) { rbTextLen = rbLabel.length; }
     let rbWidth: Int = rbTextLen * 16 + 12;  // 16px 字号 + 按钮间隔
-    if (rb["hasIcon"] == true) { rbWidth = rbWidth + 20; }  // 图标 16 + 间距 4
+    if (rb["hasIcon"] == true) {
+      // 纯图标按钮：16px 图标 + 12px 间隔；图标 + 文字：再加 4px 图文间距
+      rbWidth = rbWidth + (rbTextLen > 0 ? 20 : 16);
+    }
     if (rb["hasVisibleCondition"] == true) {
       // 同一状态字段的互斥按钮只占一份最大宽度
       let gk: String = rb["visibleField"];
@@ -1782,7 +1786,7 @@ export function buildAdminTplData(json: Object, file: String, suffixes: Object,
   for (gk in condGroupWidth) {
     actionColumnWidth = actionColumnWidth + condGroupWidth[gk];
   }
-  if (baseActionCount > 0) {
+  if (baseActionCount > 0 || rowButtons.length > 0) {
     actionColumnWidth = actionColumnWidth + baseActionCount * 28 + 20;
   }
   if (actionColumnWidth < 48) {
