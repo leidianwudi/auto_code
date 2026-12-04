@@ -21,9 +21,19 @@
       'status',
     ],
     appQuery: true,
-    apiExtPath: '@/api/shop/settlement',
-    apiExtNames: ['editShopSettlement'],
+    apiExtPath: '@/api/shop/actions',
+    apiExtNames: ['editShopSettlement', 'showShopBusiness'],
     buttons: [
+      {
+        actionKey: 'business',
+        actionType: 'ajax',
+        apiName: 'showShopBusiness',
+        buttonType: 'primary',
+        icon: 'ep:clock',
+        label: '查看营业状态',
+        position: 'row',
+        showLabel: false,
+      },
       {
         actionKey: 'settlement',
         actionType: 'ajax',

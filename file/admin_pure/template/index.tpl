@@ -285,7 +285,9 @@ ${if hasCustomButtons}
 // row 为 null 表示工具栏按钮触发，有值表示行操作列按钮触发
 const runCustomApi = async (api: any, id: any) => {
   try {
-    await api(id);
+    const result = await api(id);
+    // 自定义按钮自行完成查看类交互时返回 false，不再弹成功提示或刷新列表。
+    if (result === false) return;
     message("操作成功", { type: "success" });
     loadData();
   } catch (e: any) {
