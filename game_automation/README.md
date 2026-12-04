@@ -8,7 +8,7 @@
 
 - 纯 CLI，无 Qt Widgets/MySQL 依赖；游戏工作区复用原编辑器和主题。
 - 包/版本/路径/资产校验，setup/entry/teardown/recovery，串行批量、重复运行。
-- 独立 worker、Job Object、stdin 取消、阶段/总超时、输入账本和父进程兜底释放。
+- 独立 worker、Job Object、显式 `--control-stdin` 取消、阶段/总超时、输入账本和父进程兜底释放。
 - 业务断言不可被 catch 吞掉；坏包、脚本错误、环境错误、超时、崩溃分别报告。
 - DXGI 客户区抓帧，WIC Unicode 图像读写，OpenCV ROI 模板匹配。
 - ONNX Runtime DirectML、显式 CPU 离线基准，YOLOv8 原始输出及 xyxy/score/class 输出。
@@ -48,7 +48,7 @@ $runner = './build/game-vision/Release/game_runner.exe'
 
 图片由 tools/generate_fixtures.py 生成。示例验证匹配、坐标和多游戏包隔离，不证明真实游戏识别精度。
 
-summary 事件打印 summaryPath，打开同目录 report.html。每次尝试保留 result.json、events.jsonl、stderr.log、evidence/。stdout 为 JSONL，诊断走 stderr。大批量 summary 事件只带路径和数量，完整结果读取 summary.json。
+summary 事件打印 summaryPath，打开同目录 report.html。每次尝试保留 result.json、events.jsonl、stderr.log、evidence/。stdout 为 JSONL，诊断走 stderr。大批量 summary 事件只带路径和数量，完整结果读取 summary.json。summary v2 以 `tasks` 聚合同一 taskId 的全部尝试，保留 `firstFailure`、`strictStatus`、`finalStatus`、`flaky` 与恢复结论；`selection` 记录失败重跑的选择结果。
 
 ## 开发工作区
 
@@ -78,7 +78,7 @@ summary 事件打印 summaryPath，打开同目录 report.html。每次尝试保
 
 ```json
 {
-  "schemaVersion": 1,
+  "schemaVersion": 2,
   "engineApiVersion": 1,
   "capabilityVersion": 1,
   "gameId": "my_game",
@@ -100,7 +100,7 @@ setup 失败跳过 entry，正常错误仍执行 teardown；取消或强杀后�
 
 真实用例失败且不能确认基线已恢复时，停止后续真实输入并记录 skipped 原因。
 
-重试最多一次，仅匹配 retry.reasons，重新启动 worker 并执行 setup。首次失败保留；重试通过仍返回非零，summary.flakyCases 单列波动用例。
+重试最多一次，仅匹配 retry.reasons，重新启动 worker 并执行 setup。首次失败保留；重试通过仍返回非零，summary.flakyCases 单列波动用例。`--rerun-failed` 默认按严格结论选择，因此波动用例会再次执行；只有显式 `--rerun-policy final` 才跳过最终通过的任务。
 
 ## .ac 能力
 
@@ -226,8 +226,11 @@ game_runner --run <case.gcase> --multi --targets <targets.json> --output <dir> [
 ```json
 {
   "concurrency": 8,
+  "executionMode": "isolated_workers",
   "targets": [
-    {"id": "ld-0", "type": "adb", "adb": {"path": "D:/LDPlayer/adb.exe", "serial": "127.0.0.1:5555"}},
+    {"id": "ld-0", "type": "adb", "profile": "1080p", "androidPackage": "com.game.demo",
+     "restartAttempts": 2,
+     "adb": {"path": "D:/LDPlayer/adb.exe", "serial": "127.0.0.1:5555"}},
     {"id": "ld-1", "type": "adb", "adb": {"serial": "127.0.0.1:5557"}},
     {"id": "vb-0", "type": "vm", "vm": {"provider": "virtualbox", "path": "C:/Program Files/Oracle/VirtualBox/VBoxManage.exe", "name": "win10"}},
     {"id": "vmw-0", "type": "vm", "vm": {"provider": "vmware", "path": "C:/Program Files (x86)/VMware/VMware Workstation/vmrun.exe", "name": "D:/vm/win10.vmx", "user": "guest", "passwordEnv": "GAME_VM_PASSWORD"}}
@@ -235,8 +238,12 @@ game_runner --run <case.gcase> --multi --targets <targets.json> --output <dir> [
 }
 ```
 
+- `executionMode` 可选 `isolated_workers`（默认）或 `in_process_lanes`。进程内 lane 只接受 adb/vm/none，所有 lane 共享一个检测器会话和有界推理串行锁；window 目标仍必须使用独立 worker。
+- `profile` 为每目标显式选择 profile；缺失时使用 case.profile，未知 profile 在启动设备前拒绝。
+- `healthCommand`/`restartCommand` 是字符串数组，支持 `{serial}` `{device}` `{package}` `{activity}` 占位符；`restartAttempts` 默认在有 restartCommand 时为 1，范围 0..5。ADB 目标可只声明 `androidPackage`/`androidActivity`，自动生成 `pidof` 健康检查和 `am start`/`monkey` 重启命令。被测游戏崩溃后自动重启并从用例入口重跑，不保存断点；脚本必须幂等。
+
 - `--multi` 只接受单个 `.gcase`，`targets` 只支持 `adb`、`vm` 和无设备的 `none`（用于离线试跑）；`window` 不支持，因为 SendInput 只能操作前台单窗口。
-- 每路独立结果目录位于 `<output>/<runId>/lanes/<targetId>/<laneRunId>/`，汇总的 `attempts[].resultDirectory` 是结果定位依据。外层根目录写 `summary.json`；取消后未开始的目标与轮次也产生终态。
+- 每路独立结果目录位于 `<output>/<runId>/lanes/<targetId>/<laneRunId>/<caseId>/r<round>-a<n>/`，汇总的 `attempts[].resultDirectory` 是结果定位依据。外层根目录写 `summary.json`；取消后未开始的目标与轮次也产生终态。
 - `concurrency` 为 1..64，默认取目标数并最多 64。每路拥有独立 worker 和模型会话，按设备显存与内存设置并发数；不再以线程共享会话换取无法强制终止的原生调用。
 - 原生调用卡住时仅终止本路 worker 的 Job；恢复脚本在新 worker 中运行。不健康状态按资源隔离，恢复失败的目标后续轮次标记跳过。
 - VirtualBox 抓帧用 `screenshotpng`，原生输入只支持键盘（`keyboardputscancode`）；鼠标输入需要给 `vm.inputCommand` 配一个访客代理命令。
@@ -262,6 +269,23 @@ python game_automation/tools/prune_results.py --root '<运行结果根>' --days 
 普通 Windows CI 运行核心/视觉离线测试；专用交互工作流仅手动触发，需配置 machine 环境变量 GAME_TEST_RUNNER/SUITE/MODELS，并显式勾选 allow_input。可选 DATASET/MODEL_CASE/MODEL_BASELINE 接入真实模型门槛。工作流文件已提供，远端运行与真实游戏验收尚未执行。
 
 
+## 0.3.0 结果 v2、任务身份与失败重跑
+
+- result、summary、report 和 gates 统一为 `resultSchemaVersion=2`；旧 summary 直接拒绝并提示重新生成，不提供迁移工具。
+- `taskId` 由逻辑用例、目标、profile 和轮次组成；`attemptId` 在任务内附加尝试号。结果目录使用独立的短名称（`<caseId>/r<round>-a<n>`），不把逻辑身份当路径。
+- summary.tasks 保留每次尝试链、首次失败、严格/最终状态、flaky、是否进入入口和恢复结论；retry 通过不会清除 firstFailure。
+- 加载失败的包保留工作区相对 `packageKey` 和可解析的 `logicalCaseId`，身份未知时使用 `invalid.<hash>` 内部身份；修复配置后可在同一 `--run` 工作区重新映射。
+- 预检/快照失败的逻辑身份保持真实 caseId；重跑默认 strict，包含先失败后通过；`--rerun-policy final` 为显式替代策略。
+- 空选择不再静默成功：确实没有失败时退出 0 并记录 `selection.empty`；失败身份无法映射到当前工作区时退出 4。部分映射在 `selection.unmapped` 和 `selection.warning` 中提示。
+- 控制通道必须显式传 `--control-stdin`；未传时 stdin（包括空管道、DEVNULL、CI 批处理）一律忽略。GUI、supervisor 启动 worker 和需要取消的测试都显式传入；控制管道断开按失联取消。运行时输出 `runState` 的 preparing/running/cancelling/releasing/finished，GUI 在停止过程中显示当前步骤。
+- 并发事件统一携带 runId/taskId/targetId/attemptId；GUI 按复合键保存每次尝试的证据图和最后观测，目标切换不串图，运行截图与标注样本上下文分离。
+- 编辑文件保存前复核磁盘摘要；未修改缓冲自动重载外部更新，双方都修改时提供保留副本/重载/显式覆盖，未解决冲突不再启动运行或资产写入。
+- waitFor/waitForDetection 使用显式谓词和帧时效：absent 只表示数量 0，countAtLeast/countBelow 才接受 minCount；capture 区分 sampledAt、contentChangedAt 和 updated，detect 的 maxAgeMs 使用最近有效采样时间。
+- 外部命令按块排空 stdout/stderr 并执行运行期配额；超限、超时、取消、启动失败和命令失败分别归类，诊断尾部有界并在出口统一脱敏。
+- 快照只复制显式输入清单，先在 staging 校验后原子发布；run-plan.json 记录计划任务、目标、profile、快照和资源。
+- `--check-package <case-or-suite> [--models-root <dir>] [--gates <json>]` 执行无副作用检查：资产、模型、profile、后端命令和凭据存在性，不启动设备、不发送输入。
+- `executionMode: in_process_lanes` 使用单进程多 lane 和共享检测器会话；单 lane 断言/脚本/超时不影响其他 lane。目标可配置健康检查与重启命令，游戏崩溃后重启并从入口整段重跑，记录 crashCount/recovered/recovery_exhausted。
+
 ## 0.2.1 可靠性更新
 
 - 父进程 stdout 改为独立写线程与 1 MiB 有界队列，另有至多一条正在写入的消息。看护、取消和输入账本处理不等待外部消费者读取日志。积压时优先丢弃进度，必要时淘汰旧 attempt 通知以保留汇总入口；落盘结果不受影响。退出限时排空并取消系统写入。
@@ -275,13 +299,13 @@ python game_automation/tools/prune_results.py --root '<运行结果根>' --days 
 
 工作区区分“运行当前用例”和“运行整个套件”。双击用例文件或用例目录选择当前用例，工具栏显示 gameId/id、目标和 profile。离线匹配、模型试跑及 ROI/模板保存始终使用当前用例。选择 profile 后资产写入该 profile；首次覆盖 templates/rois 整节时继承原有效内容，图片尺寸不一致时拒绝保存。新建包须提供独立用例 ID。选择 targets.json 后，“运行当前用例”使用并发模式；清除目标选择后恢复单目标。
 
-每次执行先把包内文件与静态 import 闭包复制到运行目录。run-snapshot.json 记录源路径映射、文件 SHA-256、模型/metadata 指纹和内容 snapshotId；同一次运行的多轮、重试和恢复共用固定脚本与资产。--image 也复制进快照。summary.runOptions 保存 runner 版本、引擎模式、输入权限及轮数，gatePolicy 保存本轮完整覆盖门槛。快照上限 10000 个文件、512 MiB，拒绝目录链接及包内输出目录。模型不重复复制，重新加载时核对其内容；改动模型或 metadata 后复现会明确失败，须恢复原文件。可直接 --run <运行目录中的 snapshot 包> 复现。静态 import 之外，脚本主动读取的数据库、网络和任意动态路径仍是外部依赖，须由用例准备流程控制。
+每次执行先把显式输入清单复制到运行目录：manifest、case 配置、setup/entry/teardown/recovery、静态 import 闭包、模板/图片和 manifest.inputs 声明的额外文件；未被引用的 `.env`、草稿、缓存、VCS 与输出目录不会进入快照。`.env` 等敏感/生成文件只有写入 manifest.inputs 才允许冻结。快照先在 staging 中复制、校验哈希和源版本，再写 run-snapshot.json 完成标记并原子发布；失败或取消不会留下可运行半成品。run-snapshot.json 记录源路径映射、SHA-256、输入类别、模型/metadata 指纹和内容 snapshotId；同一次运行的多轮、重试和恢复共用固定脚本与资产。--image 也复制进快照。summary.runOptions 保存 runner 版本、引擎模式、输入权限及轮数，gatePolicy 保存本轮完整覆盖门槛。快照上限 10000 个文件、512 MiB 和 120 秒启动预算，拒绝目录链接及包内输出目录。模型不重复复制，重新加载时核对其内容；改动模型或 metadata 后复现会明确失败，须恢复原文件。可直接 --run <运行目录中的 snapshot 包> 复现。静态 import 之外，脚本主动读取的数据库、网络和任意动态路径仍是外部依赖，须由用例准备流程控制；需要冻结时加入 manifest.inputs。
 
 设备租约覆盖 Windows 登录会话桌面、ADB serial、VM provider/name，跨 runner 生效。VMware 路径规范化。ADB 设备别名、VirtualBox 名称/UUID 等无法仅凭文本自动等价，使用别名时必须为所有指向同一设备的 source 指定相同的 resourceId；targets 中资源重复会被拒绝。VM 密码使用 passwordEnv 引用进程环境变量，运行快照拒绝明文 vm.password；不要把凭据写入脚本或其他资产。VMware 工具自身仍使用凭据参数，运行主机需受控。
 
 manifest 可声明 requiredCapabilities 数组，例如 ["capture","template","key.hold"]，运行前先检查后端能力，检查失败不触碰设备。能力名为 capture、template、detect、key.tap、key.hold、mouse.tap、mouse.hold、mouse.relative；vision 能力取决于构建。ADB 仅 key.tap/mouse.tap，keyDown/keyUp 与非零 holdMs 会明确失败，省略 holdMs 的 key/click 是完整 tap。VirtualBox 原生仅键盘，VM 外部输入代理需满足所声明的键盘/鼠标协议。--list-capabilities --json 返回每个函数的参数、返回值和完成语义，编辑器据此补全函数名/参数名；工具栏“能力 API 说明”列出签名。
 
-waitFor 与 waitForDetection 支持 state:"present"|"absent"、stableFrames（连续采样次数，默认 1）、intervalMs 和必填 timeoutMs。检测等待还支持 classes/minCount。每轮重新抓帧，返回 matched、timedOut、stableFrames、elapsedMs 及最后观测；超时返回未匹配，不自动断言，业务代码据此恢复或断言。等待受到阶段/尝试预算和取消约束。公共函数见 script/lib/game_state.ac，魔兽世界状态函数示例见 script/examples/world_of_warcraft/shared/ui.ac；快捷键和模板须按真实客户端标定。
+waitFor 与 waitForDetection 使用显式谓词：state 为 present（数量≥1）、absent（数量=0）、countAtLeast（数量≥minCount）或 countBelow（数量<minCount）；countAtLeast/countBelow 只用于检测并必须提供 minCount，absent/present 携带 minCount>1 会报配置错误。稳定性可选 stableFrames（连续满足采样数，默认 1）、stableNewFrames（连续满足且画面更新的新帧数）和 stableMs（连续满足持续时间）；requireNewFrame=true 时至少观察到一帧操作后的新内容才开始计数。结果包含 observedCount、frameId、frameSampledAt、frameUpdated、frameSource、稳定计数、elapsedMs 和 termination（matched/timeout）。
 
 失败断言在调用时记录文件、行号、阶段、正在执行的步骤和最后模板/检测观测；catch/finally 后仍保留首次失败。file 指向原始源码，snapshotFile 指向实际执行的固定副本，截图和观测保留在结果中。
 
@@ -291,6 +315,6 @@ game_runner --run <case-or-suite> --output <dir> --baseline <previous-summary.js
 game_runner --run <case-or-suite> --output <dir> --rerun-failed <previous-summary.json>
 ```
 
-gates 支持 minExecuted、maxSkipRatio（0..1）、requiredCases（完整 gameId.id）、requiredTargets（targets 的 id）。按 case/target/round 的最终计划项统计，重试不重复计数；所有计划项必须有终态，skip 不能算执行，必需身份至少有一次 passed。任何门槛失败返回断言失败码 1；已有更严重失败保留。默认维持允许声明 skip 的开发运行方式，发布 CI 必须传 --gates（交互工作流要求配置机器环境变量 GAME_TEST_GATES 指向该 JSON）；示例见 script/release_gates.example.json。基线对比记录状态、版本和耗时变化；--rerun-failed 按 case/target 选择失败或取消的项目，使用当前脚本重新验证，严格首次失败规则仍有效。复现旧版本应运行旧快照。
+gates 使用 schemaVersion=2，支持 minExecuted、maxSkipRatio（0..1）、maxFlakyItems、requiredCases（完整 gameId.id）、requiredTargets（targets 的 id）和 requiredItems（caseId/targetId/profile/requiredRounds/minSuccessfulBusinessAssertions）。按 taskId 对照 run-plan 逐项检查缺失、重复和意外终态；skip 不能算执行，严格结论才计入 passed，重试通过不能掩盖首次失败。requiredItems 可表达具体 case/target/profile 组合和轮次通过要求，业务用例可要求成功断言。summary.gates 另外报告 flaky、recoveryFailed、unexecuted、assertion 总数/成功/失败。任何门槛失败返回断言失败码 1；已有更严重失败保留。旧门槛没有 schemaVersion=2 会直接拒绝。基线对比记录严格/最终状态、快照和可比性：runner、引擎模式、模型、profile 或设备变化时标记不可直接比较；耗时差值只在双方都有足够重复样本时给出。`--rerun-failed` 默认使用严格结论，先失败后通过的任务也会重新执行，`--rerun-policy final` 才只选择最终失败的任务。旧版 summary 不再读取，必须用当前 runner 重新生成；空选择输出 `selection.empty` 并区分“没有失败”和“失败身份无法映射”。
 
 当前没有独立拖动 API，mouse.drag 不属于已支持能力。当前支持和验收状态见 COMPATIBILITY.md。合成数据、模拟命令协议通过均不代表魔兽世界、真实 ADB/VM 或实际输入已经验收。

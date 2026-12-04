@@ -39,55 +39,184 @@ void preflightCapabilities(const CasePackage &package, bool imageOverride) {
 }
 
 QJsonArray gameApiDescriptors() {
-  const QMap<QString, QStringList> parameters{
-      {"step", {"name:string", "state:begin|end"}},
-      {"echo", {"...:any"}},
-      {"findTemplate", {"name:string", "roi?:string", "threshold?:number"}},
-      {"findAll", {"name:string", "roi?:string", "threshold?:number"}},
-      {"detect", {"roi?:string", "classes?:string[]", "conf?:number", "iou?:number"}},
-      {"detectCached", {"roi?:string", "classes?:string[]", "conf?:number", "iou?:number"}},
+  const auto parameter = [](const QString &name, const QString &type, bool required) {
+    return QJsonObject{{"name", name}, {"type", type}, {"required", required}};
+  };
+  const auto integer = [](const QString &name, bool required, int low, int high,
+                          const QJsonValue &fallback = {}) {
+    QJsonObject value{{"name", name}, {"type", "integer"}, {"required", required},
+                      {"min", low},  {"max", high}};
+    if (!fallback.isUndefined()) value["default"] = fallback;
+    return value;
+  };
+  const auto number = [](const QString &name, bool required, double low, double high) {
+    return QJsonObject{{"name", name},     {"type", "number"}, {"required", required},
+                       {"min", low},       {"max", high}};
+  };
+  const auto enumeration = [](const QString &name, bool required, const QStringList &values,
+                              const QString &fallback = {}) {
+    QJsonObject value{{"name", name},
+                      {"type", "enum"},
+                      {"required", required},
+                      {"values", QJsonArray::fromStringList(values)}};
+    if (!fallback.isEmpty()) value["default"] = fallback;
+    return value;
+  };
+  const auto returns = [](const QString &type, const QJsonObject &fields = {}) {
+    QJsonObject value{{"type", type}};
+    if (!fields.isEmpty()) value["fields"] = fields;
+    return value;
+  };
+  const QMap<QString, QJsonArray> parameters{
+      {"step", QJsonArray{parameter("name", "string", true),
+                          enumeration("state", true, {"begin", "end"})}},
+      {"echo", QJsonArray{}},
+      {"findTemplate",
+       QJsonArray{parameter("name", "string", true), parameter("roi", "string", false),
+                  number("threshold", false, 0, 1), number("scale", false, 0.1, 4),
+                  QJsonObject{{"name", "scales"}, {"type", "number[]"}, {"required", false}}}},
+      {"findAll",
+       QJsonArray{parameter("name", "string", true), parameter("roi", "string", false),
+                  number("threshold", false, 0, 1), number("scale", false, 0.1, 4),
+                  integer("maxCount", false, 1, 50)}},
+      {"detect",
+       QJsonArray{parameter("roi", "string", false),
+                  QJsonObject{{"name", "classes"}, {"type", "string[]"}, {"required", false}},
+                  number("conf", false, 0, 1), number("iou", false, 0, 1),
+                  integer("maxCount", false, 1, 50), integer("maxAgeMs", false, 0, 3600000, 250)}},
+      {"detectCached",
+       QJsonArray{parameter("roi", "string", false),
+                  QJsonObject{{"name", "classes"}, {"type", "string[]"}, {"required", false}},
+                  number("conf", false, 0, 1), number("iou", false, 0, 1),
+                  integer("maxCount", false, 1, 50), integer("maxAgeMs", false, 0, 3600000, 250)}},
       {"waitFor",
-       {"name:string", "timeoutMs:integer", "intervalMs?:integer=50", "stableFrames?:integer=1",
-        "state?:present|absent"}},
+       QJsonArray{parameter("name", "string", true), integer("timeoutMs", true, 1, 3600000),
+                  parameter("roi", "string", false), number("threshold", false, 0, 1),
+                  number("scale", false, 0.1, 4),
+                  QJsonObject{{"name", "scales"}, {"type", "number[]"}, {"required", false}},
+                  integer("intervalMs", false, 1, 60000, 50),
+                  integer("stableFrames", false, 1, 1000, 1),
+                  integer("stableNewFrames", false, 0, 1000, 0),
+                  integer("stableMs", false, 0, 3600000, 0),
+                  QJsonObject{{"name", "requireNewFrame"},
+                              {"type", "boolean"},
+                              {"required", false},
+                              {"default", false}},
+                  enumeration("state", false, {"present", "absent"}, "present")}},
       {"waitForDetection",
-       {"timeoutMs:integer", "classes?:string[]", "minCount?:integer=1", "intervalMs?:integer=50",
-        "stableFrames?:integer=1", "state?:present|absent"}},
-      {"key", {"code:string", "holdMs?:integer=40 (held backends only)"}},
-      {"keyDown", {"code:string"}},
-      {"keyUp", {"code:string"}},
-      {"click", {"x:integer", "y:integer", "button?:string=left", "holdMs?:integer"}},
-      {"clickOn",
-       {"name:string", "roi?:string", "threshold?:number", "button?:string", "holdMs?:integer"}},
-      {"mouseMoveRel", {"dx:integer", "dy:integer"}},
-      {"sleep", {"ms:integer"}},
-      {"log", {"text:string"}},
-      {"saveEvidence", {"tag?:string"}},
-      {"assert", {"condition:boolean", "message?:string"}},
-      {"assertFound", {"name:string", "roi?:string", "threshold?:number"}}};
-  const QMap<QString, QString> returns{
-      {"now", "{ms:number}"},
-      {"params", "case.params object"},
-      {"metrics", "process metrics object"},
-      {"echo", "input object"},
-      {"capture", "frame descriptor"},
-      {"windowInfo", "source geometry"},
-      {"findTemplate", "{found:boolean,frameId,conf,x,y,w,h,...}"},
-      {"findAll", "{found:boolean,items:array,...}"},
-      {"detect", "{items:array,frameId,...}"},
-      {"detectCached", "{items:array,frameId,...}"},
-      {"waitFor", "{matched:boolean,timedOut:boolean,stableFrames,elapsedMs,found,...}"},
-      {"waitForDetection", "{matched:boolean,timedOut:boolean,stableFrames,elapsedMs,items,...}"},
-      {"saveEvidence", "{path:string}"},
-      {"step", "{ok:true}|{costMs:number}"},
-      {"assertFound", "template result; sticky assertion failure on missing"}};
+       QJsonArray{integer("timeoutMs", true, 1, 3600000),
+                  QJsonObject{{"name", "classes"}, {"type", "string[]"}, {"required", false}},
+                  parameter("roi", "string", false), number("conf", false, 0, 1),
+                  number("iou", false, 0, 1), integer("maxCount", false, 1, 50),
+                  integer("minCount", false, 1, 50, 1),
+                  integer("intervalMs", false, 1, 60000, 50),
+                  integer("stableFrames", false, 1, 1000, 1),
+                  integer("stableNewFrames", false, 0, 1000, 0),
+                  integer("stableMs", false, 0, 3600000, 0),
+                  QJsonObject{{"name", "requireNewFrame"},
+                              {"type", "boolean"},
+                              {"required", false},
+                              {"default", false}},
+                  enumeration("state", false,
+                              {"present", "absent", "countAtLeast", "countBelow"},
+                              "present")}},
+      {"key", QJsonArray{parameter("code", "string", true),
+                         integer("holdMs", false, 0, 10000)}},
+      {"keyDown", QJsonArray{parameter("code", "string", true)}},
+      {"keyUp", QJsonArray{parameter("code", "string", true)}},
+      {"click", QJsonArray{integer("x", true, 0, 32768), integer("y", true, 0, 32768),
+                           enumeration("button", false, {"left", "right", "middle"}, "left"),
+                           integer("holdMs", false, 0, 10000)}},
+      {"clickOn", QJsonArray{parameter("name", "string", true),
+                             parameter("roi", "string", false), number("threshold", false, 0, 1),
+                             enumeration("button", false, {"left", "right", "middle"}, "left"),
+                             integer("holdMs", false, 0, 10000)}},
+      {"mouseMoveRel", QJsonArray{integer("dx", true, -32768, 32768),
+                                  integer("dy", true, -32768, 32768)}},
+      {"sleep", QJsonArray{integer("ms", true, 0, 3600000)}},
+      {"windowInfo", QJsonArray{}},
+      {"log", QJsonArray{parameter("text", "string", true)}},
+      {"saveEvidence", QJsonArray{parameter("tag", "string", false)}},
+      {"assert", QJsonArray{QJsonObject{{"name", "condition"},
+                                        {"type", "boolean"},
+                                        {"required", true}},
+                            parameter("message", "string", false)}},
+      {"assertFound", QJsonArray{parameter("name", "string", true),
+                                 parameter("roi", "string", false),
+                                 number("threshold", false, 0, 1),
+                                 number("scale", false, 0.1, 4),
+                                 QJsonObject{{"name", "scales"},
+                                             {"type", "number[]"},
+                                             {"required", false}}}}};
+  const QMap<QString, QJsonObject> returnValues{
+      {"metrics", returns("object", {{"workingSetBytes", "number"},
+                                     {"privateBytes", "number"},
+                                     {"handles", "number"},
+                                     {"gpus", "array"}})},
+      {"echo", returns("object")},
+      {"now", returns("object", {{"ms", "number"}})},
+      {"params", returns("object")},
+      {"step", returns("object", {{"ok", "boolean"}, {"costMs", "number"}})},
+      {"capture", returns("object", {{"frameId", "number"}, {"w", "number"}, {"h", "number"},
+                                     {"sampledAt", "number"}, {"contentChangedAt", "number"},
+                                     {"updated", "boolean"}, {"source", "string"}})},
+      {"findTemplate", returns("object", {{"found", "boolean"}, {"frameId", "number"},
+                                          {"conf", "number"}, {"x", "number"}, {"y", "number"},
+                                          {"w", "number"}, {"h", "number"}})},
+      {"findAll", returns("object", {{"found", "boolean"}, {"items", "array"},
+                                     {"frameId", "number"}})},
+      {"detect", returns("object", {{"items", "array"}, {"frameId", "number"},
+                                    {"modelMetadataHash", "string"}})},
+      {"detectCached", returns("object", {{"items", "array"}, {"frameId", "number"},
+                                          {"cached", "boolean"}})},
+      {"waitFor", returns("object", {{"matched", "boolean"}, {"timedOut", "boolean"},
+                                     {"observedCount", "number"},
+                                     {"stableFrames", "number"},
+                                     {"stableNewFrames", "number"},
+                                     {"stableDurationMs", "number"}, {"frameId", "number"},
+                                     {"elapsedMs", "number"}, {"termination", "string"}})},
+      {"waitForDetection", returns("object", {{"matched", "boolean"}, {"timedOut", "boolean"},
+                                              {"observedCount", "number"},
+                                              {"stableFrames", "number"},
+                                              {"stableNewFrames", "number"},
+                                              {"stableDurationMs", "number"},
+                                              {"frameId", "number"}, {"elapsedMs", "number"},
+                                              {"termination", "string"}, {"items", "array"}})},
+      {"windowInfo", returns("object", {{"x", "number"}, {"y", "number"}, {"w", "number"},
+                                        {"h", "number"}, {"dpiScale", "number"}})},
+      {"click", returns("object", {{"ok", "boolean"}})},
+      {"clickOn", returns("object", {{"ok", "boolean"}, {"x", "number"}, {"y", "number"}})},
+      {"key", returns("object", {{"ok", "boolean"}})},
+      {"keyDown", returns("object", {{"ok", "boolean"}})},
+      {"keyUp", returns("object", {{"ok", "boolean"}})},
+      {"mouseMoveRel", returns("object", {{"ok", "boolean"}})},
+      {"sleep", returns("object", {{"ok", "boolean"}})},
+      {"log", returns("object", {{"ok", "boolean"}})},
+      {"saveEvidence", returns("object", {{"path", "string"}})},
+      {"assert", returns("object", {{"ok", "boolean"}})},
+      {"assertFound", returns("object", {{"found", "boolean"}, {"items", "array"}})}};
+  const QMap<QString, QStringList> capabilities{
+      {"capture", {"capture"}},       {"findTemplate", {"template"}},
+      {"findAll", {"template"}},      {"detect", {"detect"}},
+      {"detectCached", {"detect"}},   {"waitFor", {"template"}},
+      {"waitForDetection", {"detect"}}, {"key", {"key.tap"}},
+      {"keyDown", {"key.hold"}},      {"keyUp", {"key.hold"}},
+      {"click", {"mouse.tap"}},       {"clickOn", {"mouse.tap"}},
+      {"mouseMoveRel", {"mouse.relative"}}};
   QJsonArray result;
-  for (const auto &name : gameFunctions())
+  for (const auto &name : gameFunctions()) {
+    QJsonArray fields;
+    for (const auto &value : parameters.value(name)) fields.append(value);
     result.append(QJsonObject{
         {"name", name},
-        {"parameters", QJsonArray::fromStringList(parameters.value(name))},
-        {"returns", returns.value(name, "{ok:boolean,...}")},
+        {"parameters", fields},
+        {"returns", returnValues.value(name, returns("object"))},
+        {"capabilities",
+         QJsonArray::fromStringList(capabilities.value(name))},
+        {"variadic", name == "echo"},
         {"completion",
          "synchronous; waits are cancellable; input completes when backend command returns"}});
+  }
   return result;
 }
 }  // namespace GameTest

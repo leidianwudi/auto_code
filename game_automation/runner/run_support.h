@@ -3,30 +3,64 @@
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QString>
+#include <QVector>
 #include <atomic>
 
 #include "case_package.h"
 
 namespace GameTest {
 struct RunOptions;
+/// @brief 失败重跑策略：严格结论包含所有尝试，最终结论只看最后一次尝试。
+enum class RerunPolicy { Strict, Final };
+
+/// @brief 机器可读策略名，写入 summary.selection。
+QString rerunPolicyName(RerunPolicy policy);
+/// @brief 解析 CLI 值；未知值返回 false，不隐式回退。
+bool parseRerunPolicy(const QString &value, RerunPolicy *policy);
+
+/// @brief 从 v2 summary 中提取本次目标范围内符合策略的失败任务。
+struct RerunSelection {
+  bool enabled = false;
+  RerunPolicy policy = RerunPolicy::Strict;
+  QString targetScope;
+  QVector<QJsonObject> failedTasks;
+  int outOfScopeFailures = 0;
+};
+
 /// @brief 记录复现所需的引擎模式和权限等选项，不将设备凭据写入汇总。
 QJsonObject describeRunOptions(const RunOptions &options);
-/// @brief 固化包内资产、静态 import 闭包和模型指纹，重试仅使用此副本。
+/// @brief 固化显式输入清单、静态 import 闭包和模型指纹；staging 完成后原子发布。
 CasePackage freezePackage(const CasePackage &package, const QString &directory,
                           const QJsonObject &sourceOverride = {},
-                          const QString &imageOverride = {});
+                          const QString &imageOverride = {},
+                          const std::atomic_bool *cancelled = nullptr);
 /// @brief 加载已固化包时校验文件及外部模型，避免把修改后的内容当作原运行复现。
 void verifySnapshot(const QString &directory);
 /// @brief 根据真实设备身份生成跨 runner 租约路径；离线源返回空。
 QString resourceLeasePath(const QJsonObject &source);
-/// @brief 消费父控制管道；管道断开即取消，普通终端或空设备不受影响。
+/// @brief 仅在显式 --control-stdin 时消费父控制管道；管道断开即取消。
 void pollRunControl(QByteArray &pending, std::atomic_bool &cancelled);
-/// @brief 校验门槛配置并以最终计划项统计覆盖率；重试不重复计数。
-QJsonObject evaluateGates(const QJsonObject &policy, const QJsonArray &attempts, int scheduled);
-/// @brief 串行和并发共用 HTML 汇总，链接到每个目标的结果、快照证据和恢复记录。
+/// @brief 只接受 v2 summary；旧文件直接拒绝并提示重新生成。
+void validateSummaryV2(const QJsonObject &summary);
+/// @brief 无副作用包检查：资产、模型、profile、后端命令与凭据存在性，不启动设备。
+QJsonObject diagnosePackages(const QString &directory, const QString &modelsRoot);
+/// @brief 按 taskId 聚合尝试，保留首次失败、严格/最终状态与恢复结论。
+QJsonArray buildTaskResults(const QJsonArray &attempts);
+/// @brief 根据策略和目标范围构建失败选择集。
+RerunSelection buildRerunSelection(const QJsonObject &baseline, RerunPolicy policy,
+                                   const QString &targetScope);
+/// @brief 当前已加载包匹配的失败任务；身份未知的历史任务忽略 profile。
+QVector<QJsonObject> selectedTasksForCase(const RerunSelection &selection, const QString &caseId,
+                                          const QString &targetId, const QString &profile);
+/// @brief 当前工作区包选择键匹配的失败任务，用于坏包修复后重映射。
+QVector<QJsonObject> selectedTasksForPackageKey(const RerunSelection &selection,
+                                                const QString &packageKey);
+/// @brief 校验 v2 门槛并按计划任务逐项统计覆盖、波动、恢复和断言。
+QJsonObject evaluateGates(const QJsonObject &policy, const QJsonArray &attempts,
+                          const QStringList &plannedTasks);
+/// @brief 串行和并发共用 HTML 汇总，链接到每个任务的结果、尝试链和恢复记录。
 void writeRunHtml(const QString &path, const QJsonObject &summary);
-/// @brief 对同一 case/target/round 的最终终态进行历史比较。
-QJsonObject compareRuns(const QJsonObject &baseline, const QJsonArray &attempts);
-/// @brief 失败选择集同时保留目标维度，供 --rerun-failed 使用。
-bool wasFailed(const QJsonObject &baseline, const QString &caseId, const QString &targetId);
+/// @brief 对同一 taskId 的最终终态和历史可比性进行比较。
+QJsonObject compareRuns(const QJsonObject &baseline, const QJsonArray &attempts,
+                        const QJsonObject &currentOptions = {});
 }  // namespace GameTest

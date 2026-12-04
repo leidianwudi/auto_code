@@ -1,5 +1,5 @@
 {
-  "schemaVersion": 1, "engineApiVersion": 1, "capabilityVersion": 1,
+  "schemaVersion": 2, "engineApiVersion": 1, "capabilityVersion": 1,
   "gameId": "world_of_warcraft", "id": "window_smoke",
   "name": "魔兽世界：窗口观测冒烟（不发送输入）",
   "entry": "main.ac",

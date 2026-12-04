@@ -1,5 +1,5 @@
 {
-  "schemaVersion": 1, "engineApiVersion": 1, "capabilityVersion": 1,
+  "schemaVersion": 2, "engineApiVersion": 1, "capabilityVersion": 1,
   "gameId": "world_of_warcraft", "id": "ui_state",
   "name": "魔兽世界：指定 UI 状态（先采集模板）", "entry": "main.ac",
   "skip": true,

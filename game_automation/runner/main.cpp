@@ -20,6 +20,7 @@
 #include "probe_session.h"
 #include "protocol_keys.h"
 #include "result_writer.h"
+#include "run_support.h"
 #include "src/engine/ac_api_version.h"
 #include "worker_supervisor.h"
 
@@ -52,11 +53,13 @@ int main(int argc, char **argv) {
     QSet<QString> flags;
     const QSet<QString> valueOptions{
         "--run",           "--worker",  "--probe",      "--output",   "--models-root",
-        "--image",         "--run-id",  "--attempt-id", "--attempt",  "--repeat",
-        "--probe-session", "--targets", "--gates",      "--baseline", "--rerun-failed"};
+        "--image",         "--run-id",  "--attempt-id", "--task-id",  "--attempt",
+        "--repeat",        "--probe-session", "--targets", "--gates",  "--baseline",
+        "--rerun-failed",  "--rerun-policy", "--check-package"};
     const QSet<QString> flagOptions{"--list-adapters", "--version", "--list-capabilities",
                                     "--json",          "--vm",      "--allow-input",
-                                    "--recovery-only", "--help",    "--multi"};
+                                    "--recovery-only", "--help",    "--multi",
+                                    "--control-stdin"};
     for (int index = 0; index < args.size(); ++index) {
       const QString arg = args[index];
       if (valueOptions.contains(arg)) {
@@ -108,18 +111,52 @@ int main(int argc, char **argv) {
     if (args.isEmpty() || flags.contains("--help")) {
       std::puts(
           "game_runner --run <case-or-suite> --output <dir> [--repeat N] [--vm]\n"
-          "            [--gates <json>] [--baseline <summary> | --rerun-failed <summary>]\n"
+          "            [--gates <json>] [--baseline <summary> | --rerun-failed <summary>\n"
+          "            [--rerun-policy strict|final]] [--control-stdin]\n"
           "            [--models-root <dir>] [--image <file>] [--allow-input]\n"
           "game_runner --run <case> --multi --targets <targets.json> --output <dir>\n"
           "            [--repeat N] [--allow-input]\n"
           "game_runner --probe <case> --image <file> --output <dir>\n"
           "game_runner --probe-session <case> [--models-root <dir>]\n"
+          "game_runner --check-package <case-or-suite> [--models-root <dir>]\n"
+          "            [--gates <json>]\n"
           "game_runner --version --json | --list-capabilities --json");
       return 0;
     }
     if (flags.contains("--multi") && !values.contains("--run"))
       throw GameTest::Error(GameTest::ExitPackage, "package",
                             "--multi requires --run and --targets");
+    if (values.contains("--check-package")) {
+      const int modes = int(values.contains("--run")) + int(values.contains("--worker")) +
+                        int(values.contains("--probe")) + int(values.contains("--probe-session"));
+      if (modes != 0)
+        throw GameTest::Error(GameTest::ExitPackage, "package",
+                              "--check-package cannot be combined with a run mode");
+      QJsonObject report = GameTest::diagnosePackages(values["--check-package"],
+                                                      values["--models-root"]);
+      if (values.contains("--gates")) {
+        QJsonObject gates;
+        QString gateError;
+        QJsonObject gateReport;
+        if (!GameTest::readJsonObject(values["--gates"], 1024 * 1024, &gates, &gateError)) {
+          gateReport = QJsonObject{{"ok", false}, {"message", gateError}};
+        } else {
+          try {
+            GameTest::evaluateGates(gates, {}, {});
+            gateReport = QJsonObject{{"ok", true}};
+          } catch (const GameTest::Error &error) {
+            gateReport = QJsonObject{{"ok", false},
+                                     {"kind", error.kind},
+                                     {"message", error.message}};
+          }
+        }
+        report["gates"] = gateReport;
+        if (!gateReport["ok"].toBool()) report["ok"] = false;
+      }
+      const QByteArray bytes = QJsonDocument(report).toJson(QJsonDocument::Compact) + '\n';
+      std::fwrite(bytes.constData(), 1, bytes.size(), stdout);
+      return report["ok"].toBool() ? 0 : GameTest::ExitPackage;
+    }
     const int modes = int(values.contains("--run")) + int(values.contains("--worker")) +
                       int(values.contains("--probe")) + int(values.contains("--probe-session"));
     if (modes != 1)
@@ -138,11 +175,13 @@ int main(int argc, char **argv) {
       worker.output = values["--output"];
       worker.runId = values["--run-id"];
       worker.attemptId = values["--attempt-id"];
+      worker.taskId = values["--task-id"];
       worker.attempt = values.value("--attempt", "1").toInt();
       worker.image = values["--image"];
       worker.allowInput = flags.contains("--allow-input");
       worker.useVm = flags.contains("--vm");
       worker.recoveryOnly = flags.contains("--recovery-only");
+      worker.controlStdin = flags.contains("--control-stdin");
       return GameTest::executeWorker(worker);
     }
     GameTest::startConsoleOutput();
@@ -156,6 +195,7 @@ int main(int argc, char **argv) {
     options.useVm = flags.contains("--vm");
     options.multi = flags.contains("--multi");
     options.targets = values["--targets"];
+    options.readControl = flags.contains("--control-stdin");
     QString readError;
     if (values.contains("--baseline") && values.contains("--rerun-failed"))
       throw GameTest::Error(GameTest::ExitPackage, "package",
@@ -166,11 +206,19 @@ int main(int argc, char **argv) {
     const QString baselinePath = values.value("--rerun-failed", values.value("--baseline"));
     if (!baselinePath.isEmpty()) {
       if (!GameTest::readJsonObject(baselinePath, 16 * 1024 * 1024, &options.baseline,
-                                    &readError) ||
-          !options.baseline["attempts"].isArray())
+                                    &readError))
         throw GameTest::Error(GameTest::ExitPackage, "package",
                               "Invalid baseline summary: " + readError);
+      GameTest::validateSummaryV2(options.baseline);
       options.rerunFailed = values.contains("--rerun-failed");
+    }
+    if (values.contains("--rerun-policy")) {
+      if (!options.rerunFailed)
+        throw GameTest::Error(GameTest::ExitPackage, "package",
+                              "--rerun-policy requires --rerun-failed");
+      if (!GameTest::parseRerunPolicy(values["--rerun-policy"], &options.rerunPolicy))
+        throw GameTest::Error(GameTest::ExitPackage, "package",
+                              "--rerun-policy must be strict or final");
     }
     if (options.multi) {
       if (options.targets.isEmpty())

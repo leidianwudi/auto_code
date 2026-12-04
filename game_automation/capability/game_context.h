@@ -61,6 +61,8 @@ public:
   Frame frame;
   bool live = false;
   bool allowInput = false;
+  /// @brief 进程内 lane 由本线程立即确认输入账本，不等待父进程回执。
+  bool autoAcknowledgeInput = false;
   std::atomic_bool cancelled{false};
   std::atomic_bool timedOut{false};
   std::atomic<qint64> phaseDeadline{0};
@@ -70,6 +72,9 @@ public:
   QJsonObject latestObservation;
   QString activePhase;
   quint64 assertionCount = 0;
+  quint64 assertionTotal = 0;
+  quint64 assertionSucceeded = 0;
+  quint64 assertionFailed = 0;
   quint64 fatalCount = 0;
   QJsonObject fatalFailure;
   int fatalCode = 0;
@@ -95,7 +100,7 @@ private:
   /// @brief 模板常量校验缓存键（vision 构建专用；非 vision 构建恒空）。
   QString m_patternKey;
 #ifdef GAME_WITH_VISION
-  std::unique_ptr<DetectorOnnx> m_detector;
+  std::shared_ptr<DetectorOnnx> m_detector;
   /// @brief 复用的模板匹配缓冲；模板+尺度不变时跳过重复 meanStdDev 校验。
   cv::Mat m_templateGray;
   cv::Mat m_templatePattern;

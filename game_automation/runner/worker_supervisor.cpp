@@ -8,16 +8,19 @@
 #include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
+#include <QHash>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QLockFile>
 #include <QProcess>
+#include <QRegularExpression>
 #include <QSet>
 #include <QStandardPaths>
 #include <QThread>
 #include <QUuid>
 #include <memory>
 #include <optional>
+#include <algorithm>
 
 #include "case_package.h"
 #include "console_output.h"
@@ -25,10 +28,12 @@
 #include "game_automation/capability/input/input_backend.h"
 #include "game_automation/capability/input/send_input.h"
 #include "game_automation/common/json_io.h"
+#include "game_automation/common/storage_identity.h"
 #include "game_types.h"
 #include "protocol_keys.h"
 #include "result_writer.h"
 #include "run_support.h"
+#include "task_identity.h"
 
 namespace GameTest {
 /// @brief 用 Job Object 看护本次 worker，不将外部启动的游戏纳入强杀范围。
@@ -64,17 +69,27 @@ static void control(QProcess &process, const QJsonObject &message) {
 
 /// @brief 执行一个 worker，异常时补写结果并释放已登记输入。
 static QJsonObject attempt(const RunOptions &options, const CasePackage &package,
-                           const QString &runId, const QString &attemptId, int number,
+                           const QString &runId, const QString &taskId,
+                           const QString &attemptId, int number, int round,
+                           const QString &profile, const QString &packageKey,
                            const QString &directory, bool recovery, std::atomic_bool &cancelled) {
-  ResultWriter writer(runId, attemptId);
+  ResultWriter writer(runId, attemptId, taskId);
   const QString caseId = package.gameId + "." + package.id;
   QDir().mkpath(directory);
   ResultWriter::save(QDir(directory).filePath("scheduled.json"),
-                     {{"caseId", caseId}, {"attemptId", attemptId}, {"state", "scheduled"}});
+                     {{"taskId", taskId},
+                      {"caseId", caseId},
+                      {"attemptId", attemptId},
+                      {"targetId", options.targetId},
+                      {"profile", profile},
+                      {"round", round},
+                      {"packageKey", packageKey},
+                      {"state", "scheduled"}});
   QProcess process;
   process.setProgram(QCoreApplication::applicationFilePath());
-  QStringList args{"--worker", package.root,   "--output", directory,   "--run-id",
-                   runId,      "--attempt-id", attemptId,  "--attempt", QString::number(number)};
+  QStringList args{"--worker", package.root, "--output", directory, "--run-id",
+                   runId,      "--task-id", taskId,  "--attempt-id", attemptId,
+                   "--attempt", QString::number(number), "--control-stdin"};
   if (options.allowInput && !options.probe) args << "--allow-input";
   if (options.useVm) args << "--vm";
   if (!options.image.isEmpty())
@@ -123,6 +138,12 @@ static QJsonObject attempt(const RunOptions &options, const CasePackage &package
     job.attach(process.processId());
     writer.event(Protocol::kWorkerStarted, {{"pid", process.processId()},
                                             {"caseId", caseId},
+                                            {"taskId", taskId},
+                                            {"targetId", options.targetId},
+                                            {"attemptId", attemptId},
+                                            {"round", round},
+                                            {"profile", profile},
+                                            {"packageKey", packageKey},
                                             {Protocol::kResultDirectory, directory}});
     // 消费全部数据后才判断进程结束，保留崩溃前的最后一行及结果。
     while (true) {
@@ -176,7 +197,19 @@ static QJsonObject attempt(const RunOptions &options, const CasePackage &package
         } else if (event["type"] == Protocol::kLog || event["type"] == Protocol::kPhase ||
                    event["type"] == Protocol::kArtifact || event["type"] == Protocol::kStep ||
                    event["type"] == Protocol::kObservation) {
-          writer.event(Protocol::kWorker, {{"event", event}});
+          // 每条嵌套事件都带复合身份；并发 lane 的证据不能只靠 attemptId 关联。
+          auto detail = event;
+          detail["taskId"] = taskId;
+          detail["targetId"] = options.targetId;
+          detail["attemptId"] = attemptId;
+          detail["round"] = round;
+          detail["profile"] = profile;
+          writer.event(Protocol::kWorker, {{"event", detail},
+                                           {"taskId", taskId},
+                                           {"targetId", options.targetId},
+                                           {"attemptId", attemptId},
+                                           {"round", round},
+                                           {"profile", profile}});
         }
       }
       if (pending.size() > 65536)
@@ -269,125 +302,322 @@ static QJsonObject attempt(const RunOptions &options, const CasePackage &package
   }
   final["executed"] = entryStarted;
   final["gameId"] = package.gameId;
+  final["caseType"] = package.manifest["caseType"].toString("business");
+  final["taskId"] = taskId;
+  final["targetId"] = options.targetId;
+  final["round"] = round;
+  final["profile"] = profile;
+  final["packageKey"] = packageKey;
+  final["identitySource"] = "package";
+  final["logicalCaseId"] = caseId;
   final["snapshotId"] = package.snapshotId;
   final[Protocol::kResultDirectory] = directory;
   ResultWriter::save(QDir(directory).filePath("result.json"), final);
   return final;
 }
 
+namespace {
+/// @brief 坏包修复前尽可能保留可解析的逻辑身份；失败时仍使用工作区选择键。
+struct PackageIdentity {
+  bool valid = false;
+  QString gameId;
+  QString caseId;
+  QString caseType = "business";
+};
+
+PackageIdentity inspectPackageIdentity(const QString &directory) {
+  QJsonObject manifest;
+  QString error;
+  if (!readJsonObject(QDir(directory).filePath("manifest.json"), 4 * 1024 * 1024, &manifest,
+                      &error))
+    return {};
+  const QString gameId = manifest["gameId"].toString();
+  const QString id = manifest["id"].toString();
+  static const QRegularExpression safe("^[A-Za-z0-9][A-Za-z0-9_.-]{0,79}$");
+  if (!safe.match(id).hasMatch() || !safe.match(gameId).hasMatch()) return {};
+  const QString caseId = gameId + "." + id;
+  if (gameId.endsWith('.') || id.endsWith('.') || !validStorageComponent(caseId)) return {};
+  return {true, gameId, caseId, manifest["caseType"].toString("business")};
+}
+
+/// @brief 发现阶段结果；包已加载或运行前失败都在此保留身份与选中轮次。
+struct PendingCase {
+  std::optional<CasePackage> package;
+  QString path;
+  QString packageKey;
+  QString caseId;
+  QString logicalCaseId;
+  QString gameId;
+  QString profile;
+  QString identitySource = "package";
+  QString directoryKey;
+  QString caseType = "business";
+  QJsonObject failure;
+  int failureCode = ExitPackage;
+  QSet<int> rounds;
+};
+}  // namespace
+
 int runSuite(const RunOptions &options, std::atomic_bool &cancelled, QJsonObject *summaryOut) {
   const QStringList paths = CasePackage::discover(options.directory);
-  if (qint64(paths.size()) * options.repeat > 10000)
+  if (!options.rerunFailed && qint64(paths.size()) * options.repeat > 10000)
     throw Error(ExitPackage, "package", "Suite exceeds 10000 scheduled cases");
   const QString runId = QDateTime::currentDateTimeUtc().toString("yyyyMMddTHHmmsszzz") + "-" +
                         QUuid::createUuid().toString(QUuid::Id128).left(8);
   const QString root = QDir(options.output).absoluteFilePath(runId);
   ResultWriter writer(runId, {});
+  QElapsedTimer suiteClock;
+  suiteClock.start();
+  if (options.emitSummary) writer.event("runState", {{"state", "preparing"}});
   QJsonArray results;
   int totalCode = 0;
   QSet<QString> unhealthyResources;
   std::unique_ptr<QLockFile> lease;
   QString currentLease;
   QSet<QString> identities;
-  struct LoadedCase {
-    std::optional<CasePackage> package;
-    QString path;
-    QJsonObject failure;
-  };
-  QVector<LoadedCase> loaded;
+  QSet<QString> mappedTaskIds;
+  QVector<PendingCase> pendingCases;
+  RerunSelection selection;
+  if (options.rerunFailed)
+    selection = buildRerunSelection(options.baseline, options.rerunPolicy, options.targetId);
+
   // 单个坏包也产生结果，并继续校验其他包；重复 ID 不得覆盖已有证据。
   for (const auto &path : paths) {
+    PendingCase item;
+    item.path = path;
+    item.packageKey = packageSelectionKey(options.directory, path);
+    std::optional<CasePackage> loaded;
+    QString failureKind;
+    QString failureMessage;
+    int failureCode = ExitPackage;
     try {
-      auto package = CasePackage::load(path);
-      const QString identity = package.gameId + "." + package.id;
+      loaded = CasePackage::load(path);
+      const QString identity = loaded->gameId + "." + loaded->id;
       if (identities.contains(identity.toCaseFolded()))
         throw Error(ExitPackage, "package", "Duplicate case identity: " + identity);
       identities.insert(identity.toCaseFolded());
-      if (options.rerunFailed && !wasFailed(options.baseline, identity, options.targetId)) continue;
-      package = freezePackage(package, QDir(root).filePath("snapshots/" + identity),
-                              options.sourceOverride, options.image);
-      preflightCapabilities(package, !options.image.isEmpty());
-      if (options.image.isEmpty()) resourceLeasePath(package.config["source"].toObject());
-      loaded.append({package, path, {}});
     } catch (const Error &error) {
-      loaded.append({std::nullopt, path, {{"kind", error.kind}, {"message", error.message}}});
+      failureKind = error.kind;
+      failureMessage = error.message;
+      failureCode = error.code;
+      loaded.reset();
+    } catch (const std::exception &error) {
+      failureKind = "capability";
+      failureMessage = QString::fromUtf8(error.what());
+      failureCode = ExitInternal;
+      loaded.reset();
     }
-  }
-  evaluateGates(options.gates, {}, 0);
-  QByteArray suiteControl;
-  for (int round = 1; round <= options.repeat; ++round) {
-    for (qsizetype caseIndex = 0; caseIndex < loaded.size(); ++caseIndex) {
-      if (options.readControl) pollRunControl(suiteControl, cancelled);
-      const auto &item = loaded[caseIndex];
-      if (!item.package) {
-        const QString identity = QString(".invalid.package-%1").arg(caseIndex + 1);
-        const QString attemptId = QString("%1-r%2-a1").arg(identity).arg(round);
-        const QString directory = QDir(root).filePath(identity + "/" + attemptId);
-        auto result = ResultWriter(runId, attemptId).result(identity, 1, 4, item.failure, 0);
-        result[Protocol::kResultDirectory] = directory;
-        result["packagePath"] = item.path;
-        result["targetId"] = options.targetId;
-        result["round"] = round;
-        results.append(result);
-        ResultWriter::save(QDir(directory).filePath("result.json"), result);
-        writer.event(Protocol::kAttempt, result);
-        totalCode = aggregateCode(totalCode, 4);
-        continue;
-      }
-      const auto package = *item.package;
-      const QString caseId = package.gameId + "." + package.id;
-      const QString sourceType = package.config["source"].toObject()["type"].toString();
-      // 各物理目标独立健康状态；同一桌面的窗口共享资源身份。
-      const bool live = options.image.isEmpty() &&
-                        (sourceType == "window" || sourceType == "adb" || sourceType == "vm");
-      const QString lockPath = options.image.isEmpty()
-                                   ? resourceLeasePath(package.config["source"].toObject())
-                                   : QString();
-      bool leaseAvailable = true;
-      bool healthy = !unhealthyResources.contains(lockPath);
-      if (!cancelled && !package.manifest["skip"].toBool() && !lockPath.isEmpty() &&
-          (!lease || currentLease != lockPath)) {
-        lease.reset();
-        currentLease = lockPath;
-        lease = std::make_unique<QLockFile>(lockPath);
-        lease->setStaleLockTime(0);
-        if (!lease->tryLock()) {
-          leaseAvailable = false;
-          lease.reset();
-          currentLease.clear();
+    if (loaded) {
+      item.caseId = loaded->gameId + "." + loaded->id;
+      item.logicalCaseId = item.caseId;
+      item.gameId = loaded->gameId;
+      item.caseType = loaded->manifest["caseType"].toString("business");
+      item.profile = loaded->profile;
+      item.identitySource = "package";
+      item.directoryKey = item.caseId;
+      if (!options.profileOverride.isEmpty()) {
+        try {
+          loaded->applyProfile(options.profileOverride);
+          item.profile = loaded->profile;
+        } catch (const Error &error) {
+          item.failure = {{"kind", error.kind}, {"message", error.message}};
+          item.failureCode = error.code;
+          pendingCases.append(std::move(item));
+          continue;
         }
       }
-      const int retries = package.manifest["retry"].toObject()["count"].toInt(0);
+      if (selection.enabled) {
+        auto selected =
+            selectedTasksForCase(selection, item.caseId, options.targetId, item.profile);
+        if (selected.isEmpty()) {
+          // 坏包修复后可能使用新的逻辑身份；仅恢复此前身份未知的任务。
+          for (const auto &task : selectedTasksForPackageKey(selection, item.packageKey))
+            if (task["identitySource"].toString("package") != "package") selected.append(task);
+        }
+        if (selected.isEmpty()) continue;
+        for (const auto &task : selected) {
+          item.rounds.insert(task["round"].toInt(1));
+          mappedTaskIds.insert(task["taskId"].toString());
+        }
+      } else {
+        for (int round = 1; round <= options.repeat; ++round) item.rounds.insert(round);
+      }
+      try {
+        auto package =
+            freezePackage(*loaded, QDir(root).filePath("snapshots/" + item.caseId),
+                          options.sourceOverride, options.image, &cancelled);
+        preflightCapabilities(package, !options.image.isEmpty());
+        if (options.image.isEmpty()) resourceLeasePath(package.config["source"].toObject());
+        item.package = std::move(package);
+      } catch (const Error &error) {
+        item.failure = {{"kind", error.kind}, {"message", error.message}};
+        item.failureCode = error.code;
+      }
+      pendingCases.append(std::move(item));
+    } else {
+      const auto identity = inspectPackageIdentity(path);
+      item.caseId = invalidCaseId(item.packageKey);
+      item.logicalCaseId = identity.valid ? identity.caseId : QString();
+      item.gameId = identity.valid ? identity.gameId : QString();
+      item.caseType = identity.valid ? identity.caseType : QStringLiteral("business");
+      item.identitySource = "selection-key";
+      item.directoryKey = QStringLiteral("invalid/") + item.caseId.mid(8);
+      item.failure = {{"kind", failureKind}, {"message", failureMessage}};
+      item.failureCode = failureCode;
+      if (selection.enabled) {
+        auto selected = selectedTasksForPackageKey(selection, item.packageKey);
+        if (identity.valid) {
+          const auto byIdentity =
+              selectedTasksForCase(selection, identity.caseId, options.targetId, {});
+          if (!byIdentity.isEmpty()) selected = byIdentity;
+        }
+        if (selected.isEmpty()) continue;
+        for (const auto &task : selected) {
+          item.rounds.insert(task["round"].toInt(1));
+          mappedTaskIds.insert(task["taskId"].toString());
+          if (item.profile.isEmpty()) item.profile = task["profile"].toString();
+        }
+      } else {
+        for (int round = 1; round <= options.repeat; ++round) item.rounds.insert(round);
+      }
+      pendingCases.append(std::move(item));
+    }
+  }
+  evaluateGates(options.gates, {}, {});
+  QStringList plannedTasks;
+  QJsonArray planItems;
+  for (const auto &item : pendingCases) {
+    auto rounds = item.rounds.values();
+    std::sort(rounds.begin(), rounds.end());
+    for (int round : rounds) {
+      const QString taskId =
+          taskIdentity(item.caseId, options.targetId, item.profile, round);
+      plannedTasks << taskId;
+      planItems.append(QJsonObject{
+          {"taskId", taskId},
+          {"caseId", item.caseId},
+          {"targetId", options.targetId},
+          {"profile", item.profile},
+          {"round", round},
+          {"packageKey", item.packageKey},
+          {"snapshotId", item.package ? item.package->snapshotId : QString()},
+          {"resource",
+           item.package ? resourceLeasePath(item.package->config["source"].toObject())
+                        : QString()}});
+    }
+  }
+  const qint64 discoveryMs = suiteClock.elapsed();
+  ResultWriter::save(QDir(root).filePath("run-plan.json"),
+                     QJsonObject{{"schemaVersion", 1},
+                                 {"runId", runId},
+                                 {"executionMode", "isolated_workers"},
+                                 {"tasks", planItems}});
+  int scheduled = plannedTasks.size();
+  QString selectionError;
+  if (selection.enabled && mappedTaskIds.isEmpty() &&
+      (!selection.failedTasks.isEmpty() || selection.outOfScopeFailures > 0))
+    selectionError = selection.failedTasks.isEmpty() ? "selection.target-mismatch"
+                                                     : "selection.unmapped";
+  if (options.emitSummary) writer.event("runState", {{"state", "running"}});
+
+  QByteArray suiteControl;
+  bool cancelStateSent = false;
+  for (const auto &item : pendingCases) {
+    auto rounds = item.rounds.values();
+    std::sort(rounds.begin(), rounds.end());
+    if (!item.package) {
+      for (int round : rounds) {
+        const QString taskId = taskIdentity(item.caseId, options.targetId, item.profile, round);
+        const QString attemptId = attemptIdentity(taskId, 1);
+        const QString directory =
+            QDir(root).filePath(item.directoryKey + '/' + attemptDirectoryName(round, 1));
+        auto result = ResultWriter(runId, attemptId, taskId)
+                          .result(item.caseId, 1, item.failureCode, item.failure, 0);
+        result["logicalCaseId"] = item.logicalCaseId;
+        result["gameId"] = item.gameId;
+        result["caseType"] = item.caseType;
+        result["targetId"] = options.targetId;
+        result["profile"] = item.profile;
+        result["round"] = round;
+        result["packageKey"] = item.packageKey;
+        result["identitySource"] = item.identitySource;
+        result["snapshotId"] = "";
+        result["executed"] = false;
+        result[Protocol::kResultDirectory] = directory;
+        ResultWriter::save(QDir(directory).filePath("result.json"), result);
+        writer.event(Protocol::kAttempt, result);
+        results.append(result);
+        totalCode = aggregateCode(totalCode, item.failureCode);
+      }
+      continue;
+    }
+    const auto package = *item.package;
+    const QString caseId = package.gameId + "." + package.id;
+    const QString sourceType = package.config["source"].toObject()["type"].toString();
+    // 各物理目标独立健康状态；同一桌面的窗口共享资源身份。
+    const bool live = options.image.isEmpty() &&
+                      (sourceType == "window" || sourceType == "adb" || sourceType == "vm");
+    const QString lockPath = options.image.isEmpty()
+                                 ? resourceLeasePath(package.config["source"].toObject())
+                                 : QString();
+    bool leaseAvailable = true;
+    bool healthy = !unhealthyResources.contains(lockPath);
+    if (!cancelled && !package.manifest["skip"].toBool() && !lockPath.isEmpty() &&
+        (!lease || currentLease != lockPath)) {
+      lease.reset();
+      currentLease = lockPath;
+      lease = std::make_unique<QLockFile>(lockPath);
+      lease->setStaleLockTime(0);
+      if (!lease->tryLock()) {
+        leaseAvailable = false;
+        lease.reset();
+        currentLease.clear();
+      }
+    }
+    const int retries = package.manifest["retry"].toObject()["count"].toInt(0);
+    for (int round : rounds) {
+      if (options.readControl) pollRunControl(suiteControl, cancelled);
+      if (options.emitSummary && cancelled && !cancelStateSent) {
+        cancelStateSent = true;
+        writer.event("runState", {{"state", "cancelling"}});
+      }
       for (int number = 1; number <= retries + 1; ++number) {
-        const QString attemptId = QString("%1-r%2-a%3").arg(caseId).arg(round).arg(number);
-        const QString directory = QDir(root).filePath(caseId + "/" + attemptId);
+        const QString taskId = taskIdentity(caseId, options.targetId, item.profile, round);
+        const QString attemptId = attemptIdentity(taskId, number);
+        const QString directory =
+            QDir(root).filePath(caseId + '/' + attemptDirectoryName(round, number));
         QJsonObject result;
         if (!leaseAvailable) {
-          result =
-              ResultWriter(runId, attemptId)
-                  .result(caseId, number, ExitEnvironment,
-                          {{"kind", "environment"}, {"message", "Another runner owns this device"}},
-                          0);
+          result = ResultWriter(runId, attemptId, taskId)
+                       .result(caseId, number, ExitEnvironment,
+                               {{"kind", "environment"},
+                                {"message", "Another runner owns this device"}},
+                               0);
         } else if (cancelled || !healthy || package.manifest["skip"].toBool()) {
           const int code = cancelled ? 7 : 0;
-          result = ResultWriter(runId, attemptId).result(caseId, number, code, {}, 0);
+          result = ResultWriter(runId, attemptId, taskId).result(caseId, number, code, {}, 0);
           if (!cancelled) result["status"] = "skipped";
           result["reason"] =
               cancelled ? "cancelled" : (!healthy ? "target_unhealthy" : "declared_skip");
-          result[Protocol::kResultDirectory] = directory;
-          ResultWriter::save(QDir(directory).filePath("result.json"), result);
         } else
-          result = attempt(options, package, runId, attemptId, number, directory, false, cancelled);
+          result = attempt(options, package, runId, taskId, attemptId, number, round, item.profile,
+                           item.packageKey, directory, false, cancelled);
         result["targetId"] = options.targetId;
+        result["profile"] = item.profile;
         result["round"] = round;
+        result["packageKey"] = item.packageKey;
+        result["identitySource"] = "package";
+        result["logicalCaseId"] = caseId;
+        result["caseType"] = item.caseType;
         result["snapshotId"] = package.snapshotId;
         result[Protocol::kResultDirectory] = directory;
         const int code = result["exitCode"].toInt();
         totalCode = aggregateCode(totalCode, code);
         if (leaseAvailable && live && code != 0 && !result["baselineRestored"].toBool()) {
           if (!cancelled && package.manifest.contains("recovery")) {
-            const auto recoveryResult = attempt(options, package, runId, attemptId + "-recovery", 1,
-                                                directory + "/recovery", true, cancelled);
+            const auto recoveryResult =
+                attempt(options, package, runId, taskId, attemptId + "-recovery", 1, round,
+                        item.profile, item.packageKey, directory + "/recovery", true, cancelled);
             result["recovery"] = QJsonObject{{"status", recoveryResult["status"]},
                                              {"failure", recoveryResult["failure"]},
                                              {"resultDirectory", directory + "/recovery"},
@@ -411,25 +641,24 @@ int runSuite(const RunOptions &options, std::atomic_bool &cancelled, QJsonObject
       }
     }
   }
-  QMap<QString, QVector<int>> outcomes;
-  for (const auto &value : results) {
-    const auto result = value.toObject();
-    if (result["status"] != "skipped" && result["status"] != "cancelled")
-      outcomes[result["caseId"].toString()].append(result["exitCode"].toInt());
-  }
-  QJsonArray flaky;
+  const auto tasks = buildTaskResults(results);
+  if (options.emitSummary && cancelled && !cancelStateSent)
+    writer.event("runState", {{"state", "cancelling"}});
+  if (options.emitSummary) writer.event("runState", {{"state", "releasing"}});
+  QStringList flakyCases;
+  QSet<QString> flakySeen;
   QJsonObject counts;
   for (const auto &value : results) {
     const QString status = value.toObject()["status"].toString();
     counts[status] = counts[status].toInt() + 1;
   }
-  for (auto it = outcomes.begin(); it != outcomes.end(); ++it) {
-    bool passed = false, failed = false;
-    for (int outcome : it.value()) {
-      passed |= outcome == 0;
-      failed |= outcome != 0;
-    }
-    if (passed && failed) flaky.append(it.key());
+  for (const auto &value : tasks) {
+    const auto task = value.toObject();
+    if (!task["flaky"].toBool()) continue;
+    const QString identity = task["caseId"].toString();
+    if (flakySeen.contains(identity)) continue;
+    flakySeen.insert(identity);
+    flakyCases << identity;
   }
   struct SlowStep {
     QString caseId;
@@ -458,33 +687,74 @@ int runSuite(const RunOptions &options, std::atomic_bool &cancelled, QJsonObject
                                  {"p95Ms", step.p95},
                                  {"count", step.count},
                                  {"scope", "attempt_last2048"}});
+  QJsonObject selectionInfo{{"enabled", options.rerunFailed},
+                            {"policy", rerunPolicyName(options.rerunPolicy)},
+                            {"selected", options.rerunFailed ? mappedTaskIds.size() : scheduled},
+                            {"empty", false},
+                            {"reason", ""},
+                            {"unmapped", 0}};
+  if (options.rerunFailed) {
+    selectionInfo["baselineRunId"] = options.baseline["runId"];
+    if (!selectionError.isEmpty()) {
+      selectionInfo["empty"] = true;
+      selectionInfo["reason"] = selectionError;
+      selectionInfo["message"] =
+          QString("No failed task from the baseline maps to the current workspace (%1)")
+              .arg(selectionError);
+    } else if (mappedTaskIds.isEmpty() && selection.failedTasks.isEmpty() &&
+               selection.outOfScopeFailures == 0) {
+      selectionInfo["empty"] = true;
+      selectionInfo["reason"] = "baseline.no-failures";
+    } else {
+      selectionInfo["unmapped"] = selection.failedTasks.size() - mappedTaskIds.size();
+    }
+  }
+  if (!selectionError.isEmpty()) totalCode = aggregateCode(totalCode, ExitPackage);
+  const auto gates = evaluateGates(options.gates, results, plannedTasks);
+  if (!gates["passed"].toBool()) totalCode = aggregateCode(totalCode, ExitAssertion);
   QJsonObject summary{{"resultSchemaVersion", kResultVersion},
                       {"runId", runId},
                       {"exitCode", totalCode},
                       {"status", statusFor(totalCode)},
+                      {"tasks", tasks},
                       {"attempts", results},
+                      {"plan", QJsonArray::fromStringList(plannedTasks)},
+                      {"selection", selectionInfo},
                       {Protocol::kResultDirectory, root},
-                      {"flakyCases", flaky},
+                      {"flakyCases", QJsonArray::fromStringList(flakyCases)},
                       {"slowestSteps", slowSteps},
                       {"counts", counts},
+                      {"startup",
+                       QJsonObject{{"discoveryMs", discoveryMs},
+                                   {"executionMs", suiteClock.elapsed() - discoveryMs},
+                                   {"totalMs", suiteClock.elapsed()}}},
                       {"stdout", consoleOutputStatistics()}};
-  const auto gates = evaluateGates(options.gates, results, int(loaded.size()) * options.repeat);
-  if (!gates["passed"].toBool()) totalCode = aggregateCode(totalCode, ExitAssertion);
   summary["gates"] = gates;
   summary["gatePolicy"] = options.gates;
   summary["runOptions"] = describeRunOptions(options);
   summary["exitCode"] = totalCode;
   summary["status"] = statusFor(totalCode);
-  if (!options.baseline.isEmpty()) summary["comparison"] = compareRuns(options.baseline, results);
+  if (!options.baseline.isEmpty())
+    summary["comparison"] = compareRuns(options.baseline, results, describeRunOptions(options));
   if (summaryOut) *summaryOut = summary;
   ResultWriter::save(QDir(root).filePath("summary.json"), summary);
   writeRunHtml(QDir(root).filePath("report.html"), summary);
+  if (selectionInfo["empty"].toBool())
+    writer.event("selection.empty", {{"reason", selectionInfo["reason"]},
+                                     {"policy", selectionInfo["policy"]},
+                                     {"exitCode", totalCode}});
+  else if (selectionInfo["unmapped"].toInt() > 0)
+    writer.event("selection.warning", {{"unmapped", selectionInfo["unmapped"]},
+                                       {"selected", selectionInfo["selected"]},
+                                       {"policy", selectionInfo["policy"]}});
   if (options.emitSummary)
     writer.event(Protocol::kSummary, {{"exitCode", totalCode},
                                       {"status", statusFor(totalCode)},
                                       {"attemptCount", results.size()},
                                       {Protocol::kResultDirectory, root},
                                       {"summaryPath", QDir(root).filePath("summary.json")}});
+  if (options.emitSummary)
+    writer.event("runState", {{"state", "finished"}, {"exitCode", totalCode}});
   return totalCode;
 }
 }  // namespace GameTest

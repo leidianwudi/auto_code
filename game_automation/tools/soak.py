@@ -72,7 +72,7 @@ def prepare(root, seconds, gpu):
     meta = dict(contractVersion=1, modelVersion="synthetic-soak-v1", file="model.onnx",
                 inputLayout="NCHW", inputType="float32", inputSize=32, color="RGB",
                 normalization="0_1", letterbox="center_114", outputFormat="xyxy_score_class", classes=["unit"])
-    manifest = dict(schemaVersion=1, engineApiVersion=1, capabilityVersion=1, gameId="synthetic",
+    manifest = dict(schemaVersion=2, engineApiVersion=1, capabilityVersion=1, gameId="synthetic",
         id="soak", entry="main.ac", models=dict(detector=dict(id="soak",hash=digest,contractVersion=1)),
         timeouts=dict(startup=30000,entry=(seconds+60)*1000,attempt=(seconds+120)*1000))
     config = dict(source=dict(type="image",path="scene.png"),

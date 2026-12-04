@@ -1,5 +1,7 @@
 #pragma once
 
+#include <QByteArray>
+#include <QHash>
 #include <QImage>
 #include <QJsonArray>
 #include <QJsonObject>
@@ -22,6 +24,7 @@ class QLabel;
 class QWidget;
 class QCloseEvent;
 class QEventLoopLocker;
+class QFileSystemWatcher;
 class QTimer;
 
 namespace GameTest {
@@ -55,6 +58,21 @@ public:
   bool discardAnnotationDraft();
   QString annotationDraftPath() const;
   bool exportAnnotations(const QString &directory, const QString &split, QString *error = nullptr);
+  /// @brief 离线注入一条 runner JSONL 事件，供无设备 UI 回归使用。
+  bool injectRunnerEvent(const QJsonObject &event);
+  /// @brief 已登记尝试的复合键列表（taskId + targetId + attemptId）。
+  QStringList attemptKeys() const;
+  QString currentAttemptKey() const { return m_currentAttempt; }
+  /// @brief 切换预览到指定尝试；不改变标注数据集样本。
+  bool selectAttempt(const QString &key);
+  QJsonObject attemptObservation(const QString &key) const;
+  QImage attemptImage(const QString &key) const;
+  QString attemptImagePath(const QString &key) const;
+  QString attemptResultDirectory(const QString &key) const;
+  /// @brief 当前预览上的识别标签，供并发隔离回归断言。
+  QStringList previewLabels() const;
+  /// @brief 显式保存当前编辑器；返回 false 表示冲突未解决或写入失败。
+  bool saveCurrentFile() { return saveEditor(); }
   /// @brief 宿主提供工作区切换动作，避免 game_automation include main_dev 头。
   std::function<void()> onCodegen;
 
@@ -62,6 +80,13 @@ protected:
   void closeEvent(QCloseEvent *event) override;
 
 private:
+  /// @brief 文件内容摘要与元数据；保存前复核，避免旧缓冲覆盖外部修改。
+  struct DiskVersion {
+    QByteArray digest;
+    qint64 size = 0;
+    qint64 modifiedMs = 0;
+    bool valid = false;
+  };
   /// @brief 保存/放弃/取消处理，切换文件和退出前共用。
   bool resolveUnsaved();
   /// @brief 切换标注上下文或退出前明确保留草稿、放弃或取消。
@@ -73,10 +98,27 @@ private:
   bool saveEditor();
   /// @brief 打开脚本/JSON 并应用对应高亮。
   void openFile(const QString &path);
+  /// @brief 从磁盘重载当前文件，保留尽量接近的光标位置。
+  void reloadFileFromDisk();
+  /// @brief 文件监控只提示变化；未修改缓冲自动重载，已修改缓冲等待显式冲突处理。
+  void onWatchedFileChanged();
+  void watchCurrentFile();
+  /// @brief 带版本的配置读写；外部修改未确认时拒绝覆盖。
+  bool readVersionedJson(const QString &path, QJsonObject *object, QString *error);
+  bool saveVersionedJson(const QString &path, const QJsonObject &object, QString *error);
+  static QByteArray digestBytes(const QByteArray &bytes);
+  DiskVersion diskVersion(const QString &path) const;
   /// @brief 启动 runner；probe 只消费已选择图片。
   void run(bool probe, bool suite = false);
+  /// @brief 幂等停止请求；重复点击只更新状态，不重复写入取消。
+  void requestStop();
+  /// @brief 校验 runner 兼容性后启动；缓存按 runner 文件身份失效。
+  void checkRunnerForRun(const QStringList &arguments);
+  void startRun(const QStringList &arguments);
+  void invalidateRunnerContract();
   void updateContext();
-  void loadApiContract();
+  /// @brief 异步加载能力 API；缓存按 runner 文件身份失效。
+  void loadApiContract(bool announce = false);
   /// @brief 解析 JSONL 并更新日志、报告和证据入口。
   void consumeOutput();
   /// @brief 把识别结果叠加到预览：框 + 名称 + 置信度，按类别配色。
@@ -89,6 +131,19 @@ private:
   void saveSelection(bool asTemplate);
   /// @brief 按原图切换数据集样本并恢复尚未导出的标注。
   void selectSample(int index);
+  /// @brief 处理一条 runner 事件，按复合身份更新尝试状态。
+  void handleRunnerEvent(const QJsonObject &event);
+  /// @brief 登记或更新尝试；返回复合键，身份不完整时返回空。
+  QString registerAttempt(const QJsonObject &event, const QJsonObject &detail);
+  /// @brief 显示指定尝试的证据图和最后观测；不影响标注样本归属。
+  void displayAttempt(const QString &key);
+  /// @brief 在当前预览图上绘制一次观测。
+  void drawObservation(const QJsonObject &result);
+  /// @brief 使用稳定复合键，避免不同目标同名 attemptId 或 frameId 互串。
+  static QString attemptKey(const QString &taskId, const QString &targetId,
+                            const QString &attemptId);
+  /// @brief 清空上一次运行的尝试预览状态。
+  void resetAttempts();
   /// @brief 导出手动标注的 YOLO 样本，类别映射稳定且 split 显式选择。
   void exportSample();
   /// @brief 保留几何、分割比例和最近打开包，不串用 codegen 配置。
@@ -116,6 +171,13 @@ private:
   QLabel *m_statusLabel = nullptr;
   QProcess m_process;
   QProcess m_probe;
+  QProcess m_versionProcess;
+  QProcess m_contractProcess;
+  QStringList m_pendingRunArgs;
+  QString m_runnerIdentity;
+  QString m_apiContractIdentity;
+  bool m_runnerCompatible = false;
+  bool m_apiContractRequested = false;
   QTimer *m_probeTimeout = nullptr;
   QTimer *m_probeIdle = nullptr;
   RunnerEventDecoder m_probeDecoder;  ///< 离线试跑 JSONL 解码
@@ -123,7 +185,30 @@ private:
   QString m_probeIdentity;
   int m_probeId = 0;
   QTreeWidget *m_diagnostics = nullptr;
+  DiskVersion m_fileVersion;
+  QByteArray m_diskContentDigest;
+  QHash<QString, DiskVersion> m_configVersions;
+  QFileSystemWatcher *m_fileWatcher = nullptr;
+  bool m_externalConflict = false;
   RunnerEventDecoder m_outputDecoder;  ///< 运行用例 JSONL 解码
+  /// @brief 单次尝试的证据图与最后观测；键为 taskId+targetId+attemptId。
+  struct AttemptView {
+    QString taskId;
+    QString targetId;
+    QString attemptId;
+    QString resultDirectory;
+    QString imagePath;
+    QImage image;
+    QJsonObject observation;
+    int round = 1;
+    int imageFrameId = -1;
+    int observationFrameId = -1;
+  };
+  QHash<QString, AttemptView> m_attempts;
+  QString m_currentAttempt;
+  QComboBox *m_attemptFilter = nullptr;
+  QImage m_annotationImage;  ///< 标注样本原图，与运行截图预览分离
+  bool m_showingRunPreview = false;
   QString m_package;
   QString m_activeCase;
   QString m_targets;
@@ -134,7 +219,6 @@ private:
   QString m_runner;
   QString m_models;
   QString m_resultRoot;
-  QString m_attemptRoot;
   std::unique_ptr<QEventLoopLocker> m_runLock;
   QImage m_image;
   AnnotationSession m_session;
@@ -142,6 +226,7 @@ private:
   QTimer *m_draftTimer = nullptr;
   bool m_datasetScanning = false;
   bool m_draftRestoring = false;
+  bool m_stopRequested = false;
 };
 
 /// @brief --game-dev/--open 转发到已有工作区；普通代码生成启动保持既有行为。

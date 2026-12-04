@@ -61,7 +61,7 @@ def run(args):
         fixture_events.wait(lambda event: event["type"] == "ready")
         package = root / "input.gcase"
         package.mkdir()
-        write_json(package / "manifest.json", dict(schemaVersion=1, engineApiVersion=1,
+        write_json(package / "manifest.json", dict(schemaVersion=2, engineApiVersion=1,
             capabilityVersion=1, gameId="fixture", id="input", entry="main.ac", recovery="recovery.ac",
             target=dict(title=title, match="exact", processId=fixture.pid),
             timeouts=dict(startup=10000, entry=60000, attempt=90000, cancelGrace=100)))

@@ -132,6 +132,87 @@ int main(int argc, char **argv) {
   if (!editor || !editor->toPlainText().contains(QStringLiteral("中文脚本")) || !tree ||
       tree->topLevelItemCount() != 1)
     return 2;
+  // 并发事件隔离：同名证据文件与相同 frameId 必须按 taskId+targetId+attemptId 分开。
+  {
+    const QString laneA = package.filePath("lane-a");
+    const QString laneB = package.filePath("lane-b");
+    QDir().mkpath(laneA + "/evidence");
+    QDir().mkpath(laneB + "/evidence");
+    QImage red(64, 48, QImage::Format_RGB32);
+    red.fill(Qt::red);
+    QImage blue(64, 48, QImage::Format_RGB32);
+    blue.fill(Qt::blue);
+    if (!red.save(laneA + "/evidence/1-shot.png") || !blue.save(laneB + "/evidence/1-shot.png"))
+      return 46;
+    const QString taskA = "demo.case|lane-a||r1";
+    const QString taskB = "demo.case|lane-b||r1";
+    const QString attemptA = taskA + "|a1";
+    const QString attemptB = taskB + "|a1";
+    const auto started = [](const QString &task, const QString &target, const QString &attempt,
+                            const QString &directory) {
+      return QJsonObject{{"type", "workerStarted"},
+                         {"runId", "root"},
+                         {"taskId", task},
+                         {"targetId", target},
+                         {"attemptId", attempt},
+                         {"round", 1},
+                         {"resultDirectory", directory}};
+    };
+    const auto worker = [](const QString &task, const QString &target, const QString &attempt,
+                           const QJsonObject &detail) {
+      return QJsonObject{{"type", "worker"},
+                         {"runId", "root"},
+                         {"taskId", task},
+                         {"targetId", target},
+                         {"attemptId", attempt},
+                         {"round", 1},
+                         {"event", detail}};
+    };
+    const auto artifact = QJsonObject{{"type", "artifact"},
+                                      {"path", "evidence/1-shot.png"},
+                                      {"frameId", 1}};
+    const auto observation = [](const QString &label) {
+      return QJsonObject{
+          {"type", "observation"},
+          {"function", "findTemplate"},
+          {"result", QJsonObject{{"frameId", 1},
+                                 {"name", "button"},
+                                 {"items", QJsonArray{QJsonObject{{"cls", label},
+                                                                  {"conf", 0.9},
+                                                                  {"x", 5},
+                                                                  {"y", 5},
+                                                                  {"w", 10},
+                                                                  {"h", 10}}}}}}};
+    };
+    window.injectRunnerEvent(started(taskA, "lane-a", attemptA, laneA));
+    window.injectRunnerEvent(started(taskB, "lane-b", attemptB, laneB));
+    window.injectRunnerEvent(worker(taskA, "lane-a", attemptA, artifact));
+    window.injectRunnerEvent(worker(taskB, "lane-b", attemptB, artifact));
+    window.injectRunnerEvent(worker(taskA, "lane-a", attemptA, observation("lane-a")));
+    if (!window.currentAttemptKey().contains("lane-a") ||
+        !window.previewLabels().contains("lane-a 0.90"))
+      return 46;
+    // 非当前目标的观测只更新自己的状态，不覆盖当前预览。
+    window.injectRunnerEvent(worker(taskB, "lane-b", attemptB, observation("lane-b")));
+    if (!window.currentAttemptKey().contains("lane-a") ||
+        window.previewLabels().contains("lane-b 0.90"))
+      return 47;
+    QString keyA;
+    QString keyB;
+    for (const auto &key : window.attemptKeys()) {
+      if (key.contains("lane-a")) keyA = key;
+      if (key.contains("lane-b")) keyB = key;
+    }
+    if (keyA.isEmpty() || keyB.isEmpty() || !window.selectAttempt(keyB) ||
+        !window.previewLabels().contains("lane-b 0.90") ||
+        window.previewLabels().contains("lane-a 0.90") ||
+        window.attemptImage(keyB).pixelColor(1, 1) != QColor(Qt::blue))
+      return 48;
+    if (!window.selectAttempt(keyA) || !window.previewLabels().contains("lane-a 0.90") ||
+        window.attemptImage(keyA).pixelColor(1, 1) != QColor(Qt::red) ||
+        window.attemptObservation(keyA)["frameId"].toInt() != 1)
+      return 49;
+  }
   GameTest::ImageAnnotator preview;
   QImage image(640, 480, QImage::Format_RGB32);
   image.fill(Qt::white);
@@ -263,6 +344,82 @@ int main(int argc, char **argv) {
     timer->start();
     return timer;
   };
+  // O03：外部修改不得被旧缓冲覆盖；未修改缓冲自动重载，冲突可保留副本。
+  {
+    const QString suite = package.filePath("context-suite");
+    const QString first = suite + "/first.gcase";
+    QString reason;
+    window.openPackage(suite);
+    if (!window.setActiveCase(first, &reason) || !window.openDataset(dataset, &reason)) return 50;
+    if (!window.saveRegion("roi_versioned", QRect(10, 20, 30, 40), false, &reason)) return 50;
+    QFile stale(first + "/case.json");
+    if (!stale.open(QIODevice::ReadOnly)) return 50;
+    auto config = QJsonDocument::fromJson(stale.readAll()).object();
+    stale.close();
+    config["externalMarker"] = true;
+    QFile external(first + "/case.json");
+    if (!external.open(QIODevice::WriteOnly | QIODevice::Truncate) ||
+        external.write(QJsonDocument(config).toJson()) < 0)
+      return 50;
+    external.close();
+    if (window.saveRegion("roi_rejected", QRect(10, 20, 30, 40), false, &reason) ||
+        !reason.contains(QStringLiteral("外部修改")))
+      return 51;
+    if (!stale.open(QIODevice::ReadOnly)) return 52;
+    if (!QJsonDocument::fromJson(stale.readAll()).object()["externalMarker"].toBool()) return 52;
+    stale.close();
+
+    const QString editorPackage = package.filePath("editor-conflict");
+    QDir().mkpath(editorPackage);
+    const auto writeJson = [](const QString &path, const QJsonObject &object) {
+      QFile output(path);
+      return output.open(QIODevice::WriteOnly) &&
+             output.write(QJsonDocument(object).toJson()) > 0;
+    };
+    if (!writeJson(editorPackage + "/manifest.json",
+                   {{"schemaVersion", 2},
+                    {"engineApiVersion", 1},
+                    {"capabilityVersion", 1},
+                    {"gameId", "demo"},
+                    {"id", "editor"},
+                    {"entry", "main.ac"}}) ||
+        !writeJson(editorPackage + "/case.json", {{"source", QJsonObject{{"type", "none"}}}}))
+      return 53;
+    QFile main(editorPackage + "/main.ac");
+    if (!main.open(QIODevice::WriteOnly) || main.write("disk-base") < 0) return 53;
+    main.close();
+    window.openPackage(editorPackage);
+    app.processEvents();
+    auto *conflictEditor = window.findChild<CodeEditor *>();
+    if (!conflictEditor || !conflictEditor->toPlainText().contains("disk-base")) return 54;
+    conflictEditor->setPlainText("buffer-change");
+    conflictEditor->document()->setModified(true);
+    if (!main.open(QIODevice::WriteOnly | QIODevice::Truncate) || main.write("external-change") < 0)
+      return 55;
+    main.close();
+    app.processEvents();
+    answerNextDialog(QMessageBox::Cancel);
+    if (window.saveCurrentFile()) return 56;
+    if (!main.open(QIODevice::ReadOnly) || main.readAll() != "external-change" ||
+        conflictEditor->toPlainText() != "buffer-change")
+      return 57;
+    main.close();
+    answerNextDialog(QMessageBox::Save);  // 保留副本并重载
+    if (!window.saveCurrentFile()) return 58;
+    if (conflictEditor->toPlainText() != "external-change") return 59;
+    if (QDir(editorPackage).entryList({"main.ac.conflict-*"}, QDir::Files).isEmpty()) return 60;
+    // 未修改缓冲遇到外部更新自动重载。
+    if (!main.open(QIODevice::WriteOnly | QIODevice::Truncate) || main.write("external-two") < 0)
+      return 61;
+    main.close();
+    QElapsedTimer reloadWait;
+    reloadWait.start();
+    while (conflictEditor->toPlainText() != "external-two" && reloadWait.elapsed() < 2000) {
+      app.processEvents();
+      QThread::msleep(10);
+    }
+    if (conflictEditor->toPlainText() != "external-two") return 62;
+  }
   QString draftPath;
   {
     GameTest::GameDevUi edited;

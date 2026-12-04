@@ -53,15 +53,19 @@ class ToolTests(unittest.TestCase):
     def test_retention_preserves_active_and_unrelated_directories(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
-            for name in ("active", "unrelated", "completed"):
+            for name in ("active", "unrelated", "completed", "legacy"):
                 (root / name).mkdir()
                 (root / name / "data.txt").write_text("evidence", "utf-8")
             (root / "unrelated" / "summary.json").write_text("{}", "utf-8")
             (root / "completed" / "summary.json").write_text(json.dumps(
-                dict(resultSchemaVersion=1, runId="completed", attempts=[])), "utf-8")
+                dict(resultSchemaVersion=2, runId="completed", attempts=[], tasks=[])), "utf-8")
+            # v1 不再识别，保留目录而不是按旧结构清理。
+            (root / "legacy" / "summary.json").write_text(json.dumps(
+                dict(resultSchemaVersion=1, runId="legacy", attempts=[])), "utf-8")
             report = plan(root, None, 0)
             self.assertEqual([Path(row["path"]).name for row in report["remove"]], ["completed"])
             self.assertTrue((root / "completed").exists())
+            self.assertTrue((root / "legacy").exists())
 
 
 if __name__ == "__main__":

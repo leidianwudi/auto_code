@@ -1,14 +1,22 @@
 #include <QByteArray>
+#include <QElapsedTimer>
 #include <QJsonObject>
 #include <QLockFile>
+#include <QStandardPaths>
+#include <QThread>
+#include <atomic>
 #include <cstdio>
 #include <cstring>
+#include <thread>
 
 #include "game_automation/capability/screen/adb_capture.h"
 #include "game_automation/capability/screen/dxgi_capture.h"
+#include "game_automation/capability/util/command_runner.h"
+#include "game_automation/capability/wait_predicate.h"
 #include "game_automation/common/runner_events.h"
 #include "game_automation/runner/game_types.h"
 #include "game_automation/runner/run_support.h"
+#include "game_automation/runner/task_identity.h"
 
 /// @brief game_framework 纯函数回归：客户区裁剪边界与退出码聚合，不弹窗、不抓屏。
 namespace {
@@ -136,6 +144,204 @@ void testRunnerEventDecoder() {
   CHECK(event.value("type").toString() == QStringLiteral("end"));
 }
 
+/// @brief 构造一次 v2 尝试结果，供任务聚合和选择测试使用。
+QJsonObject attemptResult(const QString &taskId, int attempt, const QString &status, int code,
+                          bool executed = true) {
+  return QJsonObject{{"resultSchemaVersion", GameTest::kResultVersion},
+                     {"taskId", taskId},
+                     {"caseId", "demo.case"},
+                     {"logicalCaseId", "demo.case"},
+                     {"gameId", "demo"},
+                     {"targetId", ""},
+                     {"profile", "native"},
+                     {"round", 1},
+                     {"attemptId", GameTest::attemptIdentity(taskId, attempt)},
+                     {"attempt", attempt},
+                     {"status", status},
+                     {"exitCode", code},
+                     {"failure", code == 0 ? QJsonValue(QJsonValue::Null)
+                                           : QJsonValue(QJsonObject{{"kind", "assert"}})},
+                     {"executed", executed},
+                     {"snapshotId", "snapshot-1"},
+                     {"resultDirectory", "attempt-" + QString::number(attempt)}};
+}
+
+/// @brief 身份拼接必须可区分目标/profile/轮次，并转义分隔符。
+void testTaskIdentity() {
+  CHECK(GameTest::taskIdentity("demo.case", "lane-1", "p", 1) !=
+        GameTest::taskIdentity("demo.case", "lane-2", "p", 1));
+  CHECK(GameTest::taskIdentity("demo.case", "", "p", 1) !=
+        GameTest::taskIdentity("demo.case", "", "q", 1));
+  CHECK(GameTest::taskIdentity("demo.case", "", "p", 1) !=
+        GameTest::taskIdentity("demo.case", "", "p", 2));
+  CHECK(GameTest::taskIdentity("a|b", "", "p%", 1).contains("%7C"));
+  CHECK(GameTest::taskIdentity("a|b", "", "p%", 1).contains("%25"));
+  CHECK(GameTest::attemptIdentity("task", 3) == QStringLiteral("task|a3"));
+  CHECK(GameTest::attemptDirectoryName(2, 3) == QStringLiteral("r2-a3"));
+  CHECK(GameTest::invalidCaseId("case.gcase").startsWith("invalid."));
+  CHECK(GameTest::packageSelectionKey("missing-root", "missing-case").isEmpty());
+}
+
+/// @brief 先失败后通过：strict 选择、final 不选择，首次失败保留且不重复计数。
+void testTaskAggregationAndRerunSelection() {
+  const QString taskId = GameTest::taskIdentity("demo.case", "", "native", 1);
+  QJsonArray attempts{attemptResult(taskId, 1, "failed", 1),
+                      attemptResult(taskId, 2, "passed", 0)};
+  const auto tasks = GameTest::buildTaskResults(attempts);
+  CHECK(tasks.size() == 1);
+  const auto task = tasks.first().toObject();
+  CHECK(task["attemptCount"].toInt() == 2);
+  CHECK(task["firstFailure"].toObject()["exitCode"].toInt() == 1);
+  CHECK(task["finalStatus"].toString() == "passed");
+  CHECK(task["strictStatus"].toString() == "failed");
+  CHECK(task["flaky"].toBool());
+  CHECK(task["executed"].toBool());
+  CHECK(task["snapshotId"].toString() == "snapshot-1");
+
+  const QJsonObject baseline{{"resultSchemaVersion", GameTest::kResultVersion},
+                             {"runId", "baseline"},
+                             {"tasks", tasks},
+                             {"attempts", attempts}};
+  const auto strict =
+      GameTest::buildRerunSelection(baseline, GameTest::RerunPolicy::Strict, {});
+  CHECK(strict.failedTasks.size() == 1);
+  const auto finalOnly =
+      GameTest::buildRerunSelection(baseline, GameTest::RerunPolicy::Final, {});
+  CHECK(finalOnly.failedTasks.isEmpty());
+  CHECK(GameTest::selectedTasksForCase(strict, "demo.case", "", "native").size() == 1);
+  CHECK(GameTest::selectedTasksForCase(strict, "demo.case", "", "other").isEmpty());
+  CHECK(GameTest::selectedTasksForPackageKey(strict, "case.gcase").isEmpty());
+
+  // 声明跳过不是失败，不能进入默认重跑。
+  const QString skippedId = GameTest::taskIdentity("demo.skipped", "", "", 1);
+  const auto skippedTasks = GameTest::buildTaskResults(
+      QJsonArray{attemptResult(skippedId, 1, "skipped", 0, false)});
+  const QJsonObject skippedBaseline{{"resultSchemaVersion", GameTest::kResultVersion},
+                                    {"runId", "baseline"},
+                                    {"tasks", skippedTasks},
+                                    {"attempts", QJsonArray{attemptResult(skippedId, 1, "skipped", 0,
+                                                                          false)}}};
+  CHECK(GameTest::buildRerunSelection(skippedBaseline, GameTest::RerunPolicy::Strict, {})
+            .failedTasks.isEmpty());
+}
+
+/// @brief 旧 summary 直接拒绝，不提供 v1 兼容读取。
+void testSummaryVersionValidation() {
+  bool rejected = false;
+  try {
+    GameTest::validateSummaryV2(
+        QJsonObject{{"resultSchemaVersion", 1}, {"attempts", QJsonArray()}});
+  } catch (const GameTest::Error &error) {
+    rejected = error.code == GameTest::ExitPackage;
+  }
+  CHECK(rejected);
+  bool accepted = true;
+  try {
+    GameTest::validateSummaryV2(QJsonObject{{"resultSchemaVersion", GameTest::kResultVersion},
+                                            {"tasks", QJsonArray()},
+                                            {"attempts", QJsonArray()}});
+  } catch (const GameTest::Error &) {
+    accepted = false;
+  }
+  CHECK(accepted);
+}
+
+/// @brief 外部命令预算：超限即时停止、stderr 有界、取消与超时受绝对预算约束。
+void testCommandBudgets() {
+  const QString powershell = QStandardPaths::findExecutable("powershell");
+  const QString ping = QStandardPaths::findExecutable("ping");
+  if (powershell.isEmpty() || ping.isEmpty()) return;
+  bool outputLimited = false;
+  try {
+    GameTest::runCommand(
+        powershell, {"-NoProfile", "-Command", "[Console]::Out.Write('x' * 2097152)"}, 15000,
+        "budget", 1024, 1024);
+  } catch (const GameTest::Error &error) {
+    outputLimited = error.kind == "command_output";
+    if (!outputLimited) std::printf("budget: kind=%s message=%s\n", qPrintable(error.kind),
+                                    qPrintable(error.message));
+  }
+  CHECK(outputLimited);
+
+  bool diagnosticsBounded = false;
+  try {
+    GameTest::runCommand(
+        powershell,
+        {"-NoProfile", "-Command", "[Console]::Error.Write('x' * 2097152); exit 1"}, 15000,
+        "diag", 64LL * 1024 * 1024, 1024);
+  } catch (const GameTest::Error &error) {
+    diagnosticsBounded = error.kind == "command_failed" && error.message.size() < 600 &&
+                         error.message.contains("[stderr truncated]");
+    if (!diagnosticsBounded)
+      std::printf("diagnostics: kind=%s size=%lld message=%s\n", qPrintable(error.kind),
+                  static_cast<long long>(error.message.size()), qPrintable(error.message));
+  }
+  CHECK(diagnosticsBounded);
+
+  bool redacted = false;
+  try {
+    GameTest::runCommand(powershell,
+                         {"-NoProfile", "-Command", "[Console]::Error.Write('secret'); exit 1",
+                          "-gp", "secret"},
+                         5000, "redact");
+  } catch (const GameTest::Error &error) {
+    redacted = error.message.contains("[redacted]") && !error.message.contains("secret");
+  }
+  CHECK(redacted);
+
+  std::atomic_bool cancel{false};
+  std::thread trigger([&] {
+    QThread::msleep(100);
+    cancel = true;
+  });
+  GameTest::setCommandCancellation(&cancel);
+  QElapsedTimer clock;
+  clock.start();
+  bool cancelled = false;
+  try {
+    GameTest::runCommand(ping, {"-n", "10", "127.0.0.1"}, 5000, "cancel");
+  } catch (const GameTest::Error &error) {
+    cancelled = error.kind == "command_cancelled" && clock.elapsed() < 2000;
+  }
+  GameTest::setCommandCancellation(nullptr);
+  trigger.join();
+  CHECK(cancelled);
+
+  clock.restart();
+  bool timedOut = false;
+  try {
+    GameTest::runCommand(ping, {"-n", "10", "127.0.0.1"}, 150, "timeout");
+  } catch (const GameTest::Error &error) {
+    timedOut = error.kind == "command_timeout";
+  }
+  CHECK(timedOut);
+  CHECK(clock.elapsed() < 2500);
+}
+
+/// @brief 等待谓词：absent 必须完全消失，数量谓词只接受显式 minCount。
+void testWaitPredicates() {
+  GameTest::WaitCondition condition;
+  QString error;
+  CHECK(GameTest::parseWaitCondition("", false, false, 1, &condition, &error));
+  CHECK(condition.predicate == GameTest::WaitPredicate::Present);
+  CHECK(GameTest::waitConditionMatches(condition, 1));
+  CHECK(!GameTest::waitConditionMatches(condition, 0));
+  CHECK(GameTest::parseWaitCondition("absent", false, false, 1, &condition, &error));
+  CHECK(GameTest::waitConditionMatches(condition, 0));
+  CHECK(!GameTest::waitConditionMatches(condition, 1));
+  // R4：absent + minCount>1 不再被解释为“数量不足”。
+  CHECK(!GameTest::parseWaitCondition("absent", false, true, 2, &condition, &error));
+  CHECK(GameTest::parseWaitCondition("countAtLeast", true, true, 2, &condition, &error));
+  CHECK(!GameTest::waitConditionMatches(condition, 1));
+  CHECK(GameTest::waitConditionMatches(condition, 2));
+  CHECK(GameTest::parseWaitCondition("countBelow", true, true, 2, &condition, &error));
+  CHECK(GameTest::waitConditionMatches(condition, 1));
+  CHECK(!GameTest::waitConditionMatches(condition, 2));
+  CHECK(!GameTest::parseWaitCondition("countAtLeast", false, true, 2, &condition, &error));
+  CHECK(!GameTest::parseWaitCondition("countBelow", true, false, 1, &condition, &error));
+  CHECK(!GameTest::parseWaitCondition("present", true, true, 2, &condition, &error));
+}
+
 }  // namespace
 
 int main() {
@@ -160,6 +366,11 @@ int main() {
   testAdbScreenSize();
   testExitCodes();
   testRunnerEventDecoder();
+  testTaskIdentity();
+  testTaskAggregationAndRerunSelection();
+  testSummaryVersionValidation();
+  testCommandBudgets();
+  testWaitPredicates();
   if (failures != 0) {
     std::printf("game_framework_tests: %d failure(s)\n", failures);
     return 1;

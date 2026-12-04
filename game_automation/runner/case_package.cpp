@@ -6,6 +6,7 @@
 #include <QJsonDocument>
 #include <QJsonParseError>
 #include <QRegularExpression>
+#include <QSet>
 
 #include "game_automation/capability/vm/vm_config.h"
 #include "game_automation/common/json_io.h"
@@ -16,6 +17,14 @@
 #include "src/engine/ac_api_version.h"
 
 namespace GameTest {
+/// @brief 严格 JSON 结构校验：未知字段直接拒绝，并用 JSON Pointer 指出位置。
+static void rejectUnknown(const QJsonObject &object, const QSet<QString> &allowed,
+                          const QString &pointer) {
+  for (auto it = object.begin(); it != object.end(); ++it)
+    if (!allowed.contains(it.key()))
+      throw Error(ExitPackage, "package", pointer + '/' + it.key() + ": unknown field");
+}
+
 /// @brief 结构文件使用严格 JSON，错误携带路径与字节偏移。
 static QJsonObject readObject(const QString &path) {
   QJsonObject object;
@@ -56,8 +65,55 @@ CasePackage CasePackage::load(const QString &directory) {
         readObject(QDir(package.root).filePath("run-snapshot.json"))["id"].toString();
   package.manifest = readObject(package.resolve("manifest.json"));
   package.config = readObject(package.resolve("case.json"));
-  for (const auto &field :
-       {Protocol::kSchemaVersion, Protocol::kEngineApiVersion, Protocol::kCapabilityVersion})
+  rejectUnknown(package.manifest,
+                {"schemaVersion", "engineApiVersion", "capabilityVersion", "gameId", "id", "name",
+                 "entry", "setup", "teardown", "recovery", "target", "timeouts", "retry",
+                 "models", "skip", "requiredCapabilities", "guards", "inputs", "caseType"},
+                "manifest.json");
+  rejectUnknown(package.config,
+                {"source", "profile", "profiles", "templates", "rois", "params", "detector",
+                 "calibration"},
+                "case.json");
+  rejectUnknown(package.manifest.value("timeouts").toObject(),
+                {"startup", "setup", "entry", "teardown", "recovery", "attempt", "cancelGrace"},
+                "manifest.json/timeouts");
+  rejectUnknown(package.manifest.value("retry").toObject(), {"count", "reasons"},
+                "manifest.json/retry");
+  rejectUnknown(package.manifest.value("target").toObject(),
+                {"title", "className", "match", "activate", "processId"},
+                "manifest.json/target");
+  const auto sourceObject = package.config.value("source").toObject();
+  rejectUnknown(sourceObject, {"type", "path", "adb", "vm", "capture", "resourceId"},
+                "case.json/source");
+  rejectUnknown(sourceObject.value("adb").toObject(), {"path", "serial"},
+                "case.json/source/adb");
+  rejectUnknown(sourceObject.value("vm").toObject(),
+                {"provider", "path", "name", "user", "userEnv", "password", "passwordEnv",
+                 "inputCommand", "timeoutMs"},
+                "case.json/source/vm");
+  rejectUnknown(package.config.value("detector").toObject(),
+                {"model", "ep", "deviceId", "deviceName", "inputSize", "allowCpuNodes",
+                 "roi", "conf", "iou", "classes"},
+                "case.json/detector");
+  const auto profileSections = package.config.value("profiles").toObject();
+  for (auto it = profileSections.begin(); it != profileSections.end(); ++it) {
+    if (!it.value().isObject())
+      throw Error(ExitPackage, "package", "Invalid profile: /case.json/profiles/" + it.key());
+    rejectUnknown(it.value().toObject(),
+                  {"w", "h", "dpiScale", "uiScale", "rois", "templates", "detector"},
+                  "case.json/profiles/" + it.key());
+  }
+  const auto caseType = package.manifest.value("caseType");
+  if (!caseType.isUndefined() &&
+      (!caseType.isString() ||
+       (caseType.toString() != "business" && caseType.toString() != "smoke" &&
+        caseType.toString() != "diagnostic")))
+    throw Error(ExitPackage, "package",
+                "manifest.json/caseType must be business, smoke or diagnostic");
+  if (package.manifest[Protocol::kSchemaVersion].toInt(-1) != 2)
+    throw Error(ExitPackage, "package",
+                "Unsupported schemaVersion; rewrite the case manifest as v2");
+  for (const auto &field : {Protocol::kEngineApiVersion, Protocol::kCapabilityVersion})
     if (package.manifest[field].toInt(-1) != 1 || package.manifest[field].toDouble() != 1.0)
       throw Error(ExitPackage, "package", "Unsupported or missing version: " + QString(field));
   static_assert(AcApi::kVersion == 1);
@@ -83,31 +139,14 @@ CasePackage CasePackage::load(const QString &directory) {
   if (!profiles.isEmpty() || !profile.isEmpty()) {
     if (profile.isEmpty() || !profiles.value(profile).isObject())
       throw Error(ExitPackage, "package", "Select an existing case.profile");
-    const auto selected = profiles.value(profile).toObject();
-    auto guards = package.manifest.value("guards").toObject();
-    for (const auto &key : {"w", "h"}) {
-      const auto value = selected.value(key);
-      if (!value.isDouble() || value.toInt() <= 0 || value.toDouble() != value.toInt())
-        throw Error(ExitPackage, "package", "Profile requires integer w/h");
-      guards[key] = value;
-    }
-    if (!selected.value("dpiScale").isDouble() || selected.value("dpiScale").toDouble() <= 0 ||
-        !selected.value("uiScale").isDouble() || selected.value("uiScale").toDouble() <= 0)
-      throw Error(ExitPackage, "package", "Profile requires positive dpiScale/uiScale");
-    guards["dpiScale"] = selected.value("dpiScale");
-    package.manifest["guards"] = guards;
-    package.config["calibration"] = QJsonObject{{"width", guards["w"]}, {"height", guards["h"]}};
-    for (const auto &key : {"rois", "templates", "detector"})
-      if (selected.contains(key)) {
-        if (!selected.value(key).isObject())
-          throw Error(ExitPackage, "package", "Invalid profile section");
-        package.config[key] = selected.value(key);
-      }
+    package.applyProfile(profile);
   }
   const auto templates = package.config.value("templates").toObject();
   for (auto it = templates.begin(); it != templates.end(); ++it) {
     if (!it.value().isObject())
       throw Error(ExitPackage, "package", "Template must be an object: " + it.key());
+    rejectUnknown(it.value().toObject(), {"path", "threshold", "roi", "scale"},
+                  "case.json/templates/" + it.key());
     package.resolve(it.value().toObject()["path"].toString());
   }
   const auto source = package.config.value("source").toObject();
@@ -148,6 +187,8 @@ CasePackage CasePackage::load(const QString &directory) {
   for (auto it = rois.begin(); it != rois.end(); ++it) {
     if (!it.value().isObject())
       throw Error(ExitPackage, "package", "ROI must be an object: " + it.key());
+    rejectUnknown(it.value().toObject(), {"x", "y", "w", "h"},
+                  "case.json/rois/" + it.key());
     const auto roi = it.value().toObject();
     for (const auto &field : {"x", "y", "w", "h"}) {
       const auto value = roi[field];
@@ -164,7 +205,48 @@ CasePackage CasePackage::load(const QString &directory) {
     throw Error(ExitPackage, "package", "retry.count must be an integer");
   if (retry["count"].toInt(0) < 0 || retry["count"].toInt(0) > 1)
     throw Error(ExitPackage, "package", "retry.count must be 0 or 1");
+  if (retry.contains("reasons")) {
+    if (!retry["reasons"].isArray())
+      throw Error(ExitPackage, "package", "retry.reasons must be an array");
+    for (const auto &value : retry["reasons"].toArray())
+      if (!value.isString() || value.toString().isEmpty())
+        throw Error(ExitPackage, "package", "retry.reasons entries must be strings");
+  }
+  if (package.manifest.contains("skip") && !package.manifest["skip"].isBool())
+    throw Error(ExitPackage, "package", "manifest.json/skip must be boolean");
+  if (package.manifest.contains("inputs") && !package.manifest["inputs"].isArray())
+    throw Error(ExitPackage, "package", "manifest.json/inputs must be an array");
   return package;
+}
+
+void CasePackage::applyProfile(const QString &name) {
+  if (name.isEmpty())
+    throw Error(ExitPackage, "package", "Profile name must be nonempty");
+  const auto profiles = config.value("profiles").toObject();
+  if (!profiles.value(name).isObject())
+    throw Error(ExitPackage, "package", "Select an existing case.profile: " + name);
+  const auto selected = profiles.value(name).toObject();
+  auto guards = manifest.value("guards").toObject();
+  for (const auto &key : {"w", "h"}) {
+    const auto value = selected.value(key);
+    if (!value.isDouble() || value.toInt() <= 0 || value.toDouble() != value.toInt())
+      throw Error(ExitPackage, "package", "Profile requires integer w/h");
+    guards[key] = value;
+  }
+  if (!selected.value("dpiScale").isDouble() || selected.value("dpiScale").toDouble() <= 0 ||
+      !selected.value("uiScale").isDouble() || selected.value("uiScale").toDouble() <= 0)
+    throw Error(ExitPackage, "package", "Profile requires positive dpiScale/uiScale");
+  guards["dpiScale"] = selected.value("dpiScale");
+  manifest["guards"] = guards;
+  config["calibration"] = QJsonObject{{"width", guards["w"]}, {"height", guards["h"]}};
+  for (const auto &key : {"rois", "templates", "detector"})
+    if (selected.contains(key)) {
+      if (!selected.value(key).isObject())
+        throw Error(ExitPackage, "package", "Invalid profile section");
+      config[key] = selected.value(key);
+    }
+  config["profile"] = name;
+  profile = name;
 }
 
 QStringList CasePackage::discover(const QString &directory) {

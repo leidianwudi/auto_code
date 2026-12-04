@@ -1,6 +1,17 @@
 {
+  "schemaVersion": 2,
   "minExecuted": 1,
   "maxSkipRatio": 0,
   "requiredCases": ["world_of_warcraft.inventory_open"],
-  "requiredTargets": []
+  "requiredTargets": [],
+  "requiredItems": [
+    {
+      "caseId": "world_of_warcraft.inventory_open",
+      "targetId": "wow-client-1",
+      "profile": "1080p",
+      "requiredRounds": 1,
+      "minSuccessfulBusinessAssertions": 1
+    }
+  ],
+  "maxFlakyItems": 0
 }

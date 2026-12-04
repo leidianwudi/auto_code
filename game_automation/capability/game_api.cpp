@@ -1,6 +1,8 @@
 #include "game_api.h"
 
 #include <QJsonDocument>
+#include <QHash>
+#include <QSet>
 #include <cmath>
 #include <mutex>
 
@@ -8,6 +10,7 @@
 #include "game_automation/runner/game_types.h"
 #include "game_automation/runner/protocol_keys.h"
 #include "game_context.h"
+#include "wait_predicate.h"
 #include "src/engine/function/fun_args.h"
 #include "src/engine/function/fun_mgr.h"
 #include "util/process_metrics.h"
@@ -42,8 +45,13 @@ static int integer(const QJsonObject &args, const QString &name, int low, int hi
 
 /// @brief 保存断言的粘性终态，脚本捕获异常后也不能擦掉失败记录。
 static void assertCondition(GameContext &context, bool condition, const QString &message) {
-  if (condition) return;
+  ++context.assertionTotal;
+  if (condition) {
+    ++context.assertionSucceeded;
+    return;
+  }
   ++context.assertionCount;
+  ++context.assertionFailed;
   const auto site = FunMgr::callSite();
   context.latestAssertion = {
       {"kind", "assertion"},
@@ -65,6 +73,24 @@ static void assertCondition(GameContext &context, bool condition, const QString 
 /// @brief 分派一个已校验对象参数的调用，返回小型 JSON 观测结果。
 static QJsonObject dispatch(GameContext &context, const QString &name, QJsonObject args) {
   context.checkpoint();
+  // 补全描述与运行时允许字段共用同一张表；拼写错误在触碰设备前失败。
+  static const QHash<QString, QSet<QString>> allowed = [] {
+    QHash<QString, QSet<QString>> map;
+    for (const auto &value : gameApiDescriptors()) {
+      const auto item = value.toObject();
+      if (item["variadic"].toBool()) continue;
+      QSet<QString> names;
+      for (const auto &parameter : item["parameters"].toArray())
+        names.insert(parameter.toObject()["name"].toString());
+      map.insert(item["name"].toString(), names);
+    }
+    return map;
+  }();
+  const auto known = allowed.constFind(name);
+  if (known != allowed.constEnd())
+    for (auto it = args.begin(); it != args.end(); ++it)
+      if (!known->contains(it.key()))
+        throw Error(ExitScript, "script", name + ": unknown parameter " + it.key());
   if (name == "step") {
     const QString label = args["name"].toString();
     if (label.isEmpty() || label.size() > 128)
@@ -126,29 +152,74 @@ static QJsonObject dispatch(GameContext &context, const QString &name, QJsonObje
     const int timeout = integer(args, "timeoutMs", 1, 3600000, 0, true);
     const int interval = integer(args, "intervalMs", 1, 60000, 50);
     const int stable = integer(args, "stableFrames", 1, 1000, 1);
+    const int stableNewFrames = integer(args, "stableNewFrames", 0, 1000, 0);
+    const int stableMs = integer(args, "stableMs", 0, 3600000, 0);
     const int minimum = integer(args, "minCount", 1, 50, 1);
-    const QString state = args["state"].toString("present");
-    if (state != "present" && state != "absent")
-      throw Error(ExitScript, "script", "wait state must be present or absent");
+    if (args.contains("requireNewFrame") && !args["requireNewFrame"].isBool())
+      throw Error(ExitScript, "script", "requireNewFrame must be boolean");
+    const bool requireNewFrame = args["requireNewFrame"].toBool(false);
+    WaitCondition condition;
+    QString conditionError;
+    if (!parseWaitCondition(args["state"].toString(), name == "waitForDetection",
+                            args.contains("minCount"), minimum, &condition, &conditionError))
+      throw Error(ExitScript, "script", conditionError);
     int streak = 0;
+    int newFrameStreak = 0;
+    qint64 matchingSince = -1;
+    // 操作后等待可要求至少看到一帧操作完成后的新内容，避免直接复用操作前缓存。
+    bool sawNewFrame = !requireNewFrame;
     do {
       context.capture();
+      if (context.frame.updated) sawNewFrame = true;
       auto result = name == "waitFor" ? context.findTemplate(args) : context.detect(args, false);
-      const bool present = name == "waitFor" ? result["found"].toBool()
-                                             : result["items"].toArray().size() >= minimum;
-      streak = (state == "present" ? present : !present) ? streak + 1 : 0;
-      const qint64 elapsed = context.timer.elapsed() - begin;
-      const bool matched = streak >= stable && elapsed <= timeout;
+      const int count = name == "waitFor" ? (result["found"].toBool() ? 1 : 0)
+                                          : result["items"].toArray().size();
+      const bool satisfied = sawNewFrame && waitConditionMatches(condition, count);
+      streak = satisfied ? streak + 1 : 0;
+      newFrameStreak = satisfied && context.frame.updated ? newFrameStreak + 1 : 0;
+      const qint64 now = context.timer.elapsed();
+      if (!satisfied)
+        matchingSince = -1;
+      else if (matchingSince < 0)
+        matchingSince = now;
+      const qint64 held = matchingSince >= 0 ? now - matchingSince : 0;
+      const qint64 elapsed = now - begin;
+      const bool matched = streak >= stable &&
+                           (stableNewFrames == 0 || newFrameStreak >= stableNewFrames) &&
+                           (stableMs == 0 || held >= stableMs) && elapsed <= timeout;
       result["elapsedMs"] = elapsed;
       result["stableFrames"] = streak;
+      result["stableNewFrames"] = newFrameStreak;
+      result["stableDurationMs"] = held;
       result["matched"] = matched;
       result["timedOut"] = !matched && elapsed >= timeout;
+      result["observedCount"] = count;
+      result["expected"] = QJsonObject{{"predicate", waitPredicateName(condition.predicate)},
+                                       {"minCount", condition.minCount}};
+      result["frameId"] = context.frame.id;
+      result["frameSampledAt"] = context.frame.sampledAt;
+      result["frameUpdated"] = context.frame.updated;
+      result["frameSource"] = context.live ? "live" : "image";
+      result["requireNewFrame"] = requireNewFrame;
+      result["sawNewFrame"] = sawNewFrame;
       if (matched || elapsed >= timeout) {
-        context.latestObservation["wait"] = QJsonObject{{"state", state},
-                                                        {"matched", matched},
-                                                        {"stableFrames", streak},
-                                                        {"requiredStableFrames", stable},
-                                                        {"elapsedMs", elapsed}};
+        result["termination"] = matched ? "matched" : "timeout";
+        context.latestObservation["wait"] = QJsonObject{
+            {"expected", result["expected"]},
+            {"observedCount", count},
+            {"matched", matched},
+            {"timedOut", !matched},
+            {"stableFrames", streak},
+            {"requiredStableFrames", stable},
+            {"stableNewFrames", newFrameStreak},
+            {"requiredStableNewFrames", stableNewFrames},
+            {"stableDurationMs", held},
+            {"requiredStableMs", stableMs},
+            {"frameId", context.frame.id},
+            {"requireNewFrame", requireNewFrame},
+            {"sawNewFrame", sawNewFrame},
+            {"elapsedMs", elapsed},
+            {"termination", result["termination"]}};
         return result;
       }
       context.pause(int(std::min<qint64>(interval, timeout - elapsed)));

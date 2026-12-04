@@ -9,6 +9,8 @@ class CasePackage {
 public:
   /// @brief 加载 manifest/case，校验版本、入口、资产及 profile。
   static CasePackage load(const QString &directory);
+  /// @brief 应用显式 profile（目标可覆盖用例默认），拒绝缺失标定。
+  void applyProfile(const QString &name);
   /// @brief 将包内相对路径规范化，拒绝逃逸、符号链接逃逸和缺失资产。
   QString resolve(const QString &relative) const;
   /// @brief 枚举单包或 suite 的直接子包，顺序稳定且不隐式递归目录。
@@ -20,6 +22,7 @@ public:
   QString root;
   QString id;
   QString gameId;
+  QString profile;
   QJsonObject manifest;
   QJsonObject config;
 };

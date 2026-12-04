@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import struct
 import subprocess
+import sys
 import tempfile
 import time
 import unittest
@@ -27,6 +28,17 @@ RUNNER = str(Path(OPTIONS.runner).resolve())
 def write_json(path, value):
     """Write a UTF-8 configuration without changing fixture text encoding."""
     Path(path).write_text(json.dumps(value, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def read_event(process, expected):
+    """Read JSONL until the expected event type; runState/heartbeat events may precede it."""
+    while True:
+        line = process.stdout.readline()
+        if not line:
+            raise AssertionError("process ended before event: " + expected)
+        event = json.loads(line)
+        if event.get("type") == expected:
+            return event
 
 
 def write_bmp(path, width=64, height=48, crop=None):
@@ -58,7 +70,7 @@ class RunnerTests(unittest.TestCase):
         """Create an independent game package for a business or failure scenario."""
         path = self.root / (name + ".gcase")
         path.mkdir()
-        manifest = dict(schemaVersion=1, engineApiVersion=1, capabilityVersion=1,
+        manifest = dict(schemaVersion=2, engineApiVersion=1, capabilityVersion=1,
                         id=name, gameId=game, name=name, entry="main.ac",
                         timeouts=dict(startup=5000, entry=3000, attempt=10000, cancelGrace=100))
         manifest.update(updates)
@@ -108,7 +120,8 @@ class RunnerTests(unittest.TestCase):
         for target in parser.targets:
             self.assertTrue((Path(report["resultDirectory"]) / unquote(target)).is_file(), target)
         process = subprocess.Popen([RUNNER, "--run", str(path), "--multi", "--targets", str(targets),
-                                    "--repeat", "3", "--output", str(self.root / "cancelled")],
+                                    "--repeat", "3", "--output", str(self.root / "cancelled"),
+                                    "--control-stdin"],
                                    stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         output, errors = process.communicate(b'{"type":"cancel"}\n', timeout=20)
         self.assertEqual(process.returncode, 7, output + errors)
@@ -133,6 +146,157 @@ class RunnerTests(unittest.TestCase):
         changed = self.run_case(snapshot, 4)
         self.assertIn("changed", changed["attempts"][0]["failure"]["message"])
 
+    def test_snapshot_copies_only_declared_inputs(self):
+        """R3: unreferenced .env/drafts stay out; declared inputs and templates are frozen."""
+        path = self.package('call("game","echo",{});', "snapshot_inputs")
+        (path / ".env").write_text("SECRET=fictional", "utf-8")
+        (path / "draft.txt").write_text("unused", "utf-8")
+        (path / "params.json").write_text('{"value":1}', "utf-8")
+        (path / "assets" / "tpl").mkdir(parents=True)
+        (path / "assets" / "tpl" / "button.png").write_bytes(b"not-an-image")
+        manifest = json.loads((path / "manifest.json").read_text("utf-8"))
+        manifest["inputs"] = ["params.json"]
+        write_json(path / "manifest.json", manifest)
+        case = json.loads((path / "case.json").read_text("utf-8"))
+        case["templates"] = {"button": {"path": "assets/tpl/button.png"}}
+        write_json(path / "case.json", case)
+
+        report = self.run_case(path)
+        snapshot = next((Path(report["resultDirectory"]) / "snapshots").iterdir())
+        self.assertFalse((snapshot / ".env").exists())
+        self.assertFalse((snapshot / "draft.txt").exists())
+        self.assertTrue((snapshot / "params.json").is_file())
+        self.assertTrue((snapshot / "assets/tpl/button.png").is_file())
+        inventory = json.loads((snapshot / "run-snapshot.json").read_text("utf-8"))
+        kinds = {item["path"]: item["kind"] for item in inventory["files"]}
+        self.assertEqual(kinds["params.json"], "input")
+        self.assertEqual(kinds["assets/tpl/button.png"], "template")
+        self.assertNotIn(".env", kinds)
+        self.assertNotIn("draft.txt", kinds)
+
+        # 敏感文件只有显式 inputs 声明才允许进入快照。
+        manifest["inputs"] = [".env", "params.json"]
+        write_json(path / "manifest.json", manifest)
+        explicit = self.run_case(path)
+        explicit_snapshot = next((Path(explicit["resultDirectory"]) / "snapshots").iterdir())
+        self.assertTrue((explicit_snapshot / ".env").is_file())
+
+    def test_strict_contracts_and_package_check(self):
+        """O10: unknown fields and old schema versions fail before device access; check is side-effect free."""
+        path = self.package('call("game","assert",{condition:true});', "strict", caseType="business")
+        manifest = json.loads((path / "manifest.json").read_text("utf-8"))
+        manifest["typoField"] = 1
+        write_json(path / "manifest.json", manifest)
+        broken = self.run_case(path, 4)
+        self.assertIn("/typoField", broken["attempts"][0]["failure"]["message"])
+        manifest.pop("typoField")
+        manifest["schemaVersion"] = 1
+        write_json(path / "manifest.json", manifest)
+        old = self.run_case(path, 4)
+        self.assertIn("schemaVersion", old["attempts"][0]["failure"]["message"])
+        manifest["schemaVersion"] = 2
+        write_json(path / "manifest.json", manifest)
+        checked = subprocess.run([RUNNER, "--check-package", str(path)],
+                                 capture_output=True, text=True, encoding="utf-8", timeout=30)
+        self.assertEqual(checked.returncode, 0, checked.stdout + checked.stderr)
+        report = json.loads(checked.stdout)
+        self.assertTrue(report["ok"])
+        self.assertEqual(report["packages"][0]["caseId"], "demo.strict")
+
+    def test_gates_required_items_and_assertions(self):
+        """O11: requiredItems checks exact identity, rounds and successful business assertions."""
+        good = self.package('call("game","assert",{condition:true});', "good")
+        gates = self.root / "gates-items.json"
+        write_json(gates, dict(schemaVersion=2, requiredItems=[dict(
+            caseId="demo.good", targetId="", profile="", requiredRounds=1,
+            minSuccessfulBusinessAssertions=1)], maxFlakyItems=0))
+        report = self.run_case(good, extra=("--gates", str(gates)))
+        self.assertTrue(report["gates"]["passed"])
+        self.assertGreaterEqual(report["gates"]["businessAssertions"], 1)
+        assertion = report["attempts"][0]["assertions"]
+        self.assertGreaterEqual(assertion["succeeded"], 1)
+        self.assertEqual(assertion["failed"], 0)
+
+        echo = self.package('call("game","echo",{});', "echo")
+        write_json(gates, dict(schemaVersion=2, requiredItems=[dict(
+            caseId="demo.echo", targetId="", profile="",
+            requiredRounds=1, minSuccessfulBusinessAssertions=1)]))
+        failed = self.run_case(echo, 1, ("--gates", str(gates)))
+        self.assertTrue(any(item.endswith(":assertions")
+                            for item in failed["gates"]["failures"]))
+        write_json(gates, dict(minExecuted=1))
+        old = subprocess.run([RUNNER, "--run", str(echo), "--output",
+                              str(self.root / "old-gates"), "--gates", str(gates)],
+                             capture_output=True, text=True, encoding="utf-8", timeout=30)
+        self.assertEqual(old.returncode, 4, old.stdout + old.stderr)
+        self.assertIn("schemaVersion", old.stdout)
+
+    def test_multi_in_process_lanes(self):
+        """O15: in-process lanes keep per-target results while sharing one runner process."""
+        path = self.package('call("game","assert",{condition:true});', "inproc")
+        targets = self.root / "targets.json"
+        write_json(targets, dict(executionMode="in_process_lanes",
+                                 targets=[dict(id="lane-a", type="none"),
+                                          dict(id="lane-b", type="none")]))
+        report = self.run_case(path, extra=("--multi", "--targets", str(targets), "--repeat", "2"))
+        self.assertEqual(report["executionMode"], "in_process_lanes")
+        self.assertEqual(len(report["attempts"]), 4)
+        self.assertEqual({item["targetId"] for item in report["attempts"]}, {"lane-a", "lane-b"})
+        self.assertTrue(all(item["status"] == "passed" for item in report["attempts"]))
+        self.assertTrue(all(item["profile"] == "" for item in report["attempts"]))
+        self.assertTrue(report["gates"]["passed"])
+
+    def test_in_process_target_crash_restarts_and_reruns_entry(self):
+        """O16: crashed target is restarted and the entry reruns without checkpoint state."""
+        counter = (self.root / "health.txt").as_posix()
+        flag = (self.root / "restarted.txt").as_posix()
+        (self.root / "health.txt").write_text("ok", "utf-8")
+        script = ('if (!fileExists("' + flag + '")) {' +
+                  'writeFile("' + counter + '","crashed");' +
+                  'call("game","assert",{condition:false,message:"simulated game crash"});}' +
+                  'call("game","assert",{condition:true});')
+        path = self.package(script, "crash")
+        health = ("import pathlib,sys;"
+                  "sys.exit(0 if pathlib.Path(r'" + counter + "').read_text()!='crashed' else 1)")
+        restart = ("open(r'" + counter + "','w').write('ok');"
+                   "open(r'" + flag + "','w').write('restarted')")
+        targets = self.root / "targets.json"
+        write_json(targets, dict(
+            executionMode="in_process_lanes",
+            targets=[dict(id="lane", type="none",
+                          healthCommand=[sys.executable, "-c", health],
+                          restartCommand=[sys.executable, "-c", restart],
+                          restartAttempts=2, healthTimeoutMs=3000)]))
+        report = self.run_case(path, extra=("--multi", "--targets", str(targets)))
+        self.assertEqual(len(report["attempts"]), 1)
+        attempt = report["attempts"][0]
+        self.assertEqual(attempt["status"], "passed")
+        self.assertEqual(attempt["crashCount"], 1)
+        self.assertTrue(attempt["recovered"])
+        self.assertEqual(len(attempt["crashes"]), 1)
+        self.assertIn("restart-1", attempt["resultDirectory"])
+
+    def test_multi_target_profiles(self):
+        """O10: each target selects its profile explicitly; unknown profiles fail early."""
+        path = self.package('call("game","echo",{});', "profile")
+        config = json.loads((path / "case.json").read_text("utf-8"))
+        profile = dict(w=64, h=48, dpiScale=1, uiScale=1)
+        config["profile"] = "native"
+        config["profiles"] = dict(native=profile, other=profile)
+        write_json(path / "case.json", config)
+        targets = self.root / "targets.json"
+        write_json(targets, dict(targets=[dict(id="lane-a", type="none", profile="other"),
+                                          dict(id="lane-b", type="none")]))
+        report = self.run_case(path, extra=("--multi", "--targets", str(targets)))
+        profiles = {item["targetId"]: item["profile"] for item in report["attempts"]}
+        self.assertEqual(profiles, {"lane-a": "other", "lane-b": "native"})
+        write_json(targets, dict(targets=[dict(id="lane-a", type="none", profile="missing")]))
+        missing = subprocess.run([RUNNER, "--run", str(path), "--multi", "--targets",
+                                  str(targets), "--output", str(self.root / "missing-profile")],
+                                 capture_output=True, text=True, encoding="utf-8", timeout=30)
+        self.assertEqual(missing.returncode, 4, missing.stdout + missing.stderr)
+        self.assertIn("Unknown target profile", missing.stdout)
+
     def test_gate_coverage_rerun_and_comparison(self):
         """Declared skips cannot satisfy a required release case; reruns select failures only."""
         suite = self.root / "suite"
@@ -149,10 +313,126 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(rerun["comparison"]["changes"][0]["after"], "passed")
         skipped = self.package('call("game","echo",{});', "skipped", skip=True)
         policy = self.root / "gates.json"
-        write_json(policy, dict(minExecuted=1, maxSkipRatio=0, requiredCases=["demo.skipped"]))
+        write_json(policy, dict(schemaVersion=2, minExecuted=1, maxSkipRatio=0,
+                                requiredCases=["demo.skipped"]))
         report = self.run_case(skipped, 1, ("--gates", str(policy)))
         self.assertFalse(report["gates"]["passed"])
         self.assertEqual(report["gates"]["executed"], 0)
+
+    def test_rerun_selects_flaky_strict_and_rejects_v1(self):
+        """Strict rerun includes first-failure-then-pass tasks; final policy and v1 are explicit."""
+        suite = self.root / "suite"
+        suite.mkdir()
+        case = self.package('call("game","echo",{});', "failed")
+        case.rename(suite / case.name)
+        task_id = "demo.failed|||r1"
+        baseline_path = self.root / "baseline.json"
+        baseline = dict(
+            resultSchemaVersion=2, runId="synthetic", exitCode=1,
+            tasks=[dict(taskId=task_id, caseId="demo.failed", logicalCaseId="demo.failed",
+                        gameId="demo", targetId="", profile="", round=1,
+                        packageKey="failed.gcase", identitySource="package", attemptCount=2,
+                        firstFailure=dict(attemptId=task_id + "|a1", status="failed", exitCode=1,
+                                          failure=dict(kind="assert", message="first")),
+                        finalAttemptId=task_id + "|a2", finalStatus="passed", finalExitCode=0,
+                        strictStatus="failed", strictExitCode=1, flaky=True, executed=True)],
+            attempts=[dict(resultSchemaVersion=2, runId="synthetic", taskId=task_id,
+                           caseId="demo.failed", gameId="demo", targetId="", profile="", round=1,
+                           attemptId=task_id + "|a1", attempt=1, status="failed", exitCode=1,
+                           durationMs=1)])
+        write_json(baseline_path, baseline)
+        report = self.run_case(suite, extra=("--rerun-failed", str(baseline_path)))
+        self.assertEqual(report["selection"]["selected"], 1)
+        self.assertEqual([item["caseId"] for item in report["attempts"]], ["demo.failed"])
+        self.assertEqual(report["comparison"]["changes"][0]["before"], "failed")
+        self.assertEqual(report["comparison"]["changes"][0]["after"], "passed")
+        final_policy = self.run_case(suite, extra=("--rerun-failed", str(baseline_path),
+                                                   "--rerun-policy", "final"))
+        self.assertEqual(final_policy["attempts"], [])
+        self.assertTrue(final_policy["selection"]["empty"])
+        self.assertEqual(final_policy["selection"]["reason"], "baseline.no-failures")
+        invalid_policy = subprocess.run(
+            [RUNNER, "--run", str(suite), "--output", str(self.root / "policy"),
+             "--rerun-failed", str(baseline_path), "--rerun-policy", "maybe"],
+            capture_output=True, text=True, encoding="utf-8", timeout=30)
+        self.assertEqual(invalid_policy.returncode, 4,
+                         invalid_policy.stdout + invalid_policy.stderr)
+        write_json(baseline_path, dict(resultSchemaVersion=1, runId="legacy", attempts=[]))
+        process = subprocess.run([RUNNER, "--run", str(suite), "--output",
+                                  str(self.root / "legacy"), "--rerun-failed", str(baseline_path)],
+                                 capture_output=True, text=True, encoding="utf-8", timeout=30)
+        self.assertEqual(process.returncode, 4, process.stdout + process.stderr)
+        self.assertIn("Unsupported summary schema", process.stdout)
+
+    def test_multi_rerun_selects_only_failed_target_and_round(self):
+        """Multi rerun keeps target/round identity and does not expand passed lanes."""
+        path = self.package('call("game","echo",{});', "case")
+        targets = self.root / "targets.json"
+        write_json(targets, dict(targets=[dict(id="lane-0", type="none"),
+                                          dict(id="lane-1", type="none")]))
+        task_id = "demo.case|lane-1||r2"
+        baseline_path = self.root / "baseline.json"
+        write_json(baseline_path, dict(
+            resultSchemaVersion=2, runId="synthetic", exitCode=1,
+            tasks=[dict(taskId=task_id, caseId="demo.case", logicalCaseId="demo.case",
+                        gameId="demo", targetId="lane-1", profile="", round=2,
+                        packageKey="case.gcase", identitySource="package", attemptCount=2,
+                        firstFailure=dict(attemptId=task_id + "|a1", status="failed", exitCode=1),
+                        finalAttemptId=task_id + "|a2", finalStatus="passed", finalExitCode=0,
+                        strictStatus="failed", strictExitCode=1, flaky=True, executed=True)],
+            attempts=[dict(resultSchemaVersion=2, runId="synthetic", taskId=task_id,
+                           caseId="demo.case", gameId="demo", targetId="lane-1", profile="",
+                           round=2, attemptId=task_id + "|a1", attempt=1, status="failed",
+                           exitCode=1, durationMs=1)]))
+        report = self.run_case(path, extra=("--multi", "--targets", str(targets),
+                                            "--rerun-failed", str(baseline_path)))
+        self.assertEqual(report["selection"]["selected"], 1)
+        self.assertEqual(len(report["attempts"]), 1)
+        self.assertEqual(report["attempts"][0]["targetId"], "lane-1")
+        self.assertEqual(report["attempts"][0]["round"], 2)
+
+    def test_preflight_failure_keeps_identity_for_rerun(self):
+        """R2: a capability preflight failure remains the real case identity and can be rerun."""
+        path = self.package('call("game","echo",{});', "bad", requiredCapabilities=["key.hold"])
+        first = self.run_case(path, 4)
+        attempt = first["attempts"][0]
+        self.assertEqual(attempt["caseId"], "demo.bad")
+        self.assertEqual(attempt["identitySource"], "package")
+        self.assertIn("key.hold", attempt["failure"]["message"])
+        baseline = Path(first["resultDirectory"]) / "summary.json"
+        manifest = json.loads((path / "manifest.json").read_text("utf-8"))
+        manifest.pop("requiredCapabilities")
+        write_json(path / "manifest.json", manifest)
+        rerun = self.run_case(path, extra=("--rerun-failed", str(baseline)))
+        self.assertEqual([item["status"] for item in rerun["attempts"]], ["passed"])
+        self.assertEqual(rerun["selection"]["selected"], 1)
+
+    def test_selection_empty_distinguishes_no_failure_from_unmapped(self):
+        """Empty reruns report a reason; failed identities from another workspace are not silent."""
+        path = self.package('call("game","echo",{});', "ok")
+        first = self.run_case(path)
+        baseline = Path(first["resultDirectory"]) / "summary.json"
+        rerun = self.run_case(path, extra=("--rerun-failed", str(baseline)))
+        self.assertEqual(rerun["attempts"], [])
+        self.assertTrue(rerun["selection"]["empty"])
+        self.assertEqual(rerun["selection"]["reason"], "baseline.no-failures")
+
+        failing = self.package('call("game","assert",{condition:false});', "failed")
+        failed = self.run_case(failing, 1)
+        failed_baseline = Path(failed["resultDirectory"]) / "summary.json"
+        other = self.package('call("game","echo",{});', "other")
+        process = subprocess.run([RUNNER, "--run", str(other), "--output",
+                                  str(self.root / "unmapped"), "--rerun-failed",
+                                  str(failed_baseline)],
+                                 capture_output=True, text=True, encoding="utf-8", timeout=30)
+        self.assertEqual(process.returncode, 4, process.stdout + process.stderr)
+        events = [json.loads(line) for line in process.stdout.splitlines()]
+        summaries = [event for event in events if event["type"] == "summary"]
+        self.assertEqual(len(summaries), 1, process.stdout)
+        summary = json.loads((Path(summaries[0]["resultDirectory"]) /
+                              "summary.json").read_text("utf-8"))
+        self.assertTrue(summary["selection"]["empty"])
+        self.assertEqual(summary["selection"]["reason"], "selection.unmapped")
 
     def test_capability_preflight_prevents_device_access(self):
         """An unsupported held-key requirement fails before invoking ADB capture."""
@@ -218,10 +498,10 @@ call("game","assert",{condition:!gone.matched && gone.timedOut});
         (path / "main.ac").write_text('call("game","key",{code:"A"}); call("game","click",{x:3,y:4});', "utf-8")
         self.run_case(path, extra=("--allow-input",))
         (path / "main.ac").write_text('call("game","sleep",{ms:2000});', "utf-8")
-        first = subprocess.Popen([RUNNER, "--run", str(path), "--output", str(self.root / "owner")],
+        first = subprocess.Popen([RUNNER, "--run", str(path), "--output", str(self.root / "owner"),
+                                  "--control-stdin"],
                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-        started = json.loads(first.stdout.readline())
-        self.assertEqual(started["type"], "workerStarted")
+        started = read_event(first, "workerStarted")
         try:
             conflict = self.run_case(path, 5)
             self.assertIn("owns this device", conflict["attempts"][0]["failure"]["message"])
@@ -249,16 +529,37 @@ call("game","assert",{condition:!gone.matched && gone.timedOut});
     def test_control_pipe_disconnect_cancels_pending_cases(self):
         """Losing the GUI control pipe is a cancellation, including not-yet-started cases."""
         path = self.package('call("game","sleep",{ms:5000});')
-        process = subprocess.Popen([RUNNER, "--run", str(path), "--repeat", "2", "--output", str(self.root / "lost")],
+        process = subprocess.Popen([RUNNER, "--run", str(path), "--repeat", "2", "--output",
+                                    str(self.root / "lost"), "--control-stdin"],
                                    stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-        started = json.loads(process.stdout.readline())
-        self.assertEqual(started["type"], "workerStarted")
+        started = read_event(process, "workerStarted")
         output, errors = process.communicate(timeout=15)
         self.assertEqual(process.returncode, 7, output + errors)
         event = [json.loads(line) for line in output.splitlines() if json.loads(line)["type"] == "summary"][0]
         report = json.loads(Path(event["summaryPath"]).read_text("utf-8"))
         self.assertEqual(len(report["attempts"]), 2)
         self.assertTrue(all(item["status"] == "cancelled" for item in report["attempts"]))
+
+    def test_stdin_is_ignored_without_explicit_control_flag(self):
+        """R5: ordinary batch stdin is ignored; only --control-stdin can cancel on EOF."""
+        fast = self.package('call("game","echo",{});', "fast")
+        closed = subprocess.run([RUNNER, "--run", str(fast), "--output",
+                                 str(self.root / "empty-pipe")],
+                                input=b"", capture_output=True, timeout=30)
+        self.assertEqual(closed.returncode, 0,
+                         closed.stdout.decode("utf-8", "replace") +
+                         closed.stderr.decode("utf-8", "replace"))
+        devnull = subprocess.run([RUNNER, "--run", str(fast), "--output",
+                                  str(self.root / "devnull")],
+                                 stdin=subprocess.DEVNULL, capture_output=True, timeout=30)
+        self.assertEqual(devnull.returncode, 0,
+                         devnull.stdout.decode("utf-8", "replace") +
+                         devnull.stderr.decode("utf-8", "replace"))
+        slow = self.package('call("game","sleep",{ms:5000});', "slow")
+        controlled = subprocess.run(
+            [RUNNER, "--run", str(slow), "--output", str(self.root / "controlled"),
+             "--control-stdin"], input=b"", capture_output=True, timeout=30)
+        self.assertEqual(controlled.returncode, 7, controlled.stdout + controlled.stderr)
 
     @unittest.skipUnless(OPTIONS.backend_fixture, "Requires fake external backend executable")
     def test_vm_worker_crash_releases_held_key_through_parent(self):
@@ -269,10 +570,10 @@ call("game","assert",{condition:!gone.matched && gone.timedOut});
         log = self.root / "vm-log"
         environment = os.environ.copy()
         environment["GAME_BACKEND_FIXTURE_LOG"] = str(log)
-        process = subprocess.Popen([RUNNER, "--run", str(path), "--allow-input", "--output", str(self.root / "results")],
+        process = subprocess.Popen([RUNNER, "--run", str(path), "--allow-input", "--output",
+                                    str(self.root / "results"), "--control-stdin"],
                                    env=environment, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-        started = json.loads(process.stdout.readline())
-        self.assertEqual(started["type"], "workerStarted")
+        started = read_event(process, "workerStarted")
         commands = []
         try:
             deadline = time.monotonic() + 8
@@ -426,7 +727,8 @@ call("game","assert",{condition:count==12112});
                                 timeouts=dict(startup=1000, entry=10000 if cancel else 600,
                                               attempt=15000 if cancel else 1600, cancelGrace=100))
             output = self.root / ("output-" + str(cancel))
-            process = subprocess.Popen([RUNNER, "--run", str(path), "--output", str(output)],
+            process = subprocess.Popen([RUNNER, "--run", str(path), "--output", str(output),
+                                        "--control-stdin"],
                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
             started = time.monotonic()
             try:
@@ -560,10 +862,7 @@ call("game","assert",{condition:count==12112});
         process = subprocess.Popen([RUNNER, "--run", str(package), "--output",
             str(self.root / "results")], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
             stderr=subprocess.PIPE, text=True, encoding="utf-8")
-        started = json.loads(process.stdout.readline())
-        if started["type"] != "workerStarted":
-            process.communicate(timeout=10)
-        self.assertEqual(started["type"], "workerStarted")
+        started = read_event(process, "workerStarted")
         os.kill(started["pid"], 9)
         stdout, stderr = process.communicate(timeout=10)
         self.assertEqual(process.returncode, 6, stdout + stderr)
@@ -576,9 +875,9 @@ call("game","assert",{condition:count==12112});
         """GUI-compatible stdin cancellation preserves a final report."""
         package = self.package('call("game","sleep",{ms:5000});')
         process = subprocess.Popen([RUNNER, "--run", str(package), "--output",
-            str(self.root / "results")], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+            str(self.root / "results"), "--control-stdin"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
             stderr=subprocess.PIPE, text=True, encoding="utf-8")
-        process.stdout.readline()
+        read_event(process, "workerStarted")
         stdout, stderr = process.communicate('{"type":"cancel"}\n', timeout=10)
         self.assertEqual(process.returncode, 7, stdout + stderr)
         self.assertTrue(any(json.loads(line)["type"] == "summary" for line in stdout.splitlines()))
@@ -589,7 +888,7 @@ call("game","assert",{condition:count==12112});
                                teardown="teardown.ac")
         (package / "teardown.ac").write_text('call("game","sleep",{ms:5000});', encoding="utf-8")
         process = subprocess.Popen([RUNNER, "--run", str(package), "--output",
-            str(self.root / "results")], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+            str(self.root / "results"), "--control-stdin"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
             stderr=subprocess.PIPE, text=True, encoding="utf-8")
         began = time.monotonic()
         for line in process.stdout:

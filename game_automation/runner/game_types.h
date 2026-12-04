@@ -8,7 +8,8 @@ namespace GameTest {
 inline constexpr char kRunnerVersion[] = "0.3.0";
 inline constexpr int kProtocolVersion = 1;
 inline constexpr int kCapabilityVersion = 1;
-inline constexpr int kResultVersion = 1;
+/// @brief 结果契约版本；v2 引入 taskId、任务聚合和显式重跑策略，旧 summary 不再读取。
+inline constexpr int kResultVersion = 2;
 
 /// @brief 公共退出码；runner 终态、能力异常与批量聚合共用同一张表（见 README 退出码）。
 enum : int {

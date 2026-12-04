@@ -16,8 +16,9 @@ def candidates(root):
         summary = directory / "summary.json"
         try:
             report = json.loads(summary.read_text("utf-8"))
-            if (report.get("resultSchemaVersion") != 1 or report.get("runId") != directory.name
-                    or not isinstance(report.get("attempts"), list)):
+            if (report.get("resultSchemaVersion") != 2 or report.get("runId") != directory.name
+                    or not isinstance(report.get("attempts"), list)
+                    or not isinstance(report.get("tasks"), list)):
                 continue
             # Never traverse a reparse point, even inside an otherwise recognized run.
             pending = [directory]

@@ -12,8 +12,25 @@
 
 #ifdef GAME_WITH_VISION
 #include <opencv2/imgproc.hpp>
+#include <mutex>
 
 #include "detect/detector_onnx.h"
+
+namespace {
+/// @brief 同进程内按模型/detector 配置共享会话；DetectorOnnx 内部串行化推理。
+std::mutex g_detectorMutex;
+QHash<QByteArray, std::shared_ptr<GameTest::DetectorOnnx>> g_detectors;
+
+std::shared_ptr<GameTest::DetectorOnnx> sharedDetector(const GameTest::CasePackage &package) {
+  const QJsonObject identity{{"models", package.manifest["models"]},
+                             {"detector", package.config["detector"]}};
+  const QByteArray key = QJsonDocument(identity).toJson(QJsonDocument::Compact);
+  std::lock_guard lock(g_detectorMutex);
+  auto &entry = g_detectors[key];
+  if (!entry) entry = std::make_shared<GameTest::DetectorOnnx>(package);
+  return entry;
+}
+}  // namespace
 #endif
 
 #include "game_automation/runner/game_types.h"
@@ -154,24 +171,35 @@ QJsonObject GameContext::capture() {
   QElapsedTimer clock;
   clock.start();
   const qint64 previousId = frame.id;
-  const qint64 previousTime = frame.capturedAt;
+  const qint64 previousContent = frame.contentChangedAt;
   if (live)
     frame = screen->capture();
   else if (!m_imagePath.isEmpty())
     frame = decodeImageFile(m_imagePath);
   else
     throw Error(ExitEnvironment, "environment", "Case has no image source");
-  frame.id = frame.updated || previousId == 0 ? ++m_frameCounter : previousId;
-  frame.capturedAt = frame.updated || previousId == 0 ? timer.elapsed() : previousTime;
+  const qint64 now = timer.elapsed();
+  const bool changed = frame.updated || previousId == 0;
+  frame.id = changed ? ++m_frameCounter : previousId;
+  frame.sampledAt = now;
+  frame.contentChangedAt = changed ? now : previousContent;
+  frame.capturedAt = frame.contentChangedAt;
+  frame.updated = changed;
   const auto calibration = package.config.value("calibration").toObject();
   if ((!calibration.isEmpty() && calibration.value("width").toInt() != frame.width) ||
       (!calibration.isEmpty() && calibration.value("height").toInt() != frame.height))
     throw Error(ExitEnvironment, "environment",
                 "Frame dimensions differ from annotated calibration");
   recordTiming("capture", clock.nsecsElapsed() / 1e6);
-  return {{"frameId", frame.id},      {"w", frame.width},
-          {"h", frame.height},        {"capturedAt", frame.capturedAt},
-          {"updated", frame.updated}, {"costMs", clock.nsecsElapsed() / 1e6}};
+  return {{"frameId", frame.id},
+          {"w", frame.width},
+          {"h", frame.height},
+          {"sampledAt", frame.sampledAt},
+          {"contentChangedAt", frame.contentChangedAt},
+          {"capturedAt", frame.capturedAt},
+          {"updated", frame.updated},
+          {"source", live ? "live" : "image"},
+          {"costMs", clock.nsecsElapsed() / 1e6}};
 }
 
 QJsonObject GameContext::findTemplate(const QJsonObject &args, bool all) {
@@ -294,7 +322,7 @@ QJsonObject GameContext::findTemplate(const QJsonObject &args, bool all) {
                      {"conf", best},
                      {"name", name},
                      {"frameId", frame.id},
-                     {"ageMs", timer.elapsed() - frame.capturedAt},
+                     {"ageMs", timer.elapsed() - (frame.sampledAt > 0 ? frame.sampledAt : frame.capturedAt)},
                      {"costMs", clock.nsecsElapsed() / 1e6}};
   if (scales.size() > 1) result["scale"] = bestScale;
   if (!items.isEmpty()) {
@@ -321,7 +349,7 @@ QJsonObject GameContext::detect(const QJsonObject &args, bool cached) {
 #else
   if (frame.bgra.isEmpty()) throw Error(ExitScript, "script", "capture is required before detect");
   const qint64 maxAge = args["maxAgeMs"].toInt(250);
-  if (maxAge < 0 || timer.elapsed() - frame.capturedAt > maxAge)
+  if (maxAge < 0 || timer.elapsed() - (frame.sampledAt > 0 ? frame.sampledAt : frame.capturedAt) > maxAge)
     throw Error(ExitScript, "script", "Detection frame is stale; capture again");
   QJsonObject key{{"frameId", frame.id}, {"args", args}, {"config", package.config["detector"]}};
   const QByteArray encoded = QJsonDocument(key).toJson(QJsonDocument::Compact);
@@ -329,15 +357,15 @@ QJsonObject GameContext::detect(const QJsonObject &args, bool cached) {
     auto result = m_cachedDetection;
     result["cached"] = true;
     result["costMs"] = 0;
-    result["ageMs"] = timer.elapsed() - frame.capturedAt;
+    result["ageMs"] = timer.elapsed() - (frame.sampledAt > 0 ? frame.sampledAt : frame.capturedAt);
     latestObservation = QJsonObject{{"kind", "detect"}, {"args", args}, {"result", result}};
     return result;
   }
-  if (!m_detector) m_detector = std::make_unique<DetectorOnnx>(package);
+  if (!m_detector) m_detector = sharedDetector(package);
   auto result = m_detector->run(frame, args);
   result["cached"] = false;
   result["frameId"] = frame.id;
-  result["ageMs"] = timer.elapsed() - frame.capturedAt;
+  result["ageMs"] = timer.elapsed() - (frame.sampledAt > 0 ? frame.sampledAt : frame.capturedAt);
   recordTiming("detect", result["costMs"].toDouble());
   recordTiming("infer", result["inferMs"].toDouble());
   for (const auto &field : {"modelVersion", "modelHash", "modelMetadataHash", "effectiveConfig",
@@ -386,7 +414,9 @@ void GameContext::input(QJsonObject command) {
   if (stateful && command["down"].toBool()) {
     const qint64 ticket = ++m_inputTicket;
     writer.event("inputState", {{"command", command}, {"ticket", ticket}});
-    {
+    if (autoAcknowledgeInput) {
+      acknowledge(ticket);
+    } else {
       std::unique_lock lock(m_ackMutex);
       if (!m_ackCondition.wait_for(lock, std::chrono::seconds(2),
                                    [&] { return m_ackTicket >= ticket; }))

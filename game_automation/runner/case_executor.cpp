@@ -9,6 +9,7 @@
 #include "case_package.h"
 #include "game_automation/capability/game_api.h"
 #include "game_automation/capability/game_context.h"
+#include "game_automation/capability/util/command_runner.h"
 #include "game_types.h"
 #include "protocol_keys.h"
 #include "result_writer.h"
@@ -125,7 +126,11 @@ QJsonObject buildResult(GameContext &context, ResultWriter &writer, const CasePa
   auto result = writer.result(caseId, attempt, code, failure, elapsedMs);
   result[Protocol::kResultDirectory] = context.output;
   result["gameId"] = package.gameId;
+  result["caseType"] = package.manifest["caseType"].toString("business");
   result["baselineRestored"] = baselineRestored;
+  result["assertions"] = QJsonObject{{"total", double(context.assertionTotal)},
+                                     {"succeeded", double(context.assertionSucceeded)},
+                                     {"failed", double(context.assertionFailed)}};
   result["timings"] = context.timingSummary();
   PROCESS_MEMORY_COUNTERS_EX memory{};
   if (GetProcessMemoryInfo(GetCurrentProcess(),
@@ -158,7 +163,10 @@ QJsonObject failureResult(ResultWriter &writer, const QString &caseId, const Err
 }  // namespace
 
 int executeWorker(const WorkerOptions &options) {
-  ResultWriter writer(options.runId, options.attemptId);
+  if (!options.controlStdin && !options.inProcess)
+    throw Error(ExitPackage, "package", "Internal worker requires --control-stdin");
+  ResultWriter writer(options.runId, options.attemptId, options.taskId);
+  writer.setTargetId(options.targetId);
   QElapsedTimer total;
   total.start();
   QString caseId;
@@ -167,6 +175,12 @@ int executeWorker(const WorkerOptions &options) {
     caseId = package.gameId + "." + package.id;
     GameContext context(package, options.output, writer);
     context.allowInput = options.allowInput;
+    context.autoAcknowledgeInput = options.inProcess;
+    // adb/vm 外部命令使用游戏上下文的取消标志协作停止，Job 仍保留强杀兜底。
+    setCommandCancellation(&context.cancelled);
+    struct CommandScope {
+      ~CommandScope() { setCommandCancellation(nullptr); }
+    } commandScope;
     registerGameApi(context);
     AcEngine engine;
     engine.setBytecodeCacheEnabled(false);
@@ -179,8 +193,9 @@ int executeWorker(const WorkerOptions &options) {
 
     // 工作线程阻塞执行脚本时，控制线程仍能处理取消和输入账本回执。
     std::atomic_bool stopping{false};
-    std::atomic_bool started{false};
-    std::thread control([&] {
+    std::atomic_bool started{options.inProcess};
+    std::thread control;
+    if (!options.inProcess) control = std::thread([&] {
       QByteArray pending;
       char buffer[4096];
       while (!stopping) {
@@ -231,6 +246,14 @@ int executeWorker(const WorkerOptions &options) {
     std::thread watchdog([&] {
       while (!stopping) {
         if (context.cancelled) engine.requestCancel();
+        if (options.cancelled && options.cancelled->load()) {
+          context.cancelled = true;
+          engine.requestCancel();
+        }
+        if (options.attemptTimeoutMs > 0 && total.elapsed() >= options.attemptTimeoutMs) {
+          context.timedOut = true;
+          engine.requestCancel();
+        }
         const qint64 deadline = context.phaseDeadline.load();
         if (deadline > 0 && context.timer.elapsed() >= deadline) {
           context.timedOut = true;
@@ -246,11 +269,11 @@ int executeWorker(const WorkerOptions &options) {
       std::thread &watchdog;
       ~Threads() {
         stopping = true;
-        control.join();
+        if (control.joinable()) control.join();
         watchdog.join();
       }
     } threads{stopping, control, watchdog};
-    writer.event("ready", {{"gameId", package.gameId}});
+    if (!options.inProcess) writer.event("ready", {{"gameId", package.gameId}});
     while (!started) {
       if (total.elapsed() > package.timeout("startup", 10000))
         throw Error(ExitTimeout, "timeout", "Parent startup handshake timed out");
@@ -271,7 +294,7 @@ int executeWorker(const WorkerOptions &options) {
     }
     buildResult(context, writer, package, caseId, options.attempt, code, outcome.failure, cleanup,
                 outcome.baselineRestored, total.elapsed());
-    FunMgr::cleanup();
+    if (options.cleanupFunctions) FunMgr::cleanup();
     return code;
   } catch (const Error &error) {
     failureResult(writer, caseId, error, options.output, options.attempt, total.elapsed());

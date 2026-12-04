@@ -4,6 +4,8 @@
 #include <QString>
 #include <atomic>
 
+#include "run_support.h"
+
 namespace GameTest {
 /// @brief 用户运行参数；多游戏差异仍由各自 package 声明。
 struct RunOptions {
@@ -13,11 +15,14 @@ struct RunOptions {
   QString image;
   QString targets;
   QJsonObject sourceOverride;
+  QString profileOverride;
   QJsonObject gates;
   QJsonObject baseline;
   QString targetId;
+  RerunPolicy rerunPolicy = RerunPolicy::Strict;
   bool rerunFailed = false;
-  bool readControl = true;
+  /// @brief 只有显式 --control-stdin 才读取 stdin；普通批处理 stdin 一律忽略。
+  bool readControl = false;
   bool emitSummary = true;
   int repeat = 1;
   bool allowInput = false;

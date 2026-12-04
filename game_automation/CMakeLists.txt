@@ -11,7 +11,7 @@ set(GAME_DIRECTML_ROOT "" CACHE PATH "Extracted Microsoft.AI.DirectML package")
 
 add_library(game_framework STATIC
   runner/console_output.cpp runner/probe_session.cpp runner/case_package.cpp runner/result_writer.cpp runner/case_executor.cpp
-  runner/run_support.cpp runner/worker_supervisor.cpp runner/multi_runner.cpp capability/api_contract.cpp capability/game_api.cpp capability/game_context.cpp
+  runner/task_identity.cpp runner/run_support.cpp runner/worker_supervisor.cpp runner/multi_runner.cpp capability/api_contract.cpp capability/game_api.cpp capability/game_context.cpp
   capability/util/process_metrics.cpp capability/util/command_runner.cpp
   capability/screen/image_codec.cpp capability/screen/window_target.cpp
   capability/screen/capture_backend.cpp capability/screen/dxgi_capture.cpp
