@@ -34,7 +34,12 @@ jobs:
         shell: pwsh
         run: |
           $build = if('${{ matrix.vision }}' -eq 'true') {'game-vision'} else {'game-core'}
-          $arguments = @('--runner', "build/$build/Release/game_runner.exe")
+          cmake --build "build/$build" --config Release --target game_backend_fixture game_framework_tests
+          if($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & "build/$build/Release/game_framework_tests.exe"
+          if($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $arguments = @('--runner', "build/$build/Release/game_runner.exe",
+            '--backend-fixture', "build/$build/Release/game_backend_fixture.exe")
           if('${{ matrix.vision }}' -eq 'true') { $arguments += '--vision' }
           python game_automation/tests/test_runner.py @arguments
           if($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

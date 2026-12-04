@@ -69,6 +69,7 @@ PhaseOutcome runPhases(GameContext &context, AcEngine &engine, const CasePackage
     if (outcome.code != 0 && phase != "teardown") continue;
     if (context.cancelled || context.timedOut) break;
     const int budget = package.timeout(phase, phase == "entry" ? 30000 : 10000);
+    context.activePhase = phase;
     context.phaseDeadline = context.timer.elapsed() + budget;
     context.writer.event("phase", {{"name", phase}, {"state", "started"}});
     const quint64 assertionBefore = context.assertionCount;
@@ -127,8 +128,8 @@ QJsonObject buildResult(GameContext &context, ResultWriter &writer, const CasePa
   result["baselineRestored"] = baselineRestored;
   result["timings"] = context.timingSummary();
   PROCESS_MEMORY_COUNTERS_EX memory{};
-  if (GetProcessMemoryInfo(GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS *>(&memory),
-                           sizeof(memory)))
+  if (GetProcessMemoryInfo(GetCurrentProcess(),
+                           reinterpret_cast<PROCESS_MEMORY_COUNTERS *>(&memory), sizeof(memory)))
     result["memory"] = QJsonObject{{"workingSetBytes", double(memory.WorkingSetSize)},
                                    {"peakWorkingSetBytes", double(memory.PeakWorkingSetSize)},
                                    {"privateBytes", double(memory.PrivateUsage)}};
@@ -276,10 +277,9 @@ int executeWorker(const WorkerOptions &options) {
     failureResult(writer, caseId, error, options.output, options.attempt, total.elapsed());
     return error.code;
   } catch (const std::exception &error) {
-    auto result = writer.result(caseId, options.attempt, 6,
-                                {{"kind", "capability"},
-                                 {"message", QString::fromUtf8(error.what())}},
-                                total.elapsed());
+    auto result = writer.result(
+        caseId, options.attempt, 6,
+        {{"kind", "capability"}, {"message", QString::fromUtf8(error.what())}}, total.elapsed());
     result[Protocol::kResultDirectory] = options.output;
     ResultWriter::save(QDir(options.output).filePath("result.json"), result);
     writer.event("result", result);
@@ -287,75 +287,4 @@ int executeWorker(const WorkerOptions &options) {
   }
 }
 
-QJsonObject executeLane(const LaneOptions &options, std::atomic_bool &cancelled) {
-  ResultWriter writer(options.runId, options.attemptId);
-  QElapsedTimer total;
-  total.start();
-  QString caseId;
-  try {
-    caseId = options.package.gameId + "." + options.package.id;
-    GameContext context(options.package, options.output, writer);
-    context.allowInput = options.allowInput;
-    // 多 lane 同进程执行时没有父进程转发 inputAck，输入账本在本进程内直接确认。
-    context.localInputAck = true;
-    if (options.configure) options.configure(context);
-    registerGameApi(context);
-    AcEngine engine;
-    engine.setBytecodeCacheEnabled(false);
-    engine.setRootDir(options.package.root);
-    if (options.useVm) engine.setExecMode(AcExecMode::kBytecode);
-    engine.setLogCallback([&](const QString &text, bool error) {
-      if (++context.logCount <= 2000)
-        writer.event(Protocol::kLog, {{"text", text.left(4096)}, {"error", error}});
-    });
-    std::atomic_bool stopping{false};
-    std::thread watchdog([&] {
-      while (!stopping) {
-        if (cancelled || context.cancelled) {
-          context.cancelled = true;
-          engine.requestCancel();
-        }
-        const qint64 deadline = context.phaseDeadline.load();
-        if (deadline > 0 && context.timer.elapsed() >= deadline) {
-          context.timedOut = true;
-          engine.requestCancel();
-        }
-        QThread::msleep(5);
-      }
-    });
-    struct StopWatchdog {
-      std::atomic_bool &stopping;
-      std::thread &thread;
-      ~StopWatchdog() {
-        stopping = true;
-        if (thread.joinable()) thread.join();
-      }
-    } stop{stopping, watchdog};
-
-    context.phaseDeadline = context.timer.elapsed() + options.package.timeout("startup", 10000);
-    context.initialize(options.image);
-    const auto outcome = runPhases(context, engine, options.package, options.recoveryOnly);
-    int code = outcome.code;
-    QJsonObject cleanup = outcome.cleanup;
-    try {
-      context.releaseInputs();
-    } catch (const Error &error) {
-      code = aggregateCode(code, 6);
-      cleanup = {{"kind", error.kind}, {"message", error.message}};
-    }
-    return buildResult(context, writer, options.package, caseId, options.attempt, code,
-                       outcome.failure, cleanup, outcome.baselineRestored, total.elapsed());
-  } catch (const Error &error) {
-    return failureResult(writer, caseId, error, options.output, options.attempt, total.elapsed());
-  } catch (const std::exception &error) {
-    auto result = writer.result(caseId, options.attempt, 6,
-                                {{"kind", "capability"},
-                                 {"message", QString::fromUtf8(error.what())}},
-                                total.elapsed());
-    result[Protocol::kResultDirectory] = options.output;
-    ResultWriter::save(QDir(options.output).filePath("result.json"), result);
-    writer.event("result", result);
-    return result;
-  }
-}
 }  // namespace GameTest

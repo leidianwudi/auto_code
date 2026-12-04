@@ -18,7 +18,7 @@ jobs:
       - name: Validate dedicated machine configuration
         shell: pwsh
         run: |
-          foreach($key in @('GAME_TEST_RUNNER','GAME_TEST_SUITE','GAME_TEST_MODELS')) {
+          foreach($key in @('GAME_TEST_RUNNER','GAME_TEST_SUITE','GAME_TEST_MODELS','GAME_TEST_GATES')) {
             $value = [Environment]::GetEnvironmentVariable($key)
             if(!$value -or !(Test-Path -LiteralPath $value)) { throw "Configure machine variable $key" }
           }
@@ -29,7 +29,7 @@ jobs:
         shell: pwsh
         run: |
           $arguments = @('--run',$env:GAME_TEST_SUITE,'--models-root',$env:GAME_TEST_MODELS,
-            '--output','game-results','--repeat','10')
+            '--output','game-results','--repeat','10','--gates',$env:GAME_TEST_GATES)
           if('${{ inputs.allow_input }}' -eq 'true') { $arguments += '--allow-input' }
           & $env:GAME_TEST_RUNNER @arguments
           exit $LASTEXITCODE

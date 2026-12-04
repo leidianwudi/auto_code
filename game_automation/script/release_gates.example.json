@@ -1,0 +1,6 @@
+{
+  "minExecuted": 1,
+  "maxSkipRatio": 0,
+  "requiredCases": ["world_of_warcraft.inventory_open"],
+  "requiredTargets": []
+}

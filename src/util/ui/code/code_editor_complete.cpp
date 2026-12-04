@@ -94,6 +94,8 @@ void CodeEditor::showCompleter() {
     }
   }
 
+  if (m_completionProvider) completions.append(m_completionProvider(cachedText(), pos));
+
   // 按已输入前缀过滤并去重
   QStringList filtered;
   for (const QString &c : completions) {

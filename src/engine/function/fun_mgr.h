@@ -44,6 +44,23 @@
  */
 class FunMgr : public Singleton<FunMgr> {
 public:
+  /// @brief 原生函数调用位置由解释器/VM 在当前调用栈内传递，不借用最后一次错误位置。
+  struct CallSite {
+    QString file;
+    int line = 0;
+  };
+  /// @brief 嵌套调用退出后恢复外层位置，避免 import 或参数求值串用位置。
+  class CallSiteScope {
+  public:
+    CallSiteScope(const QString &file, int line);
+    ~CallSiteScope();
+
+  private:
+    CallSite m_previous;
+  };
+  /// @brief 返回当前线程正在执行的脚本调用位置。
+  static CallSite callSite();
+
   FunMgr() = default;
   ~FunMgr();
 

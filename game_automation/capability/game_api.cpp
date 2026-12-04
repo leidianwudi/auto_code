@@ -4,6 +4,7 @@
 #include <cmath>
 #include <mutex>
 
+#include "api_contract.h"
 #include "game_automation/runner/game_types.h"
 #include "game_automation/runner/protocol_keys.h"
 #include "game_context.h"
@@ -15,15 +16,16 @@ namespace GameTest {
 using Value = accore::AcJsonValue;
 
 namespace {
-/// @brief 多 lane 并行执行时，每个脚本线程绑定自己的 GameContext，注册表只保留无状态入口。
+/// @brief 每个脚本线程绑定自己的 GameContext，注册表只保留无状态入口，嵌入式调用不串状态。
 thread_local GameContext *g_context = nullptr;
 }  // namespace
 
 QStringList gameFunctions() {
-  return {"metrics",      "echo",    "now",          "params",       "step",       "capture",
-          "findTemplate", "findAll", "detect",       "detectCached", "click",      "clickOn",
-          "key",          "keyDown", "keyUp",        "mouseMoveRel", "sleep",      "waitFor",
-          "windowInfo",   "log",     "saveEvidence", "assert",       "assertFound"};
+  return {"metrics",      "echo",         "now",     "params",           "step",
+          "capture",      "findTemplate", "findAll", "detect",           "detectCached",
+          "click",        "clickOn",      "key",     "keyDown",          "keyUp",
+          "mouseMoveRel", "sleep",        "waitFor", "waitForDetection", "windowInfo",
+          "log",          "saveEvidence", "assert",  "assertFound"};
 }
 
 /// @brief 验证需要精确整数的输入，避免缺参被默认转换成屏幕原点。
@@ -42,17 +44,22 @@ static int integer(const QJsonObject &args, const QString &name, int low, int hi
 static void assertCondition(GameContext &context, bool condition, const QString &message) {
   if (condition) return;
   ++context.assertionCount;
-  context.latestAssertion = {{"kind", "assertion"},
-                             {"message", message},
-                             {"frameId", context.frame.id},
-                             {"file", QJsonValue(QJsonValue::Null)},
-                             {"line", QJsonValue(QJsonValue::Null)}};
+  const auto site = FunMgr::callSite();
+  context.latestAssertion = {
+      {"kind", "assertion"},
+      {"message", message},
+      {"frameId", context.frame.id},
+      {"file", site.file.isEmpty() ? QJsonValue(QJsonValue::Null) : QJsonValue(site.file)},
+      {"line", site.line > 0 ? QJsonValue(site.line) : QJsonValue(QJsonValue::Null)},
+      {"phase", context.activePhase},
+      {"steps", QJsonArray::fromStringList(context.steps.keys())},
+      {"observation", context.latestObservation}};
   if (context.failure.isEmpty()) {
     context.failure = context.latestAssertion;
     if (!context.frame.bgra.isEmpty())
       context.failure["screenshot"] = context.evidence("assertion");
   }
-  throw Error(ExitAssertion, "assertion",message);
+  throw Error(ExitAssertion, "assertion", message);
 }
 
 /// @brief 分派一个已校验对象参数的调用，返回小型 JSON 观测结果。
@@ -102,7 +109,8 @@ static QJsonObject dispatch(GameContext &context, const QString &name, QJsonObje
                      {"source", "image"}, {"w", context.frame.width}, {"h", context.frame.height}};
   if (name == "saveEvidence") return {{"path", context.evidence(args["tag"].toString("frame"))}};
   if (name == "assert") {
-    if (!args["condition"].isBool()) throw Error(ExitScript, "script", "assert.condition must be boolean");
+    if (!args["condition"].isBool())
+      throw Error(ExitScript, "script", "assert.condition must be boolean");
     assertCondition(context, args["condition"].toBool(),
                     args["message"].toString("Assertion failed"));
     return {{"ok", true}};
@@ -113,21 +121,51 @@ static QJsonObject dispatch(GameContext &context, const QString &name, QJsonObje
                     "Template not found: " + args["name"].toString());
     return result;
   }
-  if (name == "waitFor") {
+  if (name == "waitFor" || name == "waitForDetection") {
     const qint64 begin = context.timer.elapsed();
     const int timeout = integer(args, "timeoutMs", 1, 3600000, 0, true);
     const int interval = integer(args, "intervalMs", 1, 60000, 50);
+    const int stable = integer(args, "stableFrames", 1, 1000, 1);
+    const int minimum = integer(args, "minCount", 1, 50, 1);
+    const QString state = args["state"].toString("present");
+    if (state != "present" && state != "absent")
+      throw Error(ExitScript, "script", "wait state must be present or absent");
+    int streak = 0;
     do {
       context.capture();
-      auto result = context.findTemplate(args);
-      result["elapsedMs"] = context.timer.elapsed() - begin;
-      if (result["found"].toBool() || context.timer.elapsed() - begin >= timeout) return result;
-      context.pause(int(std::min<qint64>(interval, timeout - (context.timer.elapsed() - begin))));
+      auto result = name == "waitFor" ? context.findTemplate(args) : context.detect(args, false);
+      const bool present = name == "waitFor" ? result["found"].toBool()
+                                             : result["items"].toArray().size() >= minimum;
+      streak = (state == "present" ? present : !present) ? streak + 1 : 0;
+      const qint64 elapsed = context.timer.elapsed() - begin;
+      const bool matched = streak >= stable && elapsed <= timeout;
+      result["elapsedMs"] = elapsed;
+      result["stableFrames"] = streak;
+      result["matched"] = matched;
+      result["timedOut"] = !matched && elapsed >= timeout;
+      if (matched || elapsed >= timeout) {
+        context.latestObservation["wait"] = QJsonObject{{"state", state},
+                                                        {"matched", matched},
+                                                        {"stableFrames", streak},
+                                                        {"requiredStableFrames", stable},
+                                                        {"elapsedMs", elapsed}};
+        return result;
+      }
+      context.pause(int(std::min<qint64>(interval, timeout - elapsed)));
     } while (true);
   }
+  const auto capabilities = backendCapabilities(context.package.config["source"].toObject());
+  auto require = [&](const QString &capability) {
+    if (!context.live || !capabilities.contains(capability))
+      throw Error(ExitScript, "capability", "Backend does not support " + capability);
+  };
   if (name == "key" || name == "keyDown" || name == "keyUp") {
-    if (args["code"].toString().isEmpty()) throw Error(ExitScript, "script", "key.code is required");
-    const int hold = integer(args, "holdMs", 0, 10000, 40);
+    if (args["code"].toString().isEmpty())
+      throw Error(ExitScript, "script", "key.code is required");
+    require(name == "key" ? "key.tap" : "key.hold");
+    const bool held = capabilities.contains("key.hold");
+    const int hold = integer(args, "holdMs", 0, 10000, held ? 40 : 0);
+    if (!held && hold > 0) throw Error(ExitScript, "capability", "ADB keyevent cannot hold a key");
     QJsonObject command{{"device", "key"}, {"code", args["code"]}, {"down", name != "keyUp"}};
     context.input(command);
     if (name == "key") {
@@ -138,12 +176,14 @@ static QJsonObject dispatch(GameContext &context, const QString &name, QJsonObje
     return {{"ok", true}};
   }
   if (name == "mouseMoveRel") {
+    require("mouse.relative");
     context.input({{"device", "relative"},
                    {"dx", integer(args, "dx", -10000, 10000, 0, true)},
                    {"dy", integer(args, "dy", -10000, 10000, 0, true)}});
     return {{"ok", true}};
   }
   if (name == "click" || name == "clickOn") {
+    require("mouse.tap");
     if (name == "clickOn") {
       const auto result = context.findTemplate(args);
       if (!result["found"].toBool()) return {{"ok", false}, {"found", false}};
@@ -155,7 +195,9 @@ static QJsonObject dispatch(GameContext &context, const QString &name, QJsonObje
     const auto window = context.screen->windowInfo(true);
     const int x = integer(args, "x", 0, window["w"].toInt() - 1, 0, true);
     const int y = integer(args, "y", 0, window["h"].toInt() - 1, 0, true);
-    const int hold = integer(args, "holdMs", 0, 10000, 40);
+    const bool held = capabilities.contains("mouse.hold");
+    const int hold = integer(args, "holdMs", 0, 10000, held ? 40 : 0);
+    if (!held && hold > 0) throw Error(ExitScript, "capability", "ADB tap cannot hold a button");
     context.input(
         {{"device", "absolute"}, {"x", window["x"].toInt() + x}, {"y", window["y"].toInt() + y}});
     QJsonObject command{
@@ -189,7 +231,7 @@ void registerGameApi(GameContext &context) {
       try {
         const auto result = dispatch(*context, name, parameter.toQJsonValue().toObject());
         if (name == "findTemplate" || name == "findAll" || name == "detect" ||
-            name == "detectCached")
+            name == "detectCached" || name == "waitFor" || name == "waitForDetection")
           context->writer.event(Protocol::kObservation, {{"function", name}, {"result", result}});
         return Value::fromQJsonValue(result);
       } catch (const Error &error) {

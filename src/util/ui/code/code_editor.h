@@ -92,6 +92,11 @@ public:
 
   // ── 接口：验证相关 ──
 
+  /// @brief 宿主扩展当前光标的补全项，通用编辑器不依赖任何业务能力库。
+  using CompletionProvider = std::function<QStringList(const QString &, int)>;
+  void setCompletionProvider(CompletionProvider provider) {
+    m_completionProvider = std::move(provider);
+  }
   void setValidationMode(ValidationMode mode);
   /// 按文件类型设置验证防抖（毫秒）：json 验证 <1ms 用 0（即时反馈）；
   /// .ac 验证是引擎级全文解析 + import 链展开，0ms 逐键解析大文件会卡，用 300ms
@@ -428,7 +433,8 @@ private:
   bool m_schemaLoaded = false;  ///< schema 是否已成功加载
 
   // UI 组件
-  QWidget *m_lineNumberArea = nullptr;       ///< 行号显示区域
+  QWidget *m_lineNumberArea = nullptr;  ///< 行号显示区域
+  CompletionProvider m_completionProvider;
   QCompleter *m_completer = nullptr;         ///< 代码补全器
   QPointer<AuiErrorToolTip> m_errorTooltip;  ///< 错误提示弹窗
 

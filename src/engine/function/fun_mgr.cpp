@@ -160,3 +160,12 @@ QString FunMgr::takeError() {
   t_lastError.clear();
   return e;
 }
+
+namespace {
+thread_local FunMgr::CallSite g_callSite;
+}
+FunMgr::CallSiteScope::CallSiteScope(const QString &file, int line) : m_previous(g_callSite) {
+  g_callSite = {file, line};
+}
+FunMgr::CallSiteScope::~CallSiteScope() { g_callSite = m_previous; }
+FunMgr::CallSite FunMgr::callSite() { return g_callSite; }

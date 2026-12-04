@@ -69,8 +69,8 @@ int main(int argc, char **argv) {
     session.setAnnotations(QMap<QString, QJsonArray>{{"a.png", normalized}});
     session.openImage("a.png");
     if (session.currentIndex() != 0 || session.boxes() != normalized) return 42;
-    session.setBoxes(QJsonArray{
-        QJsonObject{{"class", "unit"}, {"x", 10}, {"y", 20}, {"w", 50}, {"h", 40}}});
+    session.setBoxes(
+        QJsonArray{QJsonObject{{"class", "unit"}, {"x", 10}, {"y", 20}, {"w", 50}, {"h", 40}}});
     const QJsonArray edited = session.boxes();
     session.setCurrentHash("hash-a");
     if (!session.markChanged(QSize(640, 480)) || !session.hasUnsaved() ||
@@ -78,8 +78,7 @@ int main(int argc, char **argv) {
       return 42;
     QJsonObject snapshot;
     QString error;
-    if (!session.draftSnapshot(&snapshot, &error) ||
-        snapshot["currentImage"].toString() != "a.png")
+    if (!session.draftSnapshot(&snapshot, &error) || snapshot["currentImage"].toString() != "a.png")
       return 42;
     const auto entries = snapshot["entries"].toArray();
     if (entries.size() != 1) return 42;
@@ -168,6 +167,51 @@ int main(int argc, char **argv) {
   label.close();
   QString reason;
   if (!window.openDataset(dataset, &reason)) return 9;
+  {
+    const QString suite = package.filePath("context-suite");
+    const QString first = suite + "/first.gcase";
+    const QString second = suite + "/second.gcase";
+    QDir().mkpath(first);
+    QDir().mkpath(second);
+    const auto json = [](const QString &path, const QJsonObject &object) {
+      QFile output(path);
+      return output.open(QIODevice::WriteOnly) && output.write(QJsonDocument(object).toJson()) > 0;
+    };
+    const QJsonObject profile{{"w", 640}, {"h", 480}, {"dpiScale", 1}, {"uiScale", 1}};
+    const QJsonObject config{
+        {"source", QJsonObject{{"type", "none"}}},
+        {"profile", "native"},
+        {"profiles", QJsonObject{{"native", profile}, {"other", profile}}},
+        {"templates", QJsonObject{{"existing", QJsonObject{{"path", "existing.png"}}}}}};
+    for (const auto &path : {first, second}) {
+      if (!json(path + "/manifest.json",
+                {{"gameId", "demo"}, {"id", QFileInfo(path).completeBaseName()}}) ||
+          !json(path + "/case.json", config))
+        return 43;
+    }
+    window.openPackage(suite);
+    if (!window.activeCase().isEmpty() || !window.setActiveCase(first, &reason)) return 43;
+    if (!window.saveRegion("roi_new", QRect(10, 20, 40, 30), false, &reason) ||
+        !window.saveRegion("template_new", QRect(10, 20, 40, 30), true, &reason))
+      return 44;
+    QFile saved(first + "/case.json");
+    if (!saved.open(QIODevice::ReadOnly)) return 44;
+    const auto current = QJsonDocument::fromJson(saved.readAll()).object();
+    saved.close();
+    const auto selected = current["profiles"].toObject()["native"].toObject();
+    if (!selected["rois"].toObject().contains("roi_new") ||
+        current["rois"].toObject().contains("roi_new") ||
+        !selected["templates"].toObject().contains("existing") ||
+        !selected["templates"].toObject().contains("template_new"))
+      return 44;
+    if (!window.selectProfile("other", &reason) || window.selectProfile("missing", &reason))
+      return 45;
+    if (!window.setActiveCase(second, &reason) ||
+        !window.saveRegion("only_second", QRect(1, 2, 30, 40), false, &reason))
+      return 45;
+    if (window.saveRegion("../bad", QRect(1, 2, 3, 4), true, &reason)) return 45;
+    window.openPackage(package.path());
+  }
   if (!label.open(QIODevice::WriteOnly | QIODevice::Truncate)) return 8;
   label.write("7 0.5 0.5 0.25 0.25");
   label.close();
@@ -179,11 +223,11 @@ int main(int argc, char **argv) {
   // Save/Discard/Cancel 分别对应 首按钮/次按钮/取消 的 objectName
   const auto answerNextDialog = [](QMessageBox::StandardButton answer) {
     QTimer::singleShot(0, qApp, [answer] {
-      const QString target =
-          answer == QMessageBox::Save    ? QString::fromUtf8(CodeConstants::ObjectNames::kMessageBoxFirst)
-          : answer == QMessageBox::Discard
-              ? QString::fromUtf8(CodeConstants::ObjectNames::kMessageBoxSecond)
-              : QString::fromUtf8(CodeConstants::ObjectNames::kMessageBoxCancel);
+      const QString target = answer == QMessageBox::Save
+                                 ? QString::fromUtf8(CodeConstants::ObjectNames::kMessageBoxFirst)
+                             : answer == QMessageBox::Discard
+                                 ? QString::fromUtf8(CodeConstants::ObjectNames::kMessageBoxSecond)
+                                 : QString::fromUtf8(CodeConstants::ObjectNames::kMessageBoxCancel);
       for (auto *widget : QApplication::topLevelWidgets())
         if (widget->objectName() ==
             QString::fromUtf8(CodeConstants::ObjectNames::kMessageBoxDialog))
@@ -347,8 +391,7 @@ int main(int argc, char **argv) {
     for (const auto theme : {SettingStore::ThemeDark, SettingStore::ThemeLight}) {
       SettingStore::ins().setTheme(theme);
       app.processEvents();
-      if (titleBar->palette().color(QPalette::Window) != AuiStyle::titleBarBackground())
-        return 41;
+      if (titleBar->palette().color(QPalette::Window) != AuiStyle::titleBarBackground()) return 41;
     }
   }
   return 0;

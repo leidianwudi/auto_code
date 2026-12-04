@@ -5,6 +5,7 @@
 #include <stdexcept>
 
 namespace GameTest {
+inline constexpr char kRunnerVersion[] = "0.3.0";
 inline constexpr int kProtocolVersion = 1;
 inline constexpr int kCapabilityVersion = 1;
 inline constexpr int kResultVersion = 1;

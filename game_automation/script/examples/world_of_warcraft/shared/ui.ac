@@ -1,0 +1,12 @@
+import { ensurePanelOpen, waitTemplateGone } from "../../../lib/game_state.ac";
+
+// 模板名称与快捷键由具体客户端的包配置决定，不假设插件/UI 缩放或键位。
+export function ensureInventoryOpen(template:String, key:String):Object {
+  return ensurePanelOpen(template, key, 5000);
+}
+
+export function waitLoadingFinished(template:String):Object {
+  let state:Object = waitTemplateGone(template, 30000);
+  call("game", "assert", {condition:state.matched, message:"Loading did not finish"});
+  return state;
+}

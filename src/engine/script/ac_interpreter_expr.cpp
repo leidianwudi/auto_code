@@ -805,6 +805,7 @@ accore::AcJsonValue AcInterpreter::callBuiltin(const QString &name,
   for (const auto &a : args) arr.append(evalExpr(*a));
   if (!m_error.isEmpty()) return accore::AcJsonValue();
 
+  FunMgr::CallSiteScope callSite(m_activeFile, line);
   if (name == AcBuiltin::kCall) {
     if (arr.size() < 2) {
       m_error = QStringLiteral("call() requires at least 2 arguments");

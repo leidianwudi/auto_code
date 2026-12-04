@@ -1,0 +1,19 @@
+// 公共状态等待：timeout 返回 matched=false，由业务调用决定是否断言或恢复。
+export function waitTemplate(name:String, timeoutMs:Number):Object {
+  return call("game", "waitFor", {name:name, timeoutMs:timeoutMs, stableFrames:2});
+}
+
+export function waitTemplateGone(name:String, timeoutMs:Number):Object {
+  return call("game", "waitFor", {name:name, timeoutMs:timeoutMs, state:"absent", stableFrames:2});
+}
+
+// 先确认状态，再决定是否切换，避免无条件重复按键把已打开的界面关掉。
+export function ensurePanelOpen(name:String, key:String, timeoutMs:Number):Object {
+  call("game", "capture", {});
+  let observed:Object = call("game", "findTemplate", {name:name});
+  if (observed.found) { return observed; }
+  call("game", "key", {code:key});
+  let state:Object = waitTemplate(name, timeoutMs);
+  call("game", "assert", {condition:state.matched, message:"Panel did not open: " + name});
+  return state;
+}

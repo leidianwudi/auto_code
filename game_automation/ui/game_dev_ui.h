@@ -16,6 +16,7 @@ class CodeEditor;
 class QTreeWidget;
 class QPlainTextEdit;
 class QCheckBox;
+class QComboBox;
 class QSplitter;
 class QLabel;
 class QWidget;
@@ -35,6 +36,14 @@ public:
   void openPackage(const QString &path);
   /// @brief 按用户提供的游戏 ID 创建可编辑包骨架，不生成虚构模板/模型。
   void createPackage();
+  /// @brief 明确当前用例，suite 文件树和资产操作使用相同上下文。
+  bool setActiveCase(const QString &path, QString *error = nullptr);
+  QString activeCase() const { return m_activeCase; }
+  /// @brief 原子保存显式 profile 选择，拒绝不存在的标定配置。
+  bool selectProfile(const QString &name, QString *error = nullptr);
+  /// @brief 将原图区域保存到当前 profile，供工具栏和无对话框回归共用。
+  bool saveRegion(const QString &name, const QRect &rectangle, bool asTemplate,
+                  QString *error = nullptr);
   /// @brief 导入显式 YOLO split 与类别映射，失败返回原因且不修改现有工作区。
   bool openDataset(const QString &root, QString *error = nullptr);
   /// @brief 标注变更与恢复入口；草稿独立于正式数据集，导出成功后清理对应修改。
@@ -65,7 +74,9 @@ private:
   /// @brief 打开脚本/JSON 并应用对应高亮。
   void openFile(const QString &path);
   /// @brief 启动 runner；probe 只消费已选择图片。
-  void run(bool probe);
+  void run(bool probe, bool suite = false);
+  void updateContext();
+  void loadApiContract();
   /// @brief 解析 JSONL 并更新日志、报告和证据入口。
   void consumeOutput();
   /// @brief 把识别结果叠加到预览：框 + 名称 + 置信度，按类别配色。
@@ -114,6 +125,11 @@ private:
   QTreeWidget *m_diagnostics = nullptr;
   RunnerEventDecoder m_outputDecoder;  ///< 运行用例 JSONL 解码
   QString m_package;
+  QString m_activeCase;
+  QString m_targets;
+  QJsonArray m_apiContract;
+  QLabel *m_contextLabel = nullptr;
+  QComboBox *m_profiles = nullptr;
   QString m_file;
   QString m_runner;
   QString m_models;

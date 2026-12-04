@@ -1,5 +1,6 @@
 #include <QByteArray>
 #include <QJsonObject>
+#include <QLockFile>
 #include <cstdio>
 #include <cstring>
 
@@ -7,18 +8,19 @@
 #include "game_automation/capability/screen/dxgi_capture.h"
 #include "game_automation/common/runner_events.h"
 #include "game_automation/runner/game_types.h"
+#include "game_automation/runner/run_support.h"
 
 /// @brief game_framework 纯函数回归：客户区裁剪边界与退出码聚合，不弹窗、不抓屏。
 namespace {
 
 int failures = 0;
 
-#define CHECK(cond)                                             \
-  do {                                                          \
-    if (!(cond)) {                                              \
+#define CHECK(cond)                                              \
+  do {                                                           \
+    if (!(cond)) {                                               \
       std::printf("FAIL %s:%d %s\n", __FILE__, __LINE__, #cond); \
-      ++failures;                                               \
-    }                                                           \
+      ++failures;                                                \
+    }                                                            \
   } while (false)
 
 /// @brief 构造 width×height 的 BGRA 帧，像素值 = 行号（用于验证行序与行距）。
@@ -68,8 +70,8 @@ void testAdbScreenSize() {
   CHECK(width == 1080);
   CHECK(height == 1920);
   // Override size 优先于 Physical size
-  CHECK(GameTest::parseAdbScreenSize(
-      "Physical size: 1080x1920\nOverride size: 720x1280\n", &width, &height));
+  CHECK(GameTest::parseAdbScreenSize("Physical size: 1080x1920\nOverride size: 720x1280\n", &width,
+                                     &height));
   CHECK(width == 720);
   CHECK(height == 1280);
   CHECK(!GameTest::parseAdbScreenSize("garbage", &width, &height));
@@ -137,6 +139,23 @@ void testRunnerEventDecoder() {
 }  // namespace
 
 int main() {
+  const QJsonObject adb{{"type", "adb"}, {"adb", QJsonObject{{"serial", "same-device"}}}};
+  const QString lockPath = GameTest::resourceLeasePath(adb);
+  QLockFile first(lockPath), second(lockPath);
+  first.setStaleLockTime(0);
+  second.setStaleLockTime(0);
+  CHECK(first.tryLock());
+  CHECK(!second.tryLock());
+  first.unlock();
+  CHECK(second.tryLock());
+  second.unlock();
+  const QJsonObject aliasA{
+      {"type", "adb"}, {"resourceId", "physical-1"}, {"adb", QJsonObject{{"serial", "alias-a"}}}};
+  const QJsonObject aliasB{
+      {"type", "adb"}, {"resourceId", "physical-1"}, {"adb", QJsonObject{{"serial", "alias-b"}}}};
+  CHECK(GameTest::resourceLeasePath(aliasA) == GameTest::resourceLeasePath(aliasB));
+  CHECK(GameTest::resourceLeasePath({{"type", "window"}, {"resourceId", "one"}}) ==
+        GameTest::resourceLeasePath({{"type", "window"}, {"resourceId", "two"}}));
   testCropClientFrame();
   testAdbScreenSize();
   testExitCodes();

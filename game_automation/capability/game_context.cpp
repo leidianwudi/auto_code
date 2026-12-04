@@ -8,6 +8,8 @@
 #include <QThread>
 #include <algorithm>
 
+#include "api_contract.h"
+
 #ifdef GAME_WITH_VISION
 #include <opencv2/imgproc.hpp>
 
@@ -25,13 +27,8 @@ GameContext::GameContext(CasePackage value, QString directory, ResultWriter &eve
 }
 GameContext::~GameContext() = default;
 
-#ifdef GAME_WITH_VISION
-void GameContext::setSharedDetector(std::shared_ptr<DetectorOnnx> detector) {
-  m_sharedDetector = std::move(detector);
-}
-#endif
-
 void GameContext::initialize(const QString &imageOverride) {
+  preflightCapabilities(package, !imageOverride.isEmpty());
   live = false;
   m_imagePath.clear();
   screen.reset();
@@ -60,7 +57,8 @@ void GameContext::initialize(const QString &imageOverride) {
     const auto guards = package.manifest["guards"].toObject();
     for (const auto &dimension : {"w", "h"})
       if (guards.contains(dimension) && guards[dimension].toInt() != info[dimension].toInt())
-        throw Error(ExitEnvironment, "environment", "Client size does not match guard: " + QString(dimension));
+        throw Error(ExitEnvironment, "environment",
+                    "Client size does not match guard: " + QString(dimension));
     if (guards.contains("dpiScale") &&
         std::abs(guards["dpiScale"].toDouble() - info["dpiScale"].toDouble()) > 0.01)
       throw Error(ExitEnvironment, "environment", "DPI does not match configured profile");
@@ -72,21 +70,20 @@ void GameContext::initialize(const QString &imageOverride) {
   if (!package.config.value("detector").toObject().isEmpty()) {
     QElapsedTimer loadClock;
     loadClock.start();
-    const bool loaded = !m_detector && !m_sharedDetector;
-    if (!m_sharedDetector && !m_detector) {
+    const bool loaded = !m_detector;
+    if (!m_detector) {
       auto detectorPackage = package;
       if (!live) detectorPackage.config["source"] = QJsonObject{{"type", "image"}};
       m_detector = std::make_unique<DetectorOnnx>(detectorPackage);
     }
     recordTiming("modelLoad", loadClock.nsecsElapsed() / 1e6);
     const int warmups = package.config.value("detector").toObject().value("warmupRuns").toInt(3);
-    if (warmups < 0 || warmups > 50) throw Error(ExitPackage, "package", "warmupRuns must be 0..50");
-    // 共享检测器由 multi runner 预热一次，避免每个 lane 重复跑 warmup。
-    if (!m_sharedDetector)
-      for (int index = 0; index < (loaded ? warmups : 0); ++index) {
-        checkpoint();
-        m_detector->run(frame, {});
-      }
+    if (warmups < 0 || warmups > 50)
+      throw Error(ExitPackage, "package", "warmupRuns must be 0..50");
+    for (int index = 0; index < (loaded ? warmups : 0); ++index) {
+      checkpoint();
+      m_detector->run(frame, {});
+    }
     capture();
   }
 #endif
@@ -169,7 +166,8 @@ QJsonObject GameContext::capture() {
   const auto calibration = package.config.value("calibration").toObject();
   if ((!calibration.isEmpty() && calibration.value("width").toInt() != frame.width) ||
       (!calibration.isEmpty() && calibration.value("height").toInt() != frame.height))
-    throw Error(ExitEnvironment, "environment", "Frame dimensions differ from annotated calibration");
+    throw Error(ExitEnvironment, "environment",
+                "Frame dimensions differ from annotated calibration");
   recordTiming("capture", clock.nsecsElapsed() / 1e6);
   return {{"frameId", frame.id},      {"w", frame.width},
           {"h", frame.height},        {"capturedAt", frame.capturedAt},
@@ -178,7 +176,8 @@ QJsonObject GameContext::capture() {
 
 QJsonObject GameContext::findTemplate(const QJsonObject &args, bool all) {
   checkpoint();
-  if (frame.bgra.isEmpty()) throw Error(ExitScript, "script", "capture is required before matching");
+  if (frame.bgra.isEmpty())
+    throw Error(ExitScript, "script", "capture is required before matching");
 #ifndef GAME_WITH_VISION
   Q_UNUSED(args);
   Q_UNUSED(all);
@@ -206,7 +205,9 @@ QJsonObject GameContext::findTemplate(const QJsonObject &args, bool all) {
   // 多尺度用于分辨率适配的兜底搜索，取全档最高分；findAll 仅支持单尺度。
   QVector<double> scales;
   if (args.contains("scales")) {
-    if (all) throw Error(ExitScript, "script", "scales applies to single-match search; findAll uses scale");
+    if (all)
+      throw Error(ExitScript, "script",
+                  "scales applies to single-match search; findAll uses scale");
     const auto requested = args["scales"].toArray();
     if (requested.isEmpty() || requested.size() > 16)
       throw Error(ExitScript, "script", "scales must contain 1..16 values");
@@ -246,7 +247,8 @@ QJsonObject GameContext::findTemplate(const QJsonObject &args, bool all) {
     if (patternKey != m_patternKey) {
       cv::Scalar mean, deviation;
       cv::meanStdDev(m_templatePattern, mean, deviation);
-      if (deviation[0] < 0.01) throw Error(ExitPackage, "package", "Constant templates are unsupported");
+      if (deviation[0] < 0.01)
+        throw Error(ExitPackage, "package", "Constant templates are unsupported");
       m_patternKey = patternKey;
     }
     cv::matchTemplate(m_templateGray, m_templatePattern, m_templateScores, cv::TM_CCOEFF_NORMED);
@@ -300,6 +302,12 @@ QJsonObject GameContext::findTemplate(const QJsonObject &args, bool all) {
     for (auto it = first.begin(); it != first.end(); ++it) result[it.key()] = it.value();
   }
   recordTiming("template", clock.nsecsElapsed() / 1e6);
+  latestObservation =
+      QJsonObject{{"kind", "template"},
+                  {"args", args},
+                  {"result", result},
+                  {"roi", package.config["rois"].toObject().value(roiName)},
+                  {"effectiveConfig", QJsonObject{{"threshold", threshold}, {"template", config}}}};
   return result;
 #endif
 }
@@ -322,10 +330,11 @@ QJsonObject GameContext::detect(const QJsonObject &args, bool cached) {
     result["cached"] = true;
     result["costMs"] = 0;
     result["ageMs"] = timer.elapsed() - frame.capturedAt;
+    latestObservation = QJsonObject{{"kind", "detect"}, {"args", args}, {"result", result}};
     return result;
   }
-  if (!m_detector && !m_sharedDetector) m_detector = std::make_unique<DetectorOnnx>(package);
-  auto result = m_sharedDetector ? m_sharedDetector->run(frame, args) : m_detector->run(frame, args);
+  if (!m_detector) m_detector = std::make_unique<DetectorOnnx>(package);
+  auto result = m_detector->run(frame, args);
   result["cached"] = false;
   result["frameId"] = frame.id;
   result["ageMs"] = timer.elapsed() - frame.capturedAt;
@@ -335,6 +344,7 @@ QJsonObject GameContext::detect(const QJsonObject &args, bool cached) {
                             "ep", "device", "inputSize"})
     environment[field] = result[field];
   m_detectionKey = encoded;
+  latestObservation = QJsonObject{{"kind", "detect"}, {"args", args}, {"result", result}};
   m_cachedDetection = result;
   return result;
 #endif
@@ -369,13 +379,14 @@ void GameContext::input(QJsonObject command) {
   m_input->validate(command);
   const auto window = screen->windowInfo(m_input->requiresForeground());
   if (window["w"].toInt() != frame.width || window["h"].toInt() != frame.height)
-    throw Error(ExitEnvironment, "environment", "Client size changed since observation; input stopped");
+    throw Error(ExitEnvironment, "environment",
+                "Client size changed since observation; input stopped");
   const QString key = m_input->stateKey(command);
   const bool stateful = !key.isEmpty();
   if (stateful && command["down"].toBool()) {
     const qint64 ticket = ++m_inputTicket;
     writer.event("inputState", {{"command", command}, {"ticket", ticket}});
-    if (!localInputAck) {
+    {
       std::unique_lock lock(m_ackMutex);
       if (!m_ackCondition.wait_for(lock, std::chrono::seconds(2),
                                    [&] { return m_ackTicket >= ticket; }))
@@ -417,7 +428,8 @@ void GameContext::recordTiming(const QString &name, double milliseconds) {
   ++count;
 }
 
-QJsonObject GameContext::timingSummary() const {  QJsonObject result;
+QJsonObject GameContext::timingSummary() const {
+  QJsonObject result;
   for (auto it = samples.begin(); it != samples.end(); ++it) {
     auto values = it.value();
     if (values.isEmpty()) continue;

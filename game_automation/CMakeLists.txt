@@ -11,7 +11,7 @@ set(GAME_DIRECTML_ROOT "" CACHE PATH "Extracted Microsoft.AI.DirectML package")
 
 add_library(game_framework STATIC
   runner/console_output.cpp runner/probe_session.cpp runner/case_package.cpp runner/result_writer.cpp runner/case_executor.cpp
-  runner/worker_supervisor.cpp runner/multi_runner.cpp capability/game_api.cpp capability/game_context.cpp
+  runner/run_support.cpp runner/worker_supervisor.cpp runner/multi_runner.cpp capability/api_contract.cpp capability/game_api.cpp capability/game_context.cpp
   capability/util/process_metrics.cpp capability/util/command_runner.cpp
   capability/screen/image_codec.cpp capability/screen/window_target.cpp
   capability/screen/capture_backend.cpp capability/screen/dxgi_capture.cpp
@@ -61,6 +61,11 @@ if(GAME_WITH_VISION)
 endif()
 
 # 专用交互桌面测试夹具不进入产品分发，默认构建也不弹出窗口。
+add_executable(game_backend_fixture EXCLUDE_FROM_ALL tests/backend_fixture.cpp)
+target_link_libraries(game_backend_fixture PRIVATE game_framework)
+target_compile_options(game_backend_fixture PRIVATE /utf-8)
+set_target_properties(game_backend_fixture PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/$<CONFIG>")
+
 add_executable(game_desktop_fixture EXCLUDE_FROM_ALL tests/desktop_fixture.cpp)
 target_link_libraries(game_desktop_fixture PRIVATE Qt6::Core user32 gdi32)
 target_compile_options(game_desktop_fixture PRIVATE /utf-8)
@@ -69,6 +74,7 @@ set_target_properties(game_desktop_fixture PROPERTIES RUNTIME_OUTPUT_DIRECTORY "
 # 纯函数回归（客户区裁剪、退出码聚合），无窗口、无桌面依赖。
 add_executable(game_framework_tests EXCLUDE_FROM_ALL tests/test_framework.cpp)
 target_link_libraries(game_framework_tests PRIVATE game_framework)
+add_dependencies(game_framework_tests game_backend_fixture)
 target_compile_options(game_framework_tests PRIVATE /utf-8)
 set_target_properties(game_framework_tests PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/$<CONFIG>")
 
@@ -97,5 +103,5 @@ find_package(Python3 COMPONENTS Interpreter QUIET)
 if(Python3_Interpreter_FOUND)
   add_test(NAME game_runner_protocol
     COMMAND ${Python3_EXECUTABLE} "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_runner.py"
-            --runner "$<TARGET_FILE:game_runner>")
+            --runner "$<TARGET_FILE:game_runner>" --backend-fixture "$<TARGET_FILE:game_backend_fixture>")
 endif()

@@ -11,8 +11,10 @@
 
 #include "case_executor.h"
 #include "console_output.h"
+#include "game_automation/capability/api_contract.h"
 #include "game_automation/capability/game_api.h"
 #include "game_automation/capability/screen/dxgi_capture.h"
+#include "game_automation/common/json_io.h"
 #include "game_types.h"
 #include "multi_runner.h"
 #include "probe_session.h"
@@ -48,9 +50,10 @@ int main(int argc, char **argv) {
   try {
     QMap<QString, QString> values;
     QSet<QString> flags;
-    const QSet<QString> valueOptions{"--run",         "--worker", "--probe",        "--output",
-                                     "--models-root", "--image",  "--run-id",       "--attempt-id",
-                                     "--attempt",     "--repeat", "--probe-session", "--targets"};
+    const QSet<QString> valueOptions{
+        "--run",           "--worker",  "--probe",      "--output",   "--models-root",
+        "--image",         "--run-id",  "--attempt-id", "--attempt",  "--repeat",
+        "--probe-session", "--targets", "--gates",      "--baseline", "--rerun-failed"};
     const QSet<QString> flagOptions{"--list-adapters", "--version", "--list-capabilities",
                                     "--json",          "--vm",      "--allow-input",
                                     "--recovery-only", "--help",    "--multi"};
@@ -58,7 +61,8 @@ int main(int argc, char **argv) {
       const QString arg = args[index];
       if (valueOptions.contains(arg)) {
         if (values.contains(arg) || index + 1 >= args.size() || args[index + 1].startsWith("--"))
-          throw GameTest::Error(GameTest::ExitPackage, "package", "Missing or duplicate CLI option: " + arg);
+          throw GameTest::Error(GameTest::ExitPackage, "package",
+                                "Missing or duplicate CLI option: " + arg);
         values[arg] = args[++index];
       } else if (flagOptions.contains(arg))
         flags.insert(arg);
@@ -74,17 +78,27 @@ int main(int argc, char **argv) {
       return 0;
     }
     if (flags.contains("--version") || flags.contains("--list-capabilities")) {
-      QJsonObject info{{"name", "game_runner"},
-                       {"version", "0.2.1"},
-                       {GameTest::Protocol::kEngineApiVersion, AcApi::kVersion},
-                       {GameTest::Protocol::kCapabilityVersion, GameTest::kCapabilityVersion},
-                       {"protocolVersion", GameTest::kProtocolVersion},
-                       {"resultSchemaVersion", GameTest::kResultVersion},
-                       {"functions", QJsonArray::fromStringList(GameTest::gameFunctions())},
+      QJsonObject info{
+          {"name", "game_runner"},
+          {"version", GameTest::kRunnerVersion},
+          {GameTest::Protocol::kEngineApiVersion, AcApi::kVersion},
+          {GameTest::Protocol::kCapabilityVersion, GameTest::kCapabilityVersion},
+          {"protocolVersion", GameTest::kProtocolVersion},
+          {"resultSchemaVersion", GameTest::kResultVersion},
+          {"functions", QJsonArray::fromStringList(GameTest::gameFunctions())},
+          {"api", GameTest::gameApiDescriptors()},
+          {"backends",
+           QJsonObject{{"window", QJsonArray::fromStringList(
+                                      GameTest::backendCapabilities({{"type", "window"}}))},
+                       {"adb", QJsonArray::fromStringList(
+                                   GameTest::backendCapabilities({{"type", "adb"}}))},
+                       {"virtualbox",
+                        QJsonArray::fromStringList(GameTest::backendCapabilities(
+                            {{"type", "vm"}, {"vm", QJsonObject{{"provider", "virtualbox"}}}}))}}},
 #ifdef GAME_WITH_VISION
-                       {"vision", true}
+          {"vision", true}
 #else
-                       {"vision", false}
+          {"vision", false}
 #endif
       };
       const QByteArray bytes = QJsonDocument(info).toJson(QJsonDocument::Compact) + '\n';
@@ -94,6 +108,7 @@ int main(int argc, char **argv) {
     if (args.isEmpty() || flags.contains("--help")) {
       std::puts(
           "game_runner --run <case-or-suite> --output <dir> [--repeat N] [--vm]\n"
+          "            [--gates <json>] [--baseline <summary> | --rerun-failed <summary>]\n"
           "            [--models-root <dir>] [--image <file>] [--allow-input]\n"
           "game_runner --run <case> --multi --targets <targets.json> --output <dir>\n"
           "            [--repeat N] [--allow-input]\n"
@@ -103,10 +118,12 @@ int main(int argc, char **argv) {
       return 0;
     }
     if (flags.contains("--multi") && !values.contains("--run"))
-      throw GameTest::Error(GameTest::ExitPackage, "package", "--multi requires --run and --targets");
+      throw GameTest::Error(GameTest::ExitPackage, "package",
+                            "--multi requires --run and --targets");
     const int modes = int(values.contains("--run")) + int(values.contains("--worker")) +
                       int(values.contains("--probe")) + int(values.contains("--probe-session"));
-    if (modes != 1) throw GameTest::Error(GameTest::ExitPackage, "package", "Choose exactly one run mode");
+    if (modes != 1)
+      throw GameTest::Error(GameTest::ExitPackage, "package", "Choose exactly one run mode");
     if (values.contains("--models-root"))
       qputenv("GAME_TEST_MODELS_ROOT", QDir(values["--models-root"]).absolutePath().toUtf8());
     if (values.contains("--probe-session"))
@@ -114,7 +131,8 @@ int main(int argc, char **argv) {
     if (values.contains("--worker")) {
       if (!values.contains("--output") || !values.contains("--run-id") ||
           !values.contains("--attempt-id"))
-        throw GameTest::Error(GameTest::ExitPackage, "package", "Worker requires parent identifiers and output");
+        throw GameTest::Error(GameTest::ExitPackage, "package",
+                              "Worker requires parent identifiers and output");
       GameTest::WorkerOptions worker;
       worker.directory = values["--worker"];
       worker.output = values["--output"];
@@ -138,6 +156,22 @@ int main(int argc, char **argv) {
     options.useVm = flags.contains("--vm");
     options.multi = flags.contains("--multi");
     options.targets = values["--targets"];
+    QString readError;
+    if (values.contains("--baseline") && values.contains("--rerun-failed"))
+      throw GameTest::Error(GameTest::ExitPackage, "package",
+                            "Choose --baseline or --rerun-failed");
+    if (values.contains("--gates") &&
+        !GameTest::readJsonObject(values["--gates"], 1024 * 1024, &options.gates, &readError))
+      throw GameTest::Error(GameTest::ExitPackage, "package", readError);
+    const QString baselinePath = values.value("--rerun-failed", values.value("--baseline"));
+    if (!baselinePath.isEmpty()) {
+      if (!GameTest::readJsonObject(baselinePath, 16 * 1024 * 1024, &options.baseline,
+                                    &readError) ||
+          !options.baseline["attempts"].isArray())
+        throw GameTest::Error(GameTest::ExitPackage, "package",
+                              "Invalid baseline summary: " + readError);
+      options.rerunFailed = values.contains("--rerun-failed");
+    }
     if (options.multi) {
       if (options.targets.isEmpty())
         throw GameTest::Error(GameTest::ExitPackage, "package", "--multi requires --targets");
@@ -156,7 +190,8 @@ int main(int argc, char **argv) {
     if (!valid || options.repeat < 1 || options.repeat > 1000)
       throw GameTest::Error(GameTest::ExitPackage, "package", "--repeat must be 1..1000");
     if (options.probe && options.image.isEmpty())
-      throw GameTest::Error(GameTest::ExitPackage, "package", "--probe requires --image and cannot send real input");
+      throw GameTest::Error(GameTest::ExitPackage, "package",
+                            "--probe requires --image and cannot send real input");
     return GameTest::runSuite(options, g_cancelled);
   } catch (const GameTest::Error &error) {
     writer.event(GameTest::Protocol::kError,

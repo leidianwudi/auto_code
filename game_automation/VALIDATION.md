@@ -1,5 +1,29 @@
 # 验证记录
 
+## 0.3.0 七项补强最终验收（2026-12-04）
+
+本节为当前版本记录；下方 0.2.x 记录保留为历史，不替代本轮结果。
+
+| 检查 | 最终结果 | 本地证据 |
+|---|---|---|
+| 完整视觉分发包 | 41 项集成测试全部通过 | build/game-seven-package-tests.log |
+| 核心版 | 41 项中 35 项通过，6 项视觉测试明确跳过 | build/game-seven-core-tests.log |
+| 框架纯函数 / 资源锁 | 视觉版和核心版均通过 | game_framework_tests |
+| 游戏工作区 | offscreen UI 回归通过，包含当前用例/profile、ROI/模板写入、草稿恢复 | build/game-seven-ui-tests.log |
+| 既有引擎 | 测试进程成功；顶层 242 checks，VM 42、缓存 55 等子套件均无失败 | build/game-seven-engine-tests.log |
+| 工具 | 4 项通过 | game_automation/tests/test_tools.py |
+| 编码 / 补丁 | 改动文件严格 UTF-8 解码、无替换字符；git diff --check 通过 | 本轮本地检查 |
+
+覆盖新增场景：独立 worker 并发超时、取消后未启动目标/轮次补齐、恢复 worker、跨 runner 设备互斥、控制管道失联、ADB 不支持的持续按键/hold 拒绝、VM worker 崩溃后父进程补发 key-up、目标 Windows 保留名拒绝、外部 import 快照复现及修改拒绝、模型/metadata 指纹变化拒绝、状态稳定等待/消失等待/检测等待、共享状态函数、即时断言文件/行号、失败重跑/历史比较、执行覆盖门槛与跨目标 HTML 报告链接。
+
+ADB/VBox 命令由 game_backend_fixture 模拟，不连接真实设备，不等于实际 Android/虚拟机输入已验收。GPU 模型回归使用 Intel Arc A750，deviceId=0、LUID=00000000:0000ec71；使用两种输出格式的确定性合成模型，不能代表真实魔兽世界识别精度或负载性能。
+
+最终包：build/game-runner-0.3.0-final.zip，21,931,074 字节，SHA-256：
+FDF7871F74CC64041A42411F5FCEE6C4B106E2805C47B608A0FEC20666F1CC25。
+
+从 ZIP 解压到 build/game-runner-0.3.0-final-check，PATH 仅保留 Windows/System32 与 Windows，完整视觉 41 项回归通过。运行时、CRT、许可、builtin 声明、示例、公共状态库和门槛示例均随包交付。仍未宣称全新机器、远端 CI、真实游戏/设备、WGC 或新多目标模型负载已验收。
+
+
 ## 0.2.1 五项修复复测（2026-12-03）
 
 - 完整视觉版：30 项集成测试通过；核心版 30 项中 5 项视觉测试明确跳过，其余通过。

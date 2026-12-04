@@ -32,8 +32,13 @@ VmConfig VmConfig::parse(const QJsonObject &config) {
     throw Error(ExitPackage, "package", "vm.name is required (vmx path or VirtualBox VM name)");
   vm.user = config["user"].toString();
   vm.password = config["password"].toString();
+  if (config.contains("userEnv"))
+    vm.user = qEnvironmentVariable(config["userEnv"].toString().toUtf8().constData());
+  if (config.contains("passwordEnv"))
+    vm.password = qEnvironmentVariable(config["passwordEnv"].toString().toUtf8().constData());
   if (vm.provider == "vmware" && (vm.user.isEmpty() || vm.password.isEmpty()))
-    throw Error(ExitPackage, "package", "vmware capture requires vm.user and vm.password");
+    throw Error(ExitPackage, "package",
+                "vmware capture requires user/userEnv and password/passwordEnv");
   const auto input = config["inputCommand"];
   if (!input.isUndefined()) {
     if (!input.isArray())
@@ -55,8 +60,7 @@ VmConfig VmConfig::parse(const QJsonObject &config) {
 }
 
 QStringList VmConfig::captureArguments(const QString &outputPath) const {
-  if (provider == "virtualbox")
-    return {"controlvm", name, "screenshotpng", outputPath};
+  if (provider == "virtualbox") return {"controlvm", name, "screenshotpng", outputPath};
   return {"-T", "ws", "-gu", user, "-gp", password, "captureScreen", name, outputPath};
 }
 

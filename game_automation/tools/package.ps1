@@ -32,6 +32,8 @@ foreach($name in @('probe_client.py','evaluate_model.py','validate_dataset.py','
   Copy-Item -LiteralPath (Join-Path $repo "game_automation/tools/$name") -Destination (Join-Path $Destination 'tools')
 }
 Copy-Item -LiteralPath (Join-Path $repo 'game_automation/script/examples') -Destination $Destination -Recurse
+Copy-Item -LiteralPath (Join-Path $repo 'game_automation/script/lib') -Destination $Destination -Recurse
+Copy-Item -LiteralPath (Join-Path $repo 'game_automation/script/release_gates.example.json') -Destination $Destination
 New-Item -ItemType Directory -Path (Join-Path $Destination 'licenses') | Out-Null
 $licenses = @(
   (Join-Path $repo 'build/game-deps/opencv-install/LICENSE'),

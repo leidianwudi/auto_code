@@ -16,6 +16,7 @@ public:
   /// @brief 返回经过范围检查的阶段预算。
   int timeout(const QString &phase, int fallback) const;
 
+  QString snapshotId;
   QString root;
   QString id;
   QString gameId;

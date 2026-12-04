@@ -272,6 +272,7 @@ void AcInterpreter::assignToProperty(const accore::AcJsonValue &objVal, const QS
 void AcInterpreter::execStmt(const Block::Stmt &stmt) {
   QScopedValueRollback<QString> file(m_activeFile,
                                      stmt.filePath.isEmpty() ? m_scriptFile : stmt.filePath);
+  FunMgr::CallSiteScope callSite(m_activeFile, stmt.loc.line);
   // 错误恢复的残缺语句：跳过执行（执行管线不经恢复式解析，此处为防御）
   if (stmt.isRecovered) return;
   switch (stmt.kind) {

@@ -192,6 +192,7 @@ void AcVm::executeUnit(int unitIdx) {
 void AcVm::dispatch(const AcInstr &ins, int unitIdx) {
   QScopedValueRollback<QString> file(m_activeFile,
                                      ins.filePath.isEmpty() ? m_scriptFile : ins.filePath);
+  FunMgr::CallSiteScope callSite(m_activeFile, ins.line);
   AcFuncUnit &unit = m_module->funcs[unitIdx];
   int &pc = m_frames.last().pc;
   const auto ident = [&](int32_t id) -> const QString & { return m_module->idents[id]; };

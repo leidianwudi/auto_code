@@ -53,10 +53,6 @@ public:
   void recordTiming(const QString &name, double milliseconds);
   /// @brief 返回最近 2048 个样本的分位数及全部样本数，不伪称完整分布。
   QJsonObject timingSummary() const;
-#ifdef GAME_WITH_VISION
-  /// @brief 多 lane 模式注入共享检测器，避免每路重复加载模型。
-  void setSharedDetector(std::shared_ptr<DetectorOnnx> detector);
-#endif
 
   CasePackage package;
   QString output;
@@ -65,14 +61,14 @@ public:
   Frame frame;
   bool live = false;
   bool allowInput = false;
-  /// @brief 单进程多 lane 时由本进程确认输入账本，不等待父进程 inputAck。
-  bool localInputAck = false;
   std::atomic_bool cancelled{false};
   std::atomic_bool timedOut{false};
   std::atomic<qint64> phaseDeadline{0};
   QElapsedTimer timer;
   QJsonObject failure;
   QJsonObject latestAssertion;
+  QJsonObject latestObservation;
+  QString activePhase;
   quint64 assertionCount = 0;
   quint64 fatalCount = 0;
   QJsonObject fatalFailure;
@@ -100,7 +96,6 @@ private:
   QString m_patternKey;
 #ifdef GAME_WITH_VISION
   std::unique_ptr<DetectorOnnx> m_detector;
-  std::shared_ptr<DetectorOnnx> m_sharedDetector;
   /// @brief 复用的模板匹配缓冲；模板+尺度不变时跳过重复 meanStdDev 校验。
   cv::Mat m_templateGray;
   cv::Mat m_templatePattern;

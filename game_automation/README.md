@@ -94,7 +94,7 @@ summary 事件打印 summaryPath，打开同目录 report.html。每次尝试保
 }
 ```
 
-source.type 为 window/image/adb/none；window 可用 source.capture 选择 dda（默认，DXGI 桌面复制，窗口不能被遮挡）或 wgc（Windows Graphics Capture，窗口被其它应用遮挡时仍可抓帧，但不能最小化）；image.path 相对包根；adb 需要 source.adb.serial（例如 127.0.0.1:5555），可选 source.adb.path 指定 adb.exe，抓帧与输入都在后台完成，不受窗口遮挡和前台焦点影响。wgc 只解决抓帧，真实键鼠仍走 SendInput、要求窗口在前台；需要后台操作请使用 adb 或对应 VM 通道。--image 显式覆盖数据源便于复现，结果写 --output。不同游戏可以共享 runner；suite 只枚举直接子目录中的 .gcase。Windows 下用例组合身份按大小写不敏感判重，并拒绝设备名及尾部点号；非法包终态使用保留的内部命名空间，避免覆盖真实用例。
+source.type 为 window/image/adb/vm/none；window 可用 source.capture 选择 dda（默认，DXGI 桌面复制，窗口不能被遮挡）或 wgc（Windows Graphics Capture，窗口被其它应用遮挡时仍可抓帧，但不能最小化）；image.path 相对包根；adb 需要 source.adb.serial（例如 127.0.0.1:5555），可选 source.adb.path 指定 adb.exe，抓帧与输入都在后台完成，不受窗口遮挡和前台焦点影响。wgc 只解决抓帧，真实键鼠仍走 SendInput、要求窗口在前台；需要后台操作请使用 adb 或对应 VM 通道。--image 显式覆盖数据源便于复现，结果写 --output。不同游戏可以共享 runner；suite 只枚举直接子目录中的 .gcase。Windows 下用例组合身份按大小写不敏感判重，并拒绝设备名及尾部点号；非法包终态使用保留的内部命名空间，避免覆盖真实用例。
 
 setup 失败跳过 entry，正常错误仍执行 teardown；取消或强杀后的恢复依靠看护和独立 recovery，不依赖脚本 finally。runner 的 VM 模式关闭源码目录的磁盘缓存，框架不向只读包生成 .ac_cache；IDE 默认缓存行为保留。
 
@@ -217,7 +217,7 @@ ADB 输入支持点击和按键，点击在按下时立即执行，不支持 `ho
 
 ### 多目标并发（--multi）
 
-同一个用例可以在多个 ADB/VM 目标上并发执行，整个 runner 只启动一个进程，共享 Qt/引擎/模型运行时：
+同一个用例可以在多个 ADB/VM 目标上并发执行，各目标共用串行 runner 的独立 worker 看护、阶段预算、输入账本、恢复和严格重试流程：
 
 ```powershell
 game_runner --run <case.gcase> --multi --targets <targets.json> --output <dir> [--repeat N] [--allow-input]
@@ -230,17 +230,17 @@ game_runner --run <case.gcase> --multi --targets <targets.json> --output <dir> [
     {"id": "ld-0", "type": "adb", "adb": {"path": "D:/LDPlayer/adb.exe", "serial": "127.0.0.1:5555"}},
     {"id": "ld-1", "type": "adb", "adb": {"serial": "127.0.0.1:5557"}},
     {"id": "vb-0", "type": "vm", "vm": {"provider": "virtualbox", "path": "C:/Program Files/Oracle/VirtualBox/VBoxManage.exe", "name": "win10"}},
-    {"id": "vmw-0", "type": "vm", "vm": {"provider": "vmware", "path": "C:/Program Files (x86)/VMware/VMware Workstation/vmrun.exe", "name": "D:/vm/win10.vmx", "user": "guest", "password": "secret"}}
+    {"id": "vmw-0", "type": "vm", "vm": {"provider": "vmware", "path": "C:/Program Files (x86)/VMware/VMware Workstation/vmrun.exe", "name": "D:/vm/win10.vmx", "user": "guest", "passwordEnv": "GAME_VM_PASSWORD"}}
   ]
 }
 ```
 
 - `--multi` 只接受单个 `.gcase`，`targets` 只支持 `adb`、`vm` 和无设备的 `none`（用于离线试跑）；`window` 不支持，因为 SendInput 只能操作前台单窗口。
-- 每个 lane 独立结果目录：`<output>/<runId>/<caseId>/<targetId>/rN-aM/`，运行根目录写 `summary.json`；同一 targets 文件内 ADB `serial` 或 VM `provider+name` 不得重复。
-- `concurrency` 为 1..64，默认等于目标数量；16 路 1080p 的帧缓冲约 16×8 MB，进程只加载一份 Qt/引擎代码，vision 构建下模型会话共享。
-- vision 构建下所有 lane 共用一个检测器会话，推理通过互斥串行；模板资产仍按 lane 缓存。
+- 每路独立结果目录位于 `<output>/<runId>/lanes/<targetId>/<laneRunId>/`，汇总的 `attempts[].resultDirectory` 是结果定位依据。外层根目录写 `summary.json`；取消后未开始的目标与轮次也产生终态。
+- `concurrency` 为 1..64，默认取目标数并最多 64。每路拥有独立 worker 和模型会话，按设备显存与内存设置并发数；不再以线程共享会话换取无法强制终止的原生调用。
+- 原生调用卡住时仅终止本路 worker 的 Job；恢复脚本在新 worker 中运行。不健康状态按资源隔离，恢复失败的目标后续轮次标记跳过。
 - VirtualBox 抓帧用 `screenshotpng`，原生输入只支持键盘（`keyboardputscancode`）；鼠标输入需要给 `vm.inputCommand` 配一个访客代理命令。
-- VMware 抓帧用 `vmrun captureScreen`（需要 `user`/`password` 和 VMware Tools）；`vmrun` 没有原生输入注入，也必须配置 `vm.inputCommand`。
+- VMware 抓帧用 `vmrun captureScreen`（需要 `user`/`userEnv`、`passwordEnv` 环境变量和 VMware Tools）；`vmrun` 没有原生输入注入，也必须配置 `vm.inputCommand`。
 - `vm.inputCommand` 是字符串数组，首项为程序，其余为参数，支持 `{device}` `{code}` `{down}` `{x}` `{y}` `{dx}` `{dy}` `{button}` 占位符，例如 `["C:/agent/vm-input.exe", "{device}", "{code}", "{down}", "{x}", "{y}"]`。
 
 选取后自动生成尺寸/DPI 守卫与图片标定；不自动猜测游戏 UI 缩放或迁移模板。兼容状态见 [COMPATIBILITY.md](COMPATIBILITY.md)。
@@ -269,3 +269,28 @@ python game_automation/tools/prune_results.py --root '<运行结果根>' --days 
 - 标注草稿保存在用户应用数据目录的 gamedev/annotation-drafts；GAME_AUTOMATION_DRAFT_ROOT 可显式覆盖。草稿采用原子写入和跨进程锁，支持进程异常退出后的认领恢复；恢复前核对原图内容和尺寸，原图变更时拒绝套用旧坐标。保存草稿、正式导出和放弃修改是不同动作；全部待导出修改完成后删除该草稿，部分导出仍保留其他图片的恢复数据。
 - 精度报告升级为 schemaVersion=2，保存实际 ROI/profile、预处理、解码/NMS、置信度、类别、小框过滤、输出上限及配置 SHA-256，另保存模型元数据 hash、样本尺寸与基线来源摘要。
 - 基线比较默认要求有效配置一致。确需对比调参结果时显式传 --allow-config-change；报告保留前后配置、差异字段和许可标记，精度门槛仍执行。旧报告缺少有效配置时需用新版 runner 重新生成，不能静默当作同条件基线。
+
+
+## 项目上下文、运行快照与发布门槛
+
+工作区区分“运行当前用例”和“运行整个套件”。双击用例文件或用例目录选择当前用例，工具栏显示 gameId/id、目标和 profile。离线匹配、模型试跑及 ROI/模板保存始终使用当前用例。选择 profile 后资产写入该 profile；首次覆盖 templates/rois 整节时继承原有效内容，图片尺寸不一致时拒绝保存。新建包须提供独立用例 ID。选择 targets.json 后，“运行当前用例”使用并发模式；清除目标选择后恢复单目标。
+
+每次执行先把包内文件与静态 import 闭包复制到运行目录。run-snapshot.json 记录源路径映射、文件 SHA-256、模型/metadata 指纹和内容 snapshotId；同一次运行的多轮、重试和恢复共用固定脚本与资产。--image 也复制进快照。summary.runOptions 保存 runner 版本、引擎模式、输入权限及轮数，gatePolicy 保存本轮完整覆盖门槛。快照上限 10000 个文件、512 MiB，拒绝目录链接及包内输出目录。模型不重复复制，重新加载时核对其内容；改动模型或 metadata 后复现会明确失败，须恢复原文件。可直接 --run <运行目录中的 snapshot 包> 复现。静态 import 之外，脚本主动读取的数据库、网络和任意动态路径仍是外部依赖，须由用例准备流程控制。
+
+设备租约覆盖 Windows 登录会话桌面、ADB serial、VM provider/name，跨 runner 生效。VMware 路径规范化。ADB 设备别名、VirtualBox 名称/UUID 等无法仅凭文本自动等价，使用别名时必须为所有指向同一设备的 source 指定相同的 resourceId；targets 中资源重复会被拒绝。VM 密码使用 passwordEnv 引用进程环境变量，运行快照拒绝明文 vm.password；不要把凭据写入脚本或其他资产。VMware 工具自身仍使用凭据参数，运行主机需受控。
+
+manifest 可声明 requiredCapabilities 数组，例如 ["capture","template","key.hold"]，运行前先检查后端能力，检查失败不触碰设备。能力名为 capture、template、detect、key.tap、key.hold、mouse.tap、mouse.hold、mouse.relative；vision 能力取决于构建。ADB 仅 key.tap/mouse.tap，keyDown/keyUp 与非零 holdMs 会明确失败，省略 holdMs 的 key/click 是完整 tap。VirtualBox 原生仅键盘，VM 外部输入代理需满足所声明的键盘/鼠标协议。--list-capabilities --json 返回每个函数的参数、返回值和完成语义，编辑器据此补全函数名/参数名；工具栏“能力 API 说明”列出签名。
+
+waitFor 与 waitForDetection 支持 state:"present"|"absent"、stableFrames（连续采样次数，默认 1）、intervalMs 和必填 timeoutMs。检测等待还支持 classes/minCount。每轮重新抓帧，返回 matched、timedOut、stableFrames、elapsedMs 及最后观测；超时返回未匹配，不自动断言，业务代码据此恢复或断言。等待受到阶段/尝试预算和取消约束。公共函数见 script/lib/game_state.ac，魔兽世界状态函数示例见 script/examples/world_of_warcraft/shared/ui.ac；快捷键和模板须按真实客户端标定。
+
+失败断言在调用时记录文件、行号、阶段、正在执行的步骤和最后模板/检测观测；catch/finally 后仍保留首次失败。file 指向原始源码，snapshotFile 指向实际执行的固定副本，截图和观测保留在结果中。
+
+```powershell
+game_runner --run <case-or-suite> --output <dir> --gates <policy.json>
+game_runner --run <case-or-suite> --output <dir> --baseline <previous-summary.json>
+game_runner --run <case-or-suite> --output <dir> --rerun-failed <previous-summary.json>
+```
+
+gates 支持 minExecuted、maxSkipRatio（0..1）、requiredCases（完整 gameId.id）、requiredTargets（targets 的 id）。按 case/target/round 的最终计划项统计，重试不重复计数；所有计划项必须有终态，skip 不能算执行，必需身份至少有一次 passed。任何门槛失败返回断言失败码 1；已有更严重失败保留。默认维持允许声明 skip 的开发运行方式，发布 CI 必须传 --gates（交互工作流要求配置机器环境变量 GAME_TEST_GATES 指向该 JSON）；示例见 script/release_gates.example.json。基线对比记录状态、版本和耗时变化；--rerun-failed 按 case/target 选择失败或取消的项目，使用当前脚本重新验证，严格首次失败规则仍有效。复现旧版本应运行旧快照。
+
+当前没有独立拖动 API，mouse.drag 不属于已支持能力。当前支持和验收状态见 COMPATIBILITY.md。合成数据、模拟命令协议通过均不代表魔兽世界、真实 ADB/VM 或实际输入已经验收。

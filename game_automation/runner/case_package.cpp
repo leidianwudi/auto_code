@@ -7,10 +7,12 @@
 #include <QJsonParseError>
 #include <QRegularExpression>
 
-#include "game_types.h"
 #include "game_automation/capability/vm/vm_config.h"
 #include "game_automation/common/json_io.h"
+#include "game_automation/common/storage_identity.h"
+#include "game_types.h"
 #include "protocol_keys.h"
+#include "run_support.h"
 #include "src/engine/ac_api_version.h"
 
 namespace GameTest {
@@ -48,6 +50,10 @@ CasePackage CasePackage::load(const QString &directory) {
   package.root = QFileInfo(directory).canonicalFilePath();
   if (!QFileInfo(package.root).isDir())
     throw Error(ExitPackage, "package", "Case directory does not exist: " + directory);
+  verifySnapshot(package.root);
+  if (QFileInfo::exists(QDir(package.root).filePath("run-snapshot.json")))
+    package.snapshotId =
+        readObject(QDir(package.root).filePath("run-snapshot.json"))["id"].toString();
   package.manifest = readObject(package.resolve("manifest.json"));
   package.config = readObject(package.resolve("case.json"));
   for (const auto &field :
@@ -62,9 +68,8 @@ CasePackage CasePackage::load(const QString &directory) {
     throw Error(ExitPackage, "package", "id and gameId must be safe nonempty identifiers");
   // Windows 目录名忽略大小写，并保留设备名；先拒绝不能可靠落盘的身份。
   const QString storageName = package.gameId + "." + package.id;
-  const QString stem = storageName.section('.', 0, 0).toUpper();
-  const QRegularExpression deviceName("^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])$");
-  if (package.gameId.endsWith('.') || package.id.endsWith('.') || deviceName.match(stem).hasMatch())
+  if (package.gameId.endsWith('.') || package.id.endsWith('.') ||
+      !validStorageComponent(storageName))
     throw Error(ExitPackage, "package", "Case identity is not a valid Windows storage name");
   package.resolve(package.manifest.value("entry").toString());
   for (const auto &phase : {"setup", "teardown", "recovery"})
@@ -94,7 +99,8 @@ CasePackage CasePackage::load(const QString &directory) {
     package.config["calibration"] = QJsonObject{{"width", guards["w"]}, {"height", guards["h"]}};
     for (const auto &key : {"rois", "templates", "detector"})
       if (selected.contains(key)) {
-        if (!selected.value(key).isObject()) throw Error(ExitPackage, "package", "Invalid profile section");
+        if (!selected.value(key).isObject())
+          throw Error(ExitPackage, "package", "Invalid profile section");
         package.config[key] = selected.value(key);
       }
   }
@@ -112,7 +118,8 @@ CasePackage CasePackage::load(const QString &directory) {
   if (type == "window") {
     const auto target = package.manifest.value("target").toObject();
     if (target["title"].toString().isEmpty() && target["className"].toString().isEmpty())
-      throw Error(ExitPackage, "package", "Window source requires target.title or target.className");
+      throw Error(ExitPackage, "package",
+                  "Window source requires target.title or target.className");
     const QString match = target["match"].toString("contains");
     if (match != "contains" && match != "exact")
       throw Error(ExitPackage, "package", "target.match must be contains or exact");
@@ -139,7 +146,8 @@ CasePackage CasePackage::load(const QString &directory) {
       throw Error(ExitPackage, "package", "Expected object: " + QString(field));
   const auto rois = package.config.value("rois").toObject();
   for (auto it = rois.begin(); it != rois.end(); ++it) {
-    if (!it.value().isObject()) throw Error(ExitPackage, "package", "ROI must be an object: " + it.key());
+    if (!it.value().isObject())
+      throw Error(ExitPackage, "package", "ROI must be an object: " + it.key());
     const auto roi = it.value().toObject();
     for (const auto &field : {"x", "y", "w", "h"}) {
       const auto value = roi[field];

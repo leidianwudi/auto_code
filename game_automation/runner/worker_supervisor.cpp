@@ -12,7 +12,6 @@
 #include <QJsonDocument>
 #include <QLockFile>
 #include <QProcess>
-#include <QSaveFile>
 #include <QSet>
 #include <QStandardPaths>
 #include <QThread>
@@ -22,11 +21,14 @@
 
 #include "case_package.h"
 #include "console_output.h"
+#include "game_automation/capability/api_contract.h"
 #include "game_automation/capability/input/input_backend.h"
 #include "game_automation/capability/input/send_input.h"
+#include "game_automation/common/json_io.h"
 #include "game_types.h"
 #include "protocol_keys.h"
 #include "result_writer.h"
+#include "run_support.h"
 
 namespace GameTest {
 /// @brief 用 Job Object 看护本次 worker，不将外部启动的游戏纳入强杀范围。
@@ -60,21 +62,6 @@ static void control(QProcess &process, const QJsonObject &message) {
   process.write(QJsonDocument(message).toJson(QJsonDocument::Compact) + '\n');
 }
 
-/// @brief 同一登录会话及桌面的跨 runner 租约，不限制离线套件并行。
-static QString leasePath() {
-  DWORD session = 0;
-  ProcessIdToSessionId(GetCurrentProcessId(), &session);
-  wchar_t desktop[256]{};
-  DWORD needed = 0;
-  GetUserObjectInformationW(GetThreadDesktop(GetCurrentThreadId()), UOI_NAME, desktop,
-                            sizeof(desktop), &needed);
-  QString name = QString::fromWCharArray(desktop);
-  name.replace('/', '_');
-  name.replace('\\', '_');
-  return QDir(QStandardPaths::writableLocation(QStandardPaths::TempLocation))
-      .filePath(QString("game-test-desktop-%1-%2.lock").arg(session).arg(name));
-}
-
 /// @brief 执行一个 worker，异常时补写结果并释放已登记输入。
 static QJsonObject attempt(const RunOptions &options, const CasePackage &package,
                            const QString &runId, const QString &attemptId, int number,
@@ -90,7 +77,8 @@ static QJsonObject attempt(const RunOptions &options, const CasePackage &package
                    runId,      "--attempt-id", attemptId,  "--attempt", QString::number(number)};
   if (options.allowInput && !options.probe) args << "--allow-input";
   if (options.useVm) args << "--vm";
-  if (!options.image.isEmpty()) args << "--image" << options.image;
+  if (!options.image.isEmpty())
+    args << "--image" << package.resolve(package.config["source"].toObject()["path"].toString());
   if (!options.modelsRoot.isEmpty()) args << "--models-root" << options.modelsRoot;
   if (recovery) args << "--recovery-only";
   process.setArguments(args);
@@ -109,6 +97,7 @@ static QJsonObject attempt(const RunOptions &options, const CasePackage &package
   QJsonObject primaryFailure;
   int observedFailureCode = 0;
   bool started = false;
+  bool entryStarted = false;
   QByteArray parentControl;
   QFile events(QDir(directory).filePath("events.jsonl"));
   QFile diagnostics(QDir(directory).filePath("stderr.log"));
@@ -119,37 +108,26 @@ static QJsonObject attempt(const RunOptions &options, const CasePackage &package
   const int startup = package.timeout("startup", 10000);
   const QString sourceType = package.config["source"].toObject()["type"].toString();
   std::unique_ptr<InputBackend> releaseBackend;
-  if (sourceType == "vm")
-    releaseBackend = createInputBackend(package.config["source"].toObject());
+  if (sourceType == "vm") {
+    auto releaseSource = package.config["source"].toObject();
+    auto vm = releaseSource["vm"].toObject();
+    vm["timeoutMs"] = 1000;
+    releaseSource["vm"] = vm;
+    releaseBackend = createInputBackend(releaseSource);
+  }
   try {
     WorkerJob job;
     process.start();
     if (!process.waitForStarted(startup))
       throw Error(ExitInternal, "worker_crash", "Worker failed to start: " + process.errorString());
     job.attach(process.processId());
-    writer.event(
-        Protocol::kWorkerStarted,
-        {{"pid", process.processId()}, {"caseId", caseId}, {Protocol::kResultDirectory, directory}});
+    writer.event(Protocol::kWorkerStarted, {{"pid", process.processId()},
+                                            {"caseId", caseId},
+                                            {Protocol::kResultDirectory, directory}});
     // 消费全部数据后才判断进程结束，保留崩溃前的最后一行及结果。
     while (true) {
       process.waitForReadyRead(10);
-      DWORD available = 0;
-      if (PeekNamedPipe(GetStdHandle(STD_INPUT_HANDLE), nullptr, 0, nullptr, &available, nullptr) &&
-          available > 0) {
-        char input[4096];
-        DWORD received = 0;
-        if (ReadFile(GetStdHandle(STD_INPUT_HANDLE), input,
-                     std::min<DWORD>(available, sizeof(input)), &received, nullptr))
-          parentControl.append(input, int(received));
-        if (parentControl.size() > 65536)
-          throw Error(ExitInternal, "protocol", "Parent control exceeds quota");
-        qsizetype position = 0;
-        while ((position = parentControl.indexOf('\n')) >= 0) {
-          const auto message = QJsonDocument::fromJson(parentControl.left(position)).object();
-          parentControl.remove(0, position + 1);
-          if (message["type"] == Protocol::kCancel) cancelled = true;
-        }
-      }
+      if (options.readControl) pollRunControl(parentControl, cancelled);
       const auto errorBytes = process.readAllStandardError();
       if (diagnostics.size() < 4 * 1024 * 1024) diagnostics.write(errorBytes.left(65536));
       pending += process.readAllStandardOutput();
@@ -170,6 +148,7 @@ static QJsonObject attempt(const RunOptions &options, const CasePackage &package
         if (events.size() < 16 * 1024 * 1024) events.write(line + '\n');
         if (event["type"] == Protocol::kPhase) {
           phaseName = event["name"].toString();
+          if (phaseName == "entry" && event["state"] == "started") entryStarted = true;
           if (event["state"] == "started")
             phaseDeadline =
                 clock.elapsed() + package.timeout(phaseName, phaseName == "entry" ? 30000 : 10000);
@@ -200,7 +179,9 @@ static QJsonObject attempt(const RunOptions &options, const CasePackage &package
           writer.event(Protocol::kWorker, {{"event", event}});
         }
       }
-      if (pending.size() > 65536) throw Error(ExitInternal, "protocol", "Worker partial line exceeds quota");
+      if (pending.size() > 65536)
+        throw Error(ExitInternal, "protocol", "Worker partial line exceeds quota");
+      if (process.state() == QProcess::NotRunning) break;
       const bool expired = clock.elapsed() >= hardLimit ||
                            (!started && clock.elapsed() >= startup) ||
                            (phaseDeadline > 0 && clock.elapsed() >= phaseDeadline);
@@ -241,9 +222,14 @@ static QJsonObject attempt(const RunOptions &options, const CasePackage &package
       process.waitForFinished(2000);
     }
   }
+  QElapsedTimer releaseClock;
+  releaseClock.start();
   for (auto command : std::as_const(pressed)) {
     command["down"] = false;
     try {
+      if (releaseClock.elapsed() > 5000)
+        throw Error(ExitInternal, "recovery",
+                    "Input release budget exceeded; target requires recovery");
       if (releaseBackend)
         releaseBackend->send(command);
       else
@@ -251,6 +237,7 @@ static QJsonObject attempt(const RunOptions &options, const CasePackage &package
     } catch (const Error &error) {
       code = 6;
       failure = {{"kind", "recovery"}, {"message", error.message}};
+      if (releaseClock.elapsed() > 5000) break;
     }
   }
   if (!failure.isEmpty()) final = writer.result(caseId, number, code, failure, clock.elapsed());
@@ -261,53 +248,34 @@ static QJsonObject attempt(const RunOptions &options, const CasePackage &package
     final["termination"] = failure;
     if (phaseName == "teardown") final["cleanupFailure"] = failure;
   }
+  QJsonObject snapshot;
+  QString snapshotError;
+  readJsonObject(QDir(package.root).filePath("run-snapshot.json"), 4 * 1024 * 1024, &snapshot,
+                 &snapshotError);
+  for (const auto &key : {"failure", "cleanupFailure", "termination"}) {
+    auto detail = final[key].toObject();
+    const QString file = detail["file"].toString();
+    for (const auto &value : snapshot["files"].toArray()) {
+      const auto dependency = value.toObject();
+      if (QDir(package.root)
+              .filePath(dependency["path"].toString())
+              .compare(file, Qt::CaseInsensitive) == 0) {
+        detail["snapshotFile"] = file;
+        detail["file"] = dependency["source"];
+        final[key] = detail;
+        break;
+      }
+    }
+  }
+  final["executed"] = entryStarted;
   final["gameId"] = package.gameId;
+  final["snapshotId"] = package.snapshotId;
   final[Protocol::kResultDirectory] = directory;
   ResultWriter::save(QDir(directory).filePath("result.json"), final);
-  writer.event(Protocol::kAttempt, final);
   return final;
 }
 
-/// @brief 生成无需网络服务的本地 HTML 报告，所有外部文本都转义。
-static void htmlReport(const QString &path, const QJsonArray &results, int code) {
-  const QDir base(QFileInfo(path).absolutePath());
-  QString html =
-      "<!doctype html><meta charset='utf-8'><meta name='viewport' content='width=device-width'>"
-      "<title>Game Test Report</title><style>body{font:15px system-ui;margin:32px;"
-      "background:#f6f8fb;color:#172033}table{border-collapse:collapse;background:white;width:100%}"
-      "td,th{padding:12px;border-bottom:1px solid #ddd;text-align:left}img{max-width:320px;"
-      "max-height:180px;display:block}a{color:#245ac7}</style><h1>Game Test Report</h1>"
-      "<p>Exit code: " +
-      QString::number(code) +
-      "</p><table><tr><th>Game / case</th>"
-      "<th>Status</th><th>Attempt</th><th>Failure / evidence</th><th>Result</th></tr>";
-  for (const auto &value : results) {
-    const auto result = value.toObject();
-    const QDir attemptDirectory(result[Protocol::kResultDirectory].toString());
-    const QString relative = base.relativeFilePath(attemptDirectory.filePath("result.json"));
-    QString evidence = result["failure"].toObject()["screenshot"].toString();
-    if (evidence.isEmpty() && !result["artifacts"].toArray().isEmpty())
-      evidence = result["artifacts"].toArray().last().toObject()["path"].toString();
-    QString proof;
-    if (!evidence.isEmpty() && QFileInfo(attemptDirectory.filePath(evidence)).isFile()) {
-      const QString url =
-          base.relativeFilePath(attemptDirectory.filePath(evidence)).toHtmlEscaped();
-      proof = "<a href='" + url + "'><img loading='lazy' src='" + url + "' alt='Evidence'></a>";
-    }
-    html += "<tr><td>" + result["caseId"].toString().toHtmlEscaped() + "</td><td>" +
-            result["status"].toString().toHtmlEscaped() + "</td><td>" +
-            QString::number(result["attempt"].toInt()) + "</td><td>" +
-            result["failure"].toObject()["message"].toString().toHtmlEscaped() + proof +
-            "</td><td><a href='" + relative.toHtmlEscaped() + "'>JSON</a></td></tr>";
-  }
-  html += "</table>";
-  QSaveFile file(path);
-  const auto bytes = html.toUtf8();
-  if (!file.open(QIODevice::WriteOnly) || file.write(bytes) != bytes.size() || !file.commit())
-    throw Error(ExitInternal, "protocol", "Cannot write HTML report");
-}
-
-int runSuite(const RunOptions &options, std::atomic_bool &cancelled) {
+int runSuite(const RunOptions &options, std::atomic_bool &cancelled, QJsonObject *summaryOut) {
   const QStringList paths = CasePackage::discover(options.directory);
   if (qint64(paths.size()) * options.repeat > 10000)
     throw Error(ExitPackage, "package", "Suite exceeds 10000 scheduled cases");
@@ -317,8 +285,9 @@ int runSuite(const RunOptions &options, std::atomic_bool &cancelled) {
   ResultWriter writer(runId, {});
   QJsonArray results;
   int totalCode = 0;
-  bool healthy = true;
+  QSet<QString> unhealthyResources;
   std::unique_ptr<QLockFile> lease;
+  QString currentLease;
   QSet<QString> identities;
   struct LoadedCase {
     std::optional<CasePackage> package;
@@ -334,13 +303,21 @@ int runSuite(const RunOptions &options, std::atomic_bool &cancelled) {
       if (identities.contains(identity.toCaseFolded()))
         throw Error(ExitPackage, "package", "Duplicate case identity: " + identity);
       identities.insert(identity.toCaseFolded());
+      if (options.rerunFailed && !wasFailed(options.baseline, identity, options.targetId)) continue;
+      package = freezePackage(package, QDir(root).filePath("snapshots/" + identity),
+                              options.sourceOverride, options.image);
+      preflightCapabilities(package, !options.image.isEmpty());
+      if (options.image.isEmpty()) resourceLeasePath(package.config["source"].toObject());
       loaded.append({package, path, {}});
     } catch (const Error &error) {
       loaded.append({std::nullopt, path, {{"kind", error.kind}, {"message", error.message}}});
     }
   }
+  evaluateGates(options.gates, {}, 0);
+  QByteArray suiteControl;
   for (int round = 1; round <= options.repeat; ++round) {
     for (qsizetype caseIndex = 0; caseIndex < loaded.size(); ++caseIndex) {
+      if (options.readControl) pollRunControl(suiteControl, cancelled);
       const auto &item = loaded[caseIndex];
       if (!item.package) {
         const QString identity = QString(".invalid.package-%1").arg(caseIndex + 1);
@@ -349,6 +326,8 @@ int runSuite(const RunOptions &options, std::atomic_bool &cancelled) {
         auto result = ResultWriter(runId, attemptId).result(identity, 1, 4, item.failure, 0);
         result[Protocol::kResultDirectory] = directory;
         result["packagePath"] = item.path;
+        result["targetId"] = options.targetId;
+        result["round"] = round;
         results.append(result);
         ResultWriter::save(QDir(directory).filePath("result.json"), result);
         writer.event(Protocol::kAttempt, result);
@@ -358,41 +337,73 @@ int runSuite(const RunOptions &options, std::atomic_bool &cancelled) {
       const auto package = *item.package;
       const QString caseId = package.gameId + "." + package.id;
       const QString sourceType = package.config["source"].toObject()["type"].toString();
-      // ADB/VM 不占用 Windows 桌面，不参与桌面互斥；但失败恢复语义与真实窗口一致。
-      const bool desktop = options.image.isEmpty() && sourceType == "window";
+      // 各物理目标独立健康状态；同一桌面的窗口共享资源身份。
       const bool live = options.image.isEmpty() &&
                         (sourceType == "window" || sourceType == "adb" || sourceType == "vm");
-      if (desktop && !lease) {
-        lease = std::make_unique<QLockFile>(leasePath());
+      const QString lockPath = options.image.isEmpty()
+                                   ? resourceLeasePath(package.config["source"].toObject())
+                                   : QString();
+      bool leaseAvailable = true;
+      bool healthy = !unhealthyResources.contains(lockPath);
+      if (!cancelled && !package.manifest["skip"].toBool() && !lockPath.isEmpty() &&
+          (!lease || currentLease != lockPath)) {
+        lease.reset();
+        currentLease = lockPath;
+        lease = std::make_unique<QLockFile>(lockPath);
         lease->setStaleLockTime(0);
-        if (!lease->tryLock()) throw Error(ExitEnvironment, "environment", "Another runner owns this desktop");
+        if (!lease->tryLock()) {
+          leaseAvailable = false;
+          lease.reset();
+          currentLease.clear();
+        }
       }
       const int retries = package.manifest["retry"].toObject()["count"].toInt(0);
       for (int number = 1; number <= retries + 1; ++number) {
         const QString attemptId = QString("%1-r%2-a%3").arg(caseId).arg(round).arg(number);
         const QString directory = QDir(root).filePath(caseId + "/" + attemptId);
         QJsonObject result;
-        if (cancelled || !healthy || package.manifest["skip"].toBool()) {
+        if (!leaseAvailable) {
+          result =
+              ResultWriter(runId, attemptId)
+                  .result(caseId, number, ExitEnvironment,
+                          {{"kind", "environment"}, {"message", "Another runner owns this device"}},
+                          0);
+        } else if (cancelled || !healthy || package.manifest["skip"].toBool()) {
           const int code = cancelled ? 7 : 0;
           result = ResultWriter(runId, attemptId).result(caseId, number, code, {}, 0);
           if (!cancelled) result["status"] = "skipped";
-          result["reason"] = !healthy ? "desktop_unhealthy" : "declared_skip";
+          result["reason"] =
+              cancelled ? "cancelled" : (!healthy ? "target_unhealthy" : "declared_skip");
           result[Protocol::kResultDirectory] = directory;
           ResultWriter::save(QDir(directory).filePath("result.json"), result);
         } else
           result = attempt(options, package, runId, attemptId, number, directory, false, cancelled);
-        results.append(result);
+        result["targetId"] = options.targetId;
+        result["round"] = round;
+        result["snapshotId"] = package.snapshotId;
+        result[Protocol::kResultDirectory] = directory;
         const int code = result["exitCode"].toInt();
         totalCode = aggregateCode(totalCode, code);
-        if (live && code != 0 && !result["baselineRestored"].toBool()) {
+        if (leaseAvailable && live && code != 0 && !result["baselineRestored"].toBool()) {
           if (!cancelled && package.manifest.contains("recovery")) {
             const auto recoveryResult = attempt(options, package, runId, attemptId + "-recovery", 1,
                                                 directory + "/recovery", true, cancelled);
+            result["recovery"] = QJsonObject{{"status", recoveryResult["status"]},
+                                             {"failure", recoveryResult["failure"]},
+                                             {"resultDirectory", directory + "/recovery"},
+                                             {"attemptId", attemptId + "-recovery"}};
             healthy = recoveryResult["exitCode"].toInt() == 0;
             if (!healthy) totalCode = aggregateCode(totalCode, 6);
           } else
             healthy = false;
         }
+        ResultWriter::save(QDir(directory).filePath("result.json"), result);
+        writer.event(Protocol::kAttempt, result);
+        results.append(result);
+        if (!healthy)
+          unhealthyResources.insert(lockPath);
+        else
+          unhealthyResources.remove(lockPath);
         const auto reasons = package.manifest["retry"].toObject()["reasons"].toArray();
         if (code == 0 || cancelled || !healthy ||
             !reasons.contains(result["failure"].toObject()["kind"]))
@@ -457,13 +468,23 @@ int runSuite(const RunOptions &options, std::atomic_bool &cancelled) {
                       {"slowestSteps", slowSteps},
                       {"counts", counts},
                       {"stdout", consoleOutputStatistics()}};
+  const auto gates = evaluateGates(options.gates, results, int(loaded.size()) * options.repeat);
+  if (!gates["passed"].toBool()) totalCode = aggregateCode(totalCode, ExitAssertion);
+  summary["gates"] = gates;
+  summary["gatePolicy"] = options.gates;
+  summary["runOptions"] = describeRunOptions(options);
+  summary["exitCode"] = totalCode;
+  summary["status"] = statusFor(totalCode);
+  if (!options.baseline.isEmpty()) summary["comparison"] = compareRuns(options.baseline, results);
+  if (summaryOut) *summaryOut = summary;
   ResultWriter::save(QDir(root).filePath("summary.json"), summary);
-  htmlReport(QDir(root).filePath("report.html"), results, totalCode);
-  writer.event(Protocol::kSummary, {{"exitCode", totalCode},
-                           {"status", statusFor(totalCode)},
-                           {"attemptCount", results.size()},
-                           {Protocol::kResultDirectory, root},
-                           {"summaryPath", QDir(root).filePath("summary.json")}});
+  writeRunHtml(QDir(root).filePath("report.html"), summary);
+  if (options.emitSummary)
+    writer.event(Protocol::kSummary, {{"exitCode", totalCode},
+                                      {"status", statusFor(totalCode)},
+                                      {"attemptCount", results.size()},
+                                      {Protocol::kResultDirectory, root},
+                                      {"summaryPath", QDir(root).filePath("summary.json")}});
   return totalCode;
 }
 }  // namespace GameTest

@@ -19,6 +19,7 @@ PARSER = argparse.ArgumentParser()
 PARSER.add_argument("--runner", required=True)
 PARSER.add_argument("--vision", action="store_true")
 PARSER.add_argument("--gpu-device", type=int, default=None)
+PARSER.add_argument("--backend-fixture")
 OPTIONS, REST = PARSER.parse_known_args()
 RUNNER = str(Path(OPTIONS.runner).resolve())
 
@@ -79,6 +80,221 @@ class RunnerTests(unittest.TestCase):
         stored = json.loads((Path(summary["resultDirectory"]) / "summary.json").read_text("utf-8"))
         self.assertEqual(stored["exitCode"], code)
         return stored
+
+    def test_multi_isolates_timeout_and_records_pending_cancellations(self):
+        """Queued targets still receive one durable terminal per round after cancellation."""
+        path = self.package('call("game","sleep",{ms:5000});',
+                            timeouts=dict(startup=5000, entry=150, attempt=1000, cancelGrace=50))
+        targets = self.root / "targets.json"
+        write_json(targets, dict(concurrency=2, targets=[dict(id=f"lane-{i}", type="none") for i in range(3)]))
+        report = self.run_case(path, 3, ("--multi", "--targets", str(targets), "--repeat", "2"))
+        self.assertEqual(report["executionMode"], "isolated_workers")
+        self.assertEqual(len(report["attempts"]), 6)
+        self.assertTrue(report["gates"]["passed"])
+        self.assertTrue(all(item["status"] == "timeout" for item in report["attempts"]))
+        from html.parser import HTMLParser
+        from urllib.parse import unquote
+        class Links(HTMLParser):
+            def __init__(self):
+                super().__init__()
+                self.targets = []
+            def handle_starttag(self, tag, attrs):
+                self.targets.extend(value for key, value in attrs if key == "href")
+        html = (Path(report["resultDirectory"]) / "report.html").read_text("utf-8")
+        parser = Links()
+        parser.feed(html)
+        self.assertEqual(len([target for target in parser.targets if target.endswith("result.json")]), 6)
+        self.assertIn("lane-2", html)
+        for target in parser.targets:
+            self.assertTrue((Path(report["resultDirectory"]) / unquote(target)).is_file(), target)
+        process = subprocess.Popen([RUNNER, "--run", str(path), "--multi", "--targets", str(targets),
+                                    "--repeat", "3", "--output", str(self.root / "cancelled")],
+                                   stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        output, errors = process.communicate(b'{"type":"cancel"}\n', timeout=20)
+        self.assertEqual(process.returncode, 7, output + errors)
+        event = [json.loads(line) for line in output.splitlines() if json.loads(line)["type"] == "summary"][0]
+        summary = json.loads((Path(event["resultDirectory"]) / "summary.json").read_text("utf-8"))
+        self.assertEqual(len(summary["attempts"]), 9)
+        self.assertTrue(all(item["status"] == "cancelled" for item in summary["attempts"]))
+
+    def test_snapshot_freezes_external_import_and_rejects_tampering(self):
+        """External static imports survive deletion of their original source."""
+        shared = self.root / "shared.ac"
+        shared.write_text('export function value():Number { return 17; }', "utf-8")
+        path = self.package('import { value } from "../shared.ac";\ncall("game","assert",{condition:value()==17});')
+        report = self.run_case(path)
+        snapshot = next((Path(report["resultDirectory"]) / "snapshots").iterdir())
+        manifest = json.loads((snapshot / "run-snapshot.json").read_text("utf-8"))
+        self.assertEqual(report["attempts"][0]["snapshotId"], manifest["id"])
+        shared.unlink()
+        replay = self.run_case(snapshot)
+        self.assertEqual(replay["attempts"][0]["snapshotId"], manifest["id"])
+        (snapshot / "main.ac").write_text('call("game","echo",{});', "utf-8")
+        changed = self.run_case(snapshot, 4)
+        self.assertIn("changed", changed["attempts"][0]["failure"]["message"])
+
+    def test_gate_coverage_rerun_and_comparison(self):
+        """Declared skips cannot satisfy a required release case; reruns select failures only."""
+        suite = self.root / "suite"
+        suite.mkdir()
+        failed = self.package('call("game","assert",{condition:false});', "failed")
+        passed = self.package('call("game","echo",{});', "passed")
+        failed.rename(suite / failed.name)
+        passed.rename(suite / passed.name)
+        first = self.run_case(suite, 1)
+        baseline = Path(first["resultDirectory"]) / "summary.json"
+        (suite / "failed.gcase" / "main.ac").write_text('call("game","echo",{});', "utf-8")
+        rerun = self.run_case(suite, extra=("--rerun-failed", str(baseline)))
+        self.assertEqual([item["caseId"] for item in rerun["attempts"]], ["demo.failed"])
+        self.assertEqual(rerun["comparison"]["changes"][0]["after"], "passed")
+        skipped = self.package('call("game","echo",{});', "skipped", skip=True)
+        policy = self.root / "gates.json"
+        write_json(policy, dict(minExecuted=1, maxSkipRatio=0, requiredCases=["demo.skipped"]))
+        report = self.run_case(skipped, 1, ("--gates", str(policy)))
+        self.assertFalse(report["gates"]["passed"])
+        self.assertEqual(report["gates"]["executed"], 0)
+
+    def test_capability_preflight_prevents_device_access(self):
+        """An unsupported held-key requirement fails before invoking ADB capture."""
+        path = self.package('call("game","keyDown",{code:"A"});', requiredCapabilities=["key.hold"])
+        write_json(path / "case.json", dict(source=dict(type="adb", adb=dict(serial="unused", path="not-a-program"))))
+        report = self.run_case(path, 4)
+        self.assertIn("key.hold", report["attempts"][0]["failure"]["message"])
+        info = json.loads(subprocess.check_output([RUNNER, "--list-capabilities", "--json"]))
+        self.assertIn("waitForDetection", [item["name"] for item in info["api"]])
+
+    def test_multi_rejects_windows_target_aliases(self):
+        """Target IDs obey the same Windows storage rules as case result identities."""
+        path = self.package('call("game","echo",{});')
+        targets = self.root / "targets.json"
+        for identity in ("CON", "con.log", "x.", "LPT1"):
+            write_json(targets, dict(targets=[dict(id=identity, type="none")]))
+            process = subprocess.run([RUNNER, "--run", str(path), "--multi", "--targets", str(targets),
+                                      "--output", str(self.root / "results")], capture_output=True, timeout=10)
+            self.assertEqual(process.returncode, 4, process.stdout + process.stderr)
+            self.assertIn(b"Invalid target id", process.stdout)
+
+    def test_assertion_keeps_import_callsite_after_catch(self):
+        """Sticky assertions capture the actual call, even if caught and followed by other errors."""
+        path = self.package('import { verify } from "lib.ac";\ntry { verify(); } catch(e) {}\ntry { throw "later"; } catch(e) {}')
+        (path / "lib.ac").write_text('export function verify():Number {\ncall("game","assert",{condition:false, message:"original"});\nreturn 0;\n}', "utf-8")
+        for extra in ((), ("--vm",)):
+            report = self.run_case(path, 1, extra)
+            failure = report["attempts"][0]["failure"]
+            self.assertEqual(failure["line"], 2)
+            self.assertEqual(Path(failure["file"]), path / "lib.ac")
+            self.assertTrue(Path(failure["snapshotFile"]).is_file())
+
+    @unittest.skipUnless(OPTIONS.vision, "Requires vision build")
+    def test_state_waits_stability_and_disappearance(self):
+        """Waits return explicit match/timeout fields and preserve filtered observations."""
+        library = (Path(__file__).resolve().parents[1] / "script/lib/game_state.ac").as_posix()
+        path = self.package('import { ensurePanelOpen } from "' + library + '";\n' + '''
+let prepared:Object=ensurePanelOpen("target","B",1000);
+call("game","assert",{condition:prepared.found});
+let shown:Object=call("game","waitFor",{name:"target",timeoutMs:1000,intervalMs:5,stableFrames:3});
+call("game","assert",{condition:shown.matched && shown.stableFrames==3});
+let gone:Object=call("game","waitFor",{name:"target",timeoutMs:40,intervalMs:5,state:"absent"});
+call("game","assert",{condition:!gone.matched && gone.timedOut});
+''')
+        write_bmp(path / "scene.bmp")
+        write_bmp(path / "target.bmp", crop=(11, 9, 9, 7))
+        write_json(path / "case.json", dict(source=dict(type="image", path="scene.bmp"),
+                   templates=dict(target=dict(path="target.bmp", threshold=.99))))
+        self.run_case(path)
+
+    @unittest.skipUnless(OPTIONS.backend_fixture, "Requires fake external backend executable")
+    def test_adb_runtime_semantics_and_cross_runner_lease(self):
+        """Fake command processes exercise real capture/input adapters and resource exclusion."""
+        fixture = str(Path(OPTIONS.backend_fixture).resolve())
+        path = self.package('call("game","keyDown",{code:"A"});')
+        source = dict(type="adb", adb=dict(path=fixture, serial="shared-" + self.root.name))
+        write_json(path / "case.json", dict(source=source))
+        report = self.run_case(path, 2, ("--allow-input",))
+        self.assertIn("key.hold", report["attempts"][0]["failure"]["message"])
+        (path / "main.ac").write_text('call("game","key",{code:"A",holdMs:500});', "utf-8")
+        report = self.run_case(path, 2, ("--allow-input",))
+        self.assertIn("cannot hold", report["attempts"][0]["failure"]["message"])
+        (path / "main.ac").write_text('call("game","key",{code:"A"}); call("game","click",{x:3,y:4});', "utf-8")
+        self.run_case(path, extra=("--allow-input",))
+        (path / "main.ac").write_text('call("game","sleep",{ms:2000});', "utf-8")
+        first = subprocess.Popen([RUNNER, "--run", str(path), "--output", str(self.root / "owner")],
+                                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        started = json.loads(first.stdout.readline())
+        self.assertEqual(started["type"], "workerStarted")
+        try:
+            conflict = self.run_case(path, 5)
+            self.assertIn("owns this device", conflict["attempts"][0]["failure"]["message"])
+        finally:
+            first.communicate(b'{"type":"cancel"}\n', timeout=15)
+        self.assertEqual(first.returncode, 7)
+        (path / "main.ac").write_text('call("game","echo",{});', "utf-8")
+        self.run_case(path)
+
+    @unittest.skipUnless(OPTIONS.backend_fixture, "Requires fake external backend executable")
+    def test_multi_recovery_keeps_each_target_healthy(self):
+        """Recovery uses a new worker; subsequent rounds run on each independent target."""
+        path = self.package('call("game","assert",{condition:false});', recovery="recover.ac")
+        (path / "recover.ac").write_text('call("game","assert",{condition:true});', "utf-8")
+        targets = self.root / "targets.json"
+        write_json(targets, dict(concurrency=2, targets=[dict(id=f"lane-{i}", type="adb", adb=dict(
+            path=str(Path(OPTIONS.backend_fixture).resolve()), serial=f"{self.root.name}-device-{i}")) for i in range(2)]))
+        report = self.run_case(path, 1, ("--multi", "--targets", str(targets), "--repeat", "2"))
+        self.assertEqual(len(report["attempts"]), 4)
+        self.assertTrue(all(item["status"] == "failed" for item in report["attempts"]))
+        for item in report["attempts"]:
+            recovered = json.loads((Path(item["resultDirectory"]) / "recovery/result.json").read_text("utf-8"))
+            self.assertEqual(recovered["exitCode"], 0)
+
+    def test_control_pipe_disconnect_cancels_pending_cases(self):
+        """Losing the GUI control pipe is a cancellation, including not-yet-started cases."""
+        path = self.package('call("game","sleep",{ms:5000});')
+        process = subprocess.Popen([RUNNER, "--run", str(path), "--repeat", "2", "--output", str(self.root / "lost")],
+                                   stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        started = json.loads(process.stdout.readline())
+        self.assertEqual(started["type"], "workerStarted")
+        output, errors = process.communicate(timeout=15)
+        self.assertEqual(process.returncode, 7, output + errors)
+        event = [json.loads(line) for line in output.splitlines() if json.loads(line)["type"] == "summary"][0]
+        report = json.loads(Path(event["summaryPath"]).read_text("utf-8"))
+        self.assertEqual(len(report["attempts"]), 2)
+        self.assertTrue(all(item["status"] == "cancelled" for item in report["attempts"]))
+
+    @unittest.skipUnless(OPTIONS.backend_fixture, "Requires fake external backend executable")
+    def test_vm_worker_crash_releases_held_key_through_parent(self):
+        """A fake VBox process records the key-up sent by the supervisor after worker death."""
+        path = self.package('call("game","keyDown",{code:"A"}); call("game","sleep",{ms:5000});')
+        write_json(path / "case.json", dict(source=dict(type="vm", vm=dict(provider="virtualbox",
+            path=str(Path(OPTIONS.backend_fixture).resolve()), name="vm-" + self.root.name, timeoutMs=1000))))
+        log = self.root / "vm-log"
+        environment = os.environ.copy()
+        environment["GAME_BACKEND_FIXTURE_LOG"] = str(log)
+        process = subprocess.Popen([RUNNER, "--run", str(path), "--allow-input", "--output", str(self.root / "results")],
+                                   env=environment, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        started = json.loads(process.stdout.readline())
+        self.assertEqual(started["type"], "workerStarted")
+        commands = []
+        try:
+            deadline = time.monotonic() + 8
+            while time.monotonic() < deadline:
+                try:
+                    commands = [json.loads(line) for line in (log / "commands.jsonl").read_text("utf-8").splitlines()]
+                except (FileNotFoundError, json.JSONDecodeError):
+                    commands = []
+                if any("keyboardputscancode" in command for command in commands):
+                    break
+                time.sleep(.01)
+            self.assertTrue(any("keyboardputscancode" in command for command in commands))
+            os.kill(started["pid"], 9)
+            process.wait(timeout=15)
+        finally:
+            if process.poll() is None:
+                process.communicate(b'{"type":"cancel"}\n', timeout=15)
+        output, errors = process.communicate(timeout=5)
+        self.assertEqual(process.returncode, 6, output + errors)
+        commands = [json.loads(line) for line in (log / "commands.jsonl").read_text("utf-8").splitlines()]
+        keys = [command for command in commands if "keyboardputscancode" in command]
+        self.assertTrue(any(int(command[-1], 16) & 0x80 for command in keys), keys)
 
     def test_finally_preserves_pending_control_and_error(self):
         """Finally runs across return, break, continue and nested function failures."""
@@ -485,7 +701,17 @@ call("game","assert",{condition:count==12112});
         write_json(package / "case.json", dict(source=dict(type="image", path="scene.bmp"),
             detector=dict(model="detector", ep="directml" if OPTIONS.gpu_device is not None else "cpu",
                           deviceId=OPTIONS.gpu_device or 0, conf=.5)))
-        self.run_case(package, extra=("--models-root", str(models)))
+        with (package / "main.ac").open("a", encoding="utf-8") as script:
+            script.write('\nlet stable=call("game","waitForDetection",{classes:["unit"],timeoutMs:1000,stableFrames:2,intervalMs:5});'
+                         'call("game","assert",{condition:stable.matched && stable.items.length==1});')
+        first_run = self.run_case(package, extra=("--models-root", str(models)))
+        frozen = Path(first_run["resultDirectory"]) / "snapshots" / ("demo.model_" + output_format)
+        meta_path = model_dir / "meta.json"
+        original_meta = meta_path.read_bytes()
+        meta_path.write_bytes(original_meta + b" ")
+        changed = self.run_case(frozen, 4, extra=("--models-root", str(models)))
+        self.assertIn("External model changed", changed["attempts"][0]["failure"]["message"])
+        meta_path.write_bytes(original_meta)
         import sys
         from types import SimpleNamespace
         sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))

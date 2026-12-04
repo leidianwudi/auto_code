@@ -5,6 +5,7 @@
 
 #include <limits>
 
+#include "game_automation/capability/util/com_apartment.h"
 #include "game_automation/runner/game_types.h"
 
 namespace GameTest {
@@ -52,6 +53,7 @@ Frame decodeFrame(IWICImagingFactory *factory, IWICBitmapDecoder *decoder, int c
 }  // namespace
 
 Frame decodeImageFile(const QString &path) {
+  ComApartment apartment;
   const auto factory = createFactory(ExitPackage);
   ComPtr<IWICBitmapDecoder> decoder;
   check(factory->CreateDecoderFromFilename(reinterpret_cast<LPCWSTR>(path.utf16()), nullptr,
@@ -61,14 +63,15 @@ Frame decodeImageFile(const QString &path) {
 }
 
 Frame decodeImageBytes(const QByteArray &bytes, const QString &stage) {
+  ComApartment apartment;
   if (bytes.isEmpty()) throw Error(ExitEnvironment, "environment", stage + " is empty");
   if (quint64(bytes.size()) > std::numeric_limits<UINT>::max())
     throw Error(ExitEnvironment, "environment", stage + " exceeds 4 GiB");
   const auto factory = createFactory(ExitEnvironment);
   ComPtr<IWICStream> stream;
   check(factory->CreateStream(&stream), "WIC stream", ExitEnvironment);
-  check(stream->InitializeFromMemory(reinterpret_cast<BYTE *>(const_cast<char *>(bytes.constData())),
-                                     UINT(bytes.size())),
+  check(stream->InitializeFromMemory(
+            reinterpret_cast<BYTE *>(const_cast<char *>(bytes.constData())), UINT(bytes.size())),
         "WIC memory stream", ExitEnvironment);
   ComPtr<IWICBitmapDecoder> decoder;
   check(factory->CreateDecoderFromStream(stream.Get(), nullptr, WICDecodeMetadataCacheOnLoad,
@@ -78,6 +81,7 @@ Frame decodeImageBytes(const QByteArray &bytes, const QString &stage) {
 }
 
 void encodeImagePng(const Frame &frame, const QString &path) {
+  ComApartment apartment;
   const auto factory = createFactory(ExitInternal);
   ComPtr<IWICStream> stream;
   check(factory->CreateStream(&stream), "WIC stream", ExitInternal);

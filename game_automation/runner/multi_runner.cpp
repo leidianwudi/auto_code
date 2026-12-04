@@ -6,26 +6,22 @@
 #include <QJsonArray>
 #include <QRegularExpression>
 #include <QSet>
+#include <QThread>
 #include <QUuid>
 #include <algorithm>
 #include <mutex>
 #include <thread>
 #include <vector>
 
-#include "case_executor.h"
 #include "case_package.h"
 #include "console_output.h"
 #include "game_automation/capability/vm/vm_config.h"
 #include "game_automation/common/json_io.h"
+#include "game_automation/common/storage_identity.h"
 #include "game_types.h"
 #include "protocol_keys.h"
 #include "result_writer.h"
-#include "src/engine/function/fun_mgr.h"
-
-#ifdef GAME_WITH_VISION
-#include "game_automation/capability/detect/detector_onnx.h"
-#include "game_automation/capability/game_context.h"
-#endif
+#include "run_support.h"
 
 namespace GameTest {
 namespace {
@@ -39,7 +35,7 @@ QString targetId(const QJsonObject &object, qsizetype index) {
   QString id = object["id"].toString().trimmed();
   if (id.isEmpty()) id = QString("target-%1").arg(index + 1);
   static const QRegularExpression safe("^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$");
-  if (!safe.match(id).hasMatch())
+  if (!safe.match(id).hasMatch() || !validStorageComponent(id))
     throw Error(ExitPackage, "package", "Invalid target id: " + id);
   return id;
 }
@@ -82,7 +78,7 @@ int runMulti(const RunOptions &options, std::atomic_bool &cancelled) {
   const auto array = document["targets"].toArray();
   if (array.isEmpty())
     throw Error(ExitPackage, "package", "targets file requires a nonempty targets array");
-  int concurrency = array.size();
+  int concurrency = int(std::min<qsizetype>(array.size(), 64));
   if (document.contains("concurrency")) {
     const auto value = document["concurrency"];
     if (!value.isDouble() || value.toInt() < 1 || value.toInt() > 64 ||
@@ -105,7 +101,8 @@ int runMulti(const RunOptions &options, std::atomic_bool &cancelled) {
     target.source = object;
     target.source.remove("id");
     validateTarget(target.source, target.id);
-    target.identity = targetIdentity(target.source, target.id);
+    target.identity = target.source["type"] == "none" ? targetIdentity(target.source, target.id)
+                                                      : resourceLeasePath(target.source);
     if (identities.contains(target.identity.toCaseFolded()))
       throw Error(ExitPackage, "package", "Duplicate multi target: " + target.id);
     identities.insert(target.identity.toCaseFolded());
@@ -122,126 +119,92 @@ int runMulti(const RunOptions &options, std::atomic_bool &cancelled) {
   const QString runId = QDateTime::currentDateTimeUtc().toString("yyyyMMddTHHmmsszzz") + "-" +
                         QUuid::createUuid().toString(QUuid::Id128).left(8);
   const QString root = QDir(options.output).absoluteFilePath(runId);
+  package = freezePackage(package, QDir(root).filePath("snapshot"));
+  evaluateGates(options.gates, {}, 0);
   ResultWriter writer(runId, {});
-
-#ifdef GAME_WITH_VISION
-  std::shared_ptr<DetectorOnnx> sharedDetector;
-  if (!package.config.value("detector").toObject().isEmpty()) {
-    auto detectorPackage = package;
-    const auto live = std::find_if(targets.begin(), targets.end(), [](const Target &target) {
-      return target.source["type"].toString() != "none";
-    });
-    detectorPackage.config["source"] =
-        live != targets.end() ? live->source : targets.front().source;
-    sharedDetector = std::make_shared<DetectorOnnx>(detectorPackage);
-    // 以标定尺寸的黑帧预热一次，所有 lane 复用同一会话时不再单独 warmup。
-    const auto calibration = package.config.value("calibration").toObject();
-    const int width = calibration["width"].toInt();
-    const int height = calibration["height"].toInt();
-    if (width > 0 && height > 0) {
-      Frame warm;
-      warm.width = width;
-      warm.height = height;
-      warm.bgra = QByteArray(qsizetype(width) * height * 4, '\0');
-      sharedDetector->run(warm, {});
-    }
-  }
-#endif
-
-  std::mutex resultMutex;
-  QJsonArray results;
-  auto appendResult = [&](const QJsonObject &result) {
-    std::lock_guard lock(resultMutex);
-    results.append(result);
-  };
-
-  for (int round = 1; round <= options.repeat && !cancelled; ++round) {
-    std::atomic<size_t> next{0};
-    auto runLane = [&](size_t index) {
-      const auto &target = targets[index];
-      auto lanePackage = package;
-      lanePackage.config["source"] = target.source;
-      if (cancelled || lanePackage.manifest["skip"].toBool()) {
-        const QString attemptId = QString("%1-%2-r%3-a1").arg(caseId, target.id).arg(round);
-        const QString directory =
-            QDir(root).filePath(caseId + "/" + target.id + "/" + QString("r%1-a1").arg(round));
-        auto result = ResultWriter(runId, attemptId).result(caseId, 1, cancelled ? 7 : 0, {}, 0);
-        if (!cancelled) {
-          result["status"] = "skipped";
-          result["reason"] = "declared_skip";
-        }
-        result[Protocol::kResultDirectory] = directory;
-        ResultWriter::save(QDir(directory).filePath("result.json"), result);
-        writer.event(Protocol::kAttempt, result);
-        appendResult(result);
-        return;
-      }
-      const int retries = lanePackage.manifest["retry"].toObject()["count"].toInt(0);
-      const auto reasons = lanePackage.manifest["retry"].toObject()["reasons"].toArray();
-      for (int number = 1; number <= retries + 1 && !cancelled; ++number) {
-        const QString attemptId =
-            QString("%1-%2-r%3-a%4").arg(caseId, target.id).arg(round).arg(number);
-        const QString directory = QDir(root).filePath(
-            caseId + "/" + target.id + "/" + QString("r%1-a%2").arg(round).arg(number));
-        QDir().mkpath(directory);
-        LaneOptions lane;
-        lane.package = lanePackage;
-        lane.output = directory;
-        lane.runId = runId;
-        lane.attemptId = attemptId;
-        lane.attempt = number;
-        lane.allowInput = options.allowInput;
-        lane.useVm = options.useVm;
-#ifdef GAME_WITH_VISION
-        if (sharedDetector)
-          lane.configure = [sharedDetector](GameContext &context) {
-            context.setSharedDetector(sharedDetector);
-          };
-#endif
-        QJsonObject result;
+  std::vector<QJsonObject> summaries(targets.size());
+  std::atomic<size_t> next{0};
+  std::atomic_int finished{0};
+  const int workers = std::min<int>(concurrency, int(targets.size()));
+  std::vector<std::thread> threads;
+  // 每路复用串行看护：独立 worker、Job、阶段预算、恢复和重试，原生阻塞不会卡住线程回收。
+  for (int thread = 0; thread < workers; ++thread)
+    threads.emplace_back([&] {
+      for (;;) {
+        const size_t index = next.fetch_add(1);
+        if (index >= targets.size()) break;
+        const auto &target = targets[index];
+        RunOptions lane = options;
+        lane.directory = package.root;
+        lane.output = QDir(root).filePath("lanes/" + target.id);
+        lane.targetId = target.id;
+        lane.sourceOverride = target.source;
+        lane.readControl = false;
+        lane.emitSummary = false;
+        lane.gates = {};
         try {
-          result = executeLane(lane, cancelled);
+          runSuite(lane, cancelled, &summaries[index]);
         } catch (const std::exception &exception) {
-          result = ResultWriter(runId, attemptId)
-                       .result(caseId, number, 6,
-                               {{"kind", "capability"},
-                                {"message", QString::fromUtf8(exception.what())}},
-                               0);
-          ResultWriter::save(QDir(directory).filePath("result.json"), result);
-          ResultWriter(runId, attemptId).event("result", result);
+          QJsonArray attempts;
+          int code = ExitInternal;
+          QString kind = "capability";
+          QString message = QString::fromUtf8(exception.what());
+          if (const auto *error = dynamic_cast<const Error *>(&exception)) {
+            code = error->code;
+            kind = error->kind;
+            message = error->message;
+          }
+          for (int round = 1; round <= options.repeat; ++round) {
+            const QString attemptId = target.id + QString("-r%1-a1").arg(round);
+            const QString directory = QDir(root).filePath("errors/" + attemptId);
+            auto result = ResultWriter(runId, attemptId)
+                              .result(caseId, 1, cancelled ? ExitCancelled : code,
+                                      {{"kind", kind}, {"message", message}}, 0);
+            result["targetId"] = target.id;
+            result["round"] = round;
+            result["snapshotId"] = package.snapshotId;
+            result[Protocol::kResultDirectory] = directory;
+            ResultWriter::save(QDir(directory).filePath("result.json"), result);
+            writer.event(Protocol::kAttempt, result);
+            attempts.append(result);
+          }
+          summaries[index] = QJsonObject{{"attempts", attempts}, {"exitCode", code}};
         }
-        result[Protocol::kResultDirectory] = directory;
-        writer.event(Protocol::kAttempt, result);
-        appendResult(result);
-        if (result["exitCode"].toInt() == 0) break;
-        if (!reasons.contains(result["failure"].toObject()["kind"])) break;
       }
-    };
-    const int workers = std::min<int>(concurrency, int(targets.size()));
-    std::vector<std::thread> threads;
-    threads.reserve(size_t(workers));
-    for (int index = 0; index < workers; ++index)
-      threads.emplace_back([&] {
-        for (;;) {
-          const size_t index = next.fetch_add(1);
-          if (index >= targets.size() || cancelled) break;
-          runLane(index);
-        }
-      });
-    for (auto &thread : threads) thread.join();
+      ++finished;
+    });
+  QByteArray control;
+  while (finished.load() < workers) {
+    pollRunControl(control, cancelled);
+    QThread::msleep(10);
   }
-
-  int totalCode = 0;
+  for (auto &thread : threads) thread.join();
+  QJsonArray results, targetIds, flaky, slowSteps;
   QJsonObject counts;
-  for (const auto &value : results) {
-    const auto result = value.toObject();
-    totalCode = aggregateCode(totalCode, result["exitCode"].toInt());
-    const QString status = result["status"].toString();
-    counts[status] = counts[status].toInt() + 1;
+  int totalCode = 0;
+  int scheduled = 0;
+  for (size_t index = 0; index < summaries.size(); ++index) {
+    targetIds.append(targets[index].id);
+    const auto &summary = summaries[index];
+    for (const auto &value : summary["attempts"].toArray()) {
+      results.append(value);
+      const QString status = value.toObject()["status"].toString();
+      counts[status] = counts[status].toInt() + 1;
+    }
+    for (const auto &value : summary["flakyCases"].toArray())
+      flaky.append(targets[index].id + "/" + value.toString());
+    for (const auto &value : summary["slowestSteps"].toArray()) {
+      auto step = value.toObject();
+      step["targetId"] = targets[index].id;
+      slowSteps.append(step);
+    }
+    totalCode = aggregateCode(totalCode, summary["exitCode"].toInt());
+    if (!options.rerunFailed || wasFailed(options.baseline, caseId, targets[index].id))
+      scheduled += options.repeat;
   }
-  if (cancelled) totalCode = aggregateCode(totalCode, 7);
-  QJsonArray targetIds;
-  for (const auto &target : targets) targetIds.append(target.id);
+  const auto gates = evaluateGates(options.gates, results, scheduled);
+  if (!gates["passed"].toBool()) totalCode = aggregateCode(totalCode, ExitAssertion);
+  if (cancelled) totalCode = aggregateCode(totalCode, ExitCancelled);
   QJsonObject summary{{"resultSchemaVersion", kResultVersion},
                       {"runId", runId},
                       {"exitCode", totalCode},
@@ -249,16 +212,23 @@ int runMulti(const RunOptions &options, std::atomic_bool &cancelled) {
                       {"attempts", results},
                       {Protocol::kResultDirectory, root},
                       {"counts", counts},
-                      {"concurrency", concurrency},
+                      {"concurrency", workers},
                       {"targets", targetIds},
+                      {"executionMode", "isolated_workers"},
+                      {"gates", gates},
+                      {"flakyCases", flaky},
+                      {"slowestSteps", slowSteps},
                       {"stdout", consoleOutputStatistics()}};
+  summary["gatePolicy"] = options.gates;
+  summary["runOptions"] = describeRunOptions(options);
+  if (!options.baseline.isEmpty()) summary["comparison"] = compareRuns(options.baseline, results);
   ResultWriter::save(QDir(root).filePath("summary.json"), summary);
+  writeRunHtml(QDir(root).filePath("report.html"), summary);
   writer.event(Protocol::kSummary, {{"exitCode", totalCode},
                                     {"status", statusFor(totalCode)},
                                     {"attemptCount", results.size()},
                                     {Protocol::kResultDirectory, root},
                                     {"summaryPath", QDir(root).filePath("summary.json")}});
-  FunMgr::cleanup();
   return totalCode;
 }
 }  // namespace GameTest
