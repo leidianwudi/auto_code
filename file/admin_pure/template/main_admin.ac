@@ -119,10 +119,45 @@ export function deriveDateFormat(mysqlType: String): String {
 ///                .jsonvue 高级页引用 .jsonupload，标准页回退 URL 手输）
 ///     select/upload → 降级 text 并 printLog 提示（引用型数据需配 .jsonvue
 ///                高级页引用 .jsonsource/.jsonupload 才有下拉/上传，双轨兜底）
-/// @brief 标签颜色轮转（表内枚举合成 tagItems 时按选项序号取色）
+/// @brief 标签颜色：通过/开启等正向状态绿色、失败/禁用红色、拒绝/关闭灰色、
+///        待处理/异常黄色、进行中蓝色；未命中语义时按选项序号轮转。
 /// @param idx 选项序号（0 起）
+/// @param item 枚举项（label 用于语义判断）
 /// @return ElTag 颜色名（与 index.tpl 的标签渲染约定一致）
-export function tagColorOf(idx: Number): String {
+export function tagColorOf(idx: Number, item?: Object): String {
+  let label: String = "";
+  if (item != null && item["label"] != null) { label = item["label"]; }
+  if (label == "审核通过" || label == "通过" || label == "已通过" ||
+      label == "启用" || label == "开启" || label == "正常" ||
+      label == "成功" || label == "已完成" || label == "已实名" ||
+      label == "已付款" || label == "已结算" || label == "已反馈" ||
+      label == "展示" || label == "是") {
+    return "success";
+  }
+  if (label == "审核失败" || label == "执行失败" || label == "失败" ||
+      label == "已禁用" || label == "已冻结" || label == "禁用" || label == "冻结") {
+    return "danger";
+  }
+  if (label == "审核拒绝" || label == "已拒绝" || label == "拒绝" ||
+      label == "已驳回" || label == "已撤销" || label == "已关闭" ||
+      label == "已结束" || label == "已注销" || label == "停用" ||
+      label == "关闭" || label == "草稿" || label == "编辑中" ||
+      label == "未实名" || label == "否" || label == "隐藏" || label == "已解除") {
+    return "info";
+  }
+  if (label == "待审核" || label == "待付款" || label == "待重试" ||
+      label == "待人工处理" || label == "待处理" || label == "待补证" ||
+      label == "待商户处理" || label == "待执行" || label == "待提交凭证" ||
+      label == "审核中" || label == "有异常" || label == "未付款" ||
+      label == "未完成" || label == "逾期" || label == "超时") {
+    return "warning";
+  }
+  if (label == "处理中" || label == "运行中" || label == "核查中" ||
+      label == "进行中" || label == "交付中" || label == "退店清理中" ||
+      label == "退款中" || label == "结算中" || label == "付款中" ||
+      label == "发货中") {
+    return "primary";
+  }
   let colors: String[] = ["primary", "success", "info", "warning", "danger"];
   return colors[idx % colors.length];
 }
@@ -235,7 +270,7 @@ export function buildJsonvueColumn(rawCol: Object, enumDef: Object, editCol: Obj
           value: opt["value"],
           text: opt["label"],
           valueType: opt["valueType"],
-          color: tagColorOf(oi)
+          color: tagColorOf(oi, opt)
         };
         items.append(item);
       }
@@ -776,7 +811,7 @@ export function buildJsonvueFromTable(table: Object, globalEnumIdByName: Object,
       let eisLen = eis.length;
       for (let eix = 0; eix < eisLen; eix = eix + 1) {
         vTagItems.append({ value: eis[eix]["value"], text: eis[eix]["label"],
-                           color: tagColorOf(eix) });
+                           color: tagColorOf(eix, eis[eix]) });
       }
     }
     // ── 列表配置（⚙ 字段设置对输出别名行同样生效；未指定呈现方式时按继承枚举）──
