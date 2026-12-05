@@ -104,6 +104,9 @@ QJsonObject JsonTableIndex::toJsonObject() const {
   for (const QString &c : cols) colArr.append(c);
   obj[QString::fromLatin1(JsonTableKey::kCols)] = colArr;
   obj[QString::fromLatin1(JsonTableKey::kUnique)] = unique;
+  // type/parser 仅非缺省时落键：旧文件保持原样，fulltext 才写 type
+  if (!type.isEmpty()) obj[QString::fromLatin1(JsonTableKey::kIndexType)] = type;
+  if (!parser.isEmpty()) obj[QString::fromLatin1(JsonTableKey::kIndexParser)] = parser;
   return obj;
 }
 
@@ -115,11 +118,15 @@ JsonTableIndex JsonTableIndex::fromJsonObject(const QJsonObject &obj) {
     if (v.isString()) ix.cols.append(v.toString());
   }
   ix.unique = obj.value(QString::fromLatin1(JsonTableKey::kUnique)).toBool(false);
+  ix.type = obj.value(QString::fromLatin1(JsonTableKey::kIndexType)).toString().trimmed().toLower();
+  ix.parser =
+      obj.value(QString::fromLatin1(JsonTableKey::kIndexParser)).toString().trimmed().toLower();
   return ix;
 }
 
 bool JsonTableIndex::operator==(const JsonTableIndex &other) const {
-  return name == other.name && cols == other.cols && unique == other.unique;
+  return name == other.name && cols == other.cols && unique == other.unique &&
+         type == other.type && parser == other.parser;
 }
 
 // ════════════════════════════════════════════════════════════
@@ -434,6 +441,12 @@ QJsonObject JsonTableI18n::toJsonObject() const {
     fieldArr.append(fo);
   }
   obj[QString::fromLatin1(JsonTableKey::kFields)] = fieldArr;
+  // 翻译表额外索引（如 ngram 全文索引）；空=不落键，旧文件保持原样
+  if (!indexes.isEmpty()) {
+    QJsonArray indexArr;
+    for (const auto &index : indexes) indexArr.append(index.toJsonObject());
+    obj[QString::fromLatin1(JsonTableKey::kIndexes)] = indexArr;
+  }
   obj[QString::fromLatin1(JsonTableKey::kDefaultLang)] = defaultLang;
   obj[QString::fromLatin1(JsonTableKey::kLangFrom)] = langFrom;
   return obj;
@@ -460,12 +473,17 @@ JsonTableI18n JsonTableI18n::fromJsonObject(const QJsonObject &obj) {
       obj.value(QString::fromLatin1(JsonTableKey::kDefaultLang)).toString(QStringLiteral("zh"));
   i.langFrom =
       obj.value(QString::fromLatin1(JsonTableKey::kLangFrom)).toString(QStringLiteral("body"));
+  const QJsonArray indexArr = obj.value(QString::fromLatin1(JsonTableKey::kIndexes)).toArray();
+  for (const auto &v : indexArr) {
+    if (v.isObject()) i.indexes.append(JsonTableIndex::fromJsonObject(v.toObject()));
+  }
   return i;
 }
 
 bool JsonTableI18n::operator==(const JsonTableI18n &other) const {
   return table == other.table && extKey == other.extKey && langKey == other.langKey &&
-         fields == other.fields && defaultLang == other.defaultLang && langFrom == other.langFrom;
+         fields == other.fields && indexes == other.indexes &&
+         defaultLang == other.defaultLang && langFrom == other.langFrom;
 }
 
 // ════════════════════════════════════════════════════════════
@@ -1064,5 +1082,11 @@ JsonTableTable deriveI18nTable(const JsonTableTable &main) {
   uk.cols << ext.name << lang.name;
   uk.unique = true;
   t.indexes.append(uk);
+  // 翻译表额外索引（如 ngram 全文索引）：随主表 i18n 配置派生；与默认唯一索引
+  // 同名时跳过，避免重复定义
+  for (const JsonTableIndex &extra : cfg.indexes) {
+    if (extra.name.isEmpty() || extra.name.compare(uk.name, Qt::CaseInsensitive) == 0) continue;
+    t.indexes.append(extra);
+  }
   return t;
 }

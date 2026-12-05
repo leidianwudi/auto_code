@@ -308,14 +308,34 @@ RefCleanupStats cleanRemovedColumnRefs(JsonTableTable *table, const QStringList 
 //  索引差异
 // ════════════════════════════════════════════════════════════
 
+/// 索引类型展示名（普通 / unique / 全文）
+QString indexKindLabel(const JsonTableIndex &index) {
+  if (index.isFulltext())
+    return index.parser.isEmpty() ? QStringLiteral("全文")
+                                  : QStringLiteral("全文(%1)").arg(index.parser);
+  return index.isUniqueIndex() ? QStringLiteral("unique") : QStringLiteral("普通");
+}
+
+/// 全文索引允许的列类型（MySQL InnoDB：字符/文本）
+bool isFulltextColumnType(const QString &mysqlType) {
+  QString base = mysqlType.trimmed().toLower();
+  const int paren = base.indexOf(QLatin1Char('('));
+  if (paren >= 0) base = base.left(paren).trimmed();
+  static const QSet<QString> types = {QStringLiteral("char"),     QStringLiteral("varchar"),
+                                      QStringLiteral("tinytext"), QStringLiteral("text"),
+                                      QStringLiteral("mediumtext"), QStringLiteral("longtext")};
+  return types.contains(base);
+}
+
 bool sameIndexShape(const JsonTableIndex &a, const JsonTableIndex &b) {
-  return a.unique == b.unique && a.cols == b.cols;
+  // 解析器不参与比较：INFORMATION_SCHEMA.STATISTICS 不提供 WITH PARSER 信息
+  return a.isUniqueIndex() == b.isUniqueIndex() && a.isFulltext() == b.isFulltext() &&
+         a.cols == b.cols;
 }
 
 QString indexSummary(const JsonTableIndex &index) {
-  return QStringLiteral("%1 · %2").arg(
-      index.unique ? QStringLiteral("unique") : QStringLiteral("普通"),
-      index.cols.join(QStringLiteral(", ")));
+  return QStringLiteral("%1 · %2").arg(indexKindLabel(index),
+                                       index.cols.join(QStringLiteral(", ")));
 }
 
 QStringList indexChanges(const JsonTableIndex &a, const JsonTableIndex &b) {
@@ -324,12 +344,56 @@ QStringList indexChanges(const JsonTableIndex &a, const JsonTableIndex &b) {
     out << QStringLiteral("列 %1 → %2")
                .arg(a.cols.join(QStringLiteral(", ")), b.cols.join(QStringLiteral(", ")));
   }
-  if (a.unique != b.unique) {
-    out << QStringLiteral("unique %1 → %2")
-               .arg(a.unique ? QStringLiteral("是") : QStringLiteral("否"),
-                    b.unique ? QStringLiteral("是") : QStringLiteral("否"));
+  if (a.isUniqueIndex() != b.isUniqueIndex() || a.isFulltext() != b.isFulltext()) {
+    out << QStringLiteral("类型 %1 → %2").arg(indexKindLabel(a), indexKindLabel(b));
   }
   return out;
+}
+
+/// 校验索引定义（全文类型/解析器/列类型；旧普通索引保持原行为）
+bool validateIndexDefs(const QVector<JsonTableColumn> &cols,
+                       const QVector<JsonTableIndex> &indexes, QString *err) {
+  QHash<QString, QString> colTypes;
+  for (const auto &c : cols) colTypes.insert(c.name, c.mysqlType);
+  static const QRegularExpression namePattern(QStringLiteral("^[a-z0-9_]+$"));
+  auto fail = [err](const QString &msg) {
+    if (err) *err = msg;
+    return false;
+  };
+  QSet<QString> names;
+  for (const auto &ix : indexes) {
+    const bool fulltext = ix.isFulltext();
+    if (!ix.type.isEmpty() && ix.type != QStringLiteral("normal") &&
+        ix.type != QStringLiteral("unique") && ix.type != QStringLiteral("fulltext"))
+      return fail(QStringLiteral("索引 '%1' 的类型无效：%2").arg(ix.name, ix.type));
+    if (fulltext) {
+      // 全文索引为新增能力：命名/列/解析器均按严格规则校验
+      if (!namePattern.match(ix.name).hasMatch())
+        return fail(QStringLiteral("全文索引名 '%1' 只允许小写字母、数字和下划线").arg(ix.name));
+      if (names.contains(ix.name.toLower()))
+        return fail(QStringLiteral("索引名 '%1' 重复").arg(ix.name));
+      names.insert(ix.name.toLower());
+      if (ix.cols.isEmpty()) return fail(QStringLiteral("索引 '%1' 缺少列").arg(ix.name));
+      if (ix.unique) return fail(QStringLiteral("索引 '%1' 不能同时是全文索引和唯一索引").arg(ix.name));
+      if (!ix.parser.isEmpty() && ix.parser.toLower() != QStringLiteral("ngram"))
+        return fail(QStringLiteral("索引 '%1' 的全文解析器只允许 ngram").arg(ix.name));
+      for (const QString &c : ix.cols) {
+        if (!colTypes.contains(c))
+          return fail(QStringLiteral("索引 '%1' 的列 '%2' 不在字段列表中").arg(ix.name, c));
+        if (!isFulltextColumnType(colTypes.value(c)))
+          return fail(QStringLiteral("全文索引 '%1' 的列 '%2' 必须是 char/varchar/text 类型")
+                          .arg(ix.name, c));
+      }
+    } else {
+      // 旧普通/唯一索引：不新增命名与空列限制（历史配置兼容），仅校验新增字段
+      if (!ix.parser.isEmpty())
+        return fail(QStringLiteral("索引 '%1' 不是全文索引，不能配置解析器").arg(ix.name));
+      for (const QString &c : ix.cols)
+        if (!colTypes.contains(c))
+          return fail(QStringLiteral("索引 '%1' 的列 '%2' 不在字段列表中").arg(ix.name, c));
+    }
+  }
+  return true;
 }
 
 QVector<IndexDiffEntry> buildIndexDiffEntries(const QVector<JsonTableIndex> &current,
@@ -404,6 +468,12 @@ QString createDdlText(const QString &tableName, const QString &tableComment,
                       const QVector<JsonTableColumn> &cols,
                       const QVector<JsonTableIndex> &indexes, QString *err) {
   if (!validatePhysicalSchema(tableName, tableComment, cols, err)) return {};
+  // 派生翻译表等调用方不经过交叉校验，索引定义在此统一兜底
+  QString indexErr;
+  if (!validateIndexDefs(cols, indexes, &indexErr)) {
+    if (err) *err = indexErr;
+    return {};
+  }
   QStringList defs;
   QStringList pkCols;
   for (const auto &c : cols) {
@@ -428,9 +498,15 @@ QString createDdlText(const QString &tableName, const QString &tableComment,
     if (ix.cols.isEmpty()) continue;  // 无列的索引不落 DDL
     QStringList colTicks;
     for (const QString &c : ix.cols) colTicks.append(tick(c));
-    defs << QStringLiteral("  %1 %2 (%3)")
-                .arg(ix.unique ? QStringLiteral("UNIQUE KEY") : QStringLiteral("KEY"),
-                     tick(ix.name), colTicks.join(QStringLiteral(", ")));
+    const QString kind = ix.isFulltext() ? QStringLiteral("FULLTEXT KEY")
+                                         : (ix.isUniqueIndex() ? QStringLiteral("UNIQUE KEY")
+                                                               : QStringLiteral("KEY"));
+    QString def = QStringLiteral("  %1 %2 (%3)")
+                      .arg(kind, tick(ix.name), colTicks.join(QStringLiteral(", ")));
+    if (ix.isFulltext() && !ix.parser.trimmed().isEmpty()) {
+      def += QStringLiteral(" WITH PARSER %1").arg(ix.parser.trimmed().toLower());
+    }
+    defs << def;
   }
 
   QString sql = QStringLiteral("CREATE TABLE %1 (\n%2\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4")
@@ -639,11 +715,9 @@ bool validateCrossRefs(const JsonTableTable &table, const JsonTableConfig &confi
   for (const auto &p : table.selColsSort)
     if (!checkRef(QStringLiteral("默认排序列"), p.first)) return false;
 
-  // ── 索引列存在性 ──
-  for (const auto &ix : table.indexes)
-    for (const QString &c : ix.cols)
-      if (!colNames.contains(c))
-        return fail(QStringLiteral("索引 '%1' 的列 '%2' 不在字段列表中").arg(ix.name, c));
+  // ── 索引：命名/类型/解析器/列存在性与全文列类型 ──
+  QString indexErr;
+  if (!validateIndexDefs(cols, table.indexes, &indexErr)) return fail(indexErr);
 
   // ── i18n 引用完整性（对齐生成期 main_api 校验）──
   if (table.i18n.isEnabled()) {
@@ -672,6 +746,10 @@ bool validateCrossRefs(const JsonTableTable &table, const JsonTableConfig &confi
       }
     }
     if (!transFound) trans = deriveI18nTable(table);
+    // 翻译表索引（派生时为默认唯一索引 + i18n.indexes；显式表用自身配置）
+    QString transIndexErr;
+    if (!validateIndexDefs(trans.columns, trans.indexes, &transIndexErr))
+      return fail(QStringLiteral("翻译表索引校验失败：%1").arg(transIndexErr));
     QSet<QString> transCols;
     for (const auto &c : trans.columns) transCols.insert(c.name);
     const QString extKey = table.i18n.extKey.trimmed();

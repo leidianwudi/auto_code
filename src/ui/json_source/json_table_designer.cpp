@@ -570,9 +570,12 @@ void JsonTableDesigner::setupUI() {
 
   m_indexTable = makeConfigTable({{QStringLiteral("索引名"), QHeaderView::Stretch, 0},
                                   {QStringLiteral("列(逗号分隔)"), QHeaderView::Stretch, 0},
-                                  {QStringLiteral("unique"), QHeaderView::Interactive, 70}},
+                                  {QStringLiteral("类型"), QHeaderView::Interactive, 72},
+                                  {QStringLiteral("解析器"), QHeaderView::Interactive, 90}},
                                  this, 200, 0, QAbstractItemView::SelectItems);
-  m_indexTable->setToolTip(QStringLiteral("unique 索引自动生成 Insert/Update 唯一性预检（后端）"));
+  m_indexTable->setToolTip(
+      QStringLiteral("唯一索引自动生成 Insert/Update 唯一性预检（后端）；\n"
+                     "全文索引只允许 char/varchar/text 列，解析器可填 ngram（留空=数据库默认）"));
   indexTab->addLayout(idxHeader);
   indexTab->addWidget(m_indexTable, 1);
 
@@ -759,6 +762,28 @@ void JsonTableDesigner::setupUI() {
        {QStringLiteral("显示标题"), QHeaderView::Stretch, 0}},
       this, 90, 0, QAbstractItemView::SelectItems);
   i18nTab->addWidget(m_i18nFieldTable);
+  // ── 翻译表额外索引（如 ngram 全文索引；随主表 i18n 派生翻译表生成 DDL）──
+  auto *i18nIndexHeader = new QHBoxLayout;
+  i18nIndexHeader->setSpacing(6);
+  auto *i18nIndexTip =
+      new QLabel(QStringLiteral("翻译表索引（可选，派生翻译表时追加；如 name 的 ngram 全文索引）"),
+                 this);
+  i18nIndexTip->setToolTip(
+      QStringLiteral("翻译表通常自动生成 uk_{外键}_{语言列} 唯一索引；\n"
+                     "此处可追加全文索引（列填翻译字段名，类型选「全文」，解析器填 ngram）"));
+  i18nIndexHeader->addWidget(i18nIndexTip);
+  i18nIndexHeader->addStretch();
+  m_i18nIndexAddBtn = makeCompactButton(QStringLiteral("+ 加索引"), this);
+  m_i18nIndexDelBtn = makeCompactButton(QStringLiteral("- 删索引"), this);
+  i18nIndexHeader->addWidget(m_i18nIndexAddBtn);
+  i18nIndexHeader->addWidget(m_i18nIndexDelBtn);
+  i18nTab->addLayout(i18nIndexHeader);
+  m_i18nIndexTable = makeConfigTable({{QStringLiteral("索引名"), QHeaderView::Stretch, 0},
+                                      {QStringLiteral("列(逗号分隔)"), QHeaderView::Stretch, 0},
+                                      {QStringLiteral("类型"), QHeaderView::Interactive, 72},
+                                      {QStringLiteral("解析器"), QHeaderView::Interactive, 90}},
+                                     this, 70, 0, QAbstractItemView::SelectItems);
+  i18nTab->addWidget(m_i18nIndexTable);
   i18nTab->addStretch(1);
   applyI18nEnabled(false);
 
@@ -827,6 +852,12 @@ void JsonTableDesigner::setupUI() {
   connect(m_i18nFieldDelBtn, &QPushButton::clicked, this, [this]() {
     const int row = m_i18nFieldTable->currentRow();
     if (row >= 0) m_i18nFieldTable->removeRow(row);
+  });
+  connect(m_i18nIndexAddBtn, &QPushButton::clicked, this,
+          [this]() { appendIndexRowTo(m_i18nIndexTable); });
+  connect(m_i18nIndexDelBtn, &QPushButton::clicked, this, [this]() {
+    const int row = m_i18nIndexTable->currentRow();
+    if (row >= 0) m_i18nIndexTable->removeRow(row);
   });
   connect(addJoinBtn, &QPushButton::clicked, this, [this]() {
     m_joinDrafts.append(JsonTableJoinSpec());
@@ -991,6 +1022,7 @@ void JsonTableDesigner::refill() {
   comboSelectData(m_i18nLangFromCombo, m_table.i18n.langFrom);
   m_i18nFieldTable->setRowCount(0);
   for (const auto &f : m_table.i18n.fields) appendI18nFieldRow(f.name, f.label);
+  fillIndexTable(m_i18nIndexTable, m_table.i18n.indexes);
   applyI18nEnabled(m_i18nCheck->isChecked());
   // 排除列（设计器专属键，存 table.extra，生成期不消费）
   QStringList excludedColumns;
@@ -1056,6 +1088,9 @@ void JsonTableDesigner::applyI18nEnabled(bool on) {
   m_i18nFieldTable->setEnabled(on);
   m_i18nFieldAddBtn->setEnabled(on);
   m_i18nFieldDelBtn->setEnabled(on);
+  m_i18nIndexTable->setEnabled(on);
+  m_i18nIndexAddBtn->setEnabled(on);
+  m_i18nIndexDelBtn->setEnabled(on);
 }
 
 void JsonTableDesigner::updateGenButtonsEnabled() {
@@ -1348,6 +1383,7 @@ JsonTableTable JsonTableDesigner::collectTable() const {
       i18nFields.append(f);
     }
     t.i18n.fields = i18nFields;
+    t.i18n.indexes = collectIndexesFrom(m_i18nIndexTable);
     t.i18n.defaultLang = m_i18nDefaultLangEdit->text().trimmed();
     if (t.i18n.defaultLang.isEmpty()) t.i18n.defaultLang = QStringLiteral("zh");
     t.i18n.langFrom = m_i18nLangFromCombo->currentData().toString();

@@ -80,41 +80,78 @@ using namespace JsonTableDesignerDetail;
 // ════════════════════════════════════════════════════════════
 
 void JsonTableDesigner::fillIndexes(const QVector<JsonTableIndex> &indexes) {
-  m_indexTable->setRowCount(0);
+  fillIndexTable(m_indexTable, indexes);
+}
+
+void JsonTableDesigner::appendIndexRow() { appendIndexRowTo(m_indexTable); }
+
+QVector<JsonTableIndex> JsonTableDesigner::collectIndexes() const {
+  return collectIndexesFrom(m_indexTable);
+}
+
+/// 用索引定义全量重建指定索引表格（主表索引 / 翻译表额外索引共用）
+void JsonTableDesigner::fillIndexTable(QTableWidget *table, const QVector<JsonTableIndex> &indexes) {
+  table->setRowCount(0);
   for (const auto &ix : indexes) {
-    const int row = m_indexTable->rowCount();
-    m_indexTable->insertRow(row);
-    m_indexTable->setItem(row, IndexColName, new QTableWidgetItem(ix.name));
-    m_indexTable->setItem(row, IndexColCols,
-                          new QTableWidgetItem(ix.cols.join(QStringLiteral(","))));
-    m_indexTable->setItem(row, IndexColUnique, makeConfigCheckItem(ix.unique));
+    const int row = table->rowCount();
+    table->insertRow(row);
+    table->setItem(row, IndexColName, new QTableWidgetItem(ix.name));
+    table->setItem(row, IndexColCols, new QTableWidgetItem(ix.cols.join(QStringLiteral(","))));
+    // 类型：常驻只读下拉（普通/唯一/全文）；文字可选中复制，点箭头切换
+    auto *typeCombo =
+        new AuiCellEditCombo(table, IndexColType, indexTypePresets(), table, true);
+    typeCombo->setText(indexTypeDisplay(ix));
+    typeCombo->valueCommitted = [this] {
+      if (!m_loading) emit configChanged();
+    };
+    table->setCellWidget(row, IndexColType, typeCombo);
+    auto *parserItem = new QTableWidgetItem(ix.parser);
+    parserItem->setToolTip(QStringLiteral("全文索引解析器，如 ngram（留空 = 数据库默认；仅全文索引有效）"));
+    table->setItem(row, IndexColParser, parserItem);
   }
 }
 
-void JsonTableDesigner::appendIndexRow() {
-  const int row = m_indexTable->rowCount();
-  m_indexTable->insertRow(row);
-  m_indexTable->setItem(row, IndexColName, new QTableWidgetItem(QString()));
-  m_indexTable->setItem(row, IndexColCols, new QTableWidgetItem(QString()));
-  m_indexTable->setItem(row, IndexColUnique, makeConfigCheckItem(false));
-  m_indexTable->setCurrentCell(row, IndexColName);
+/// 追加一行空索引（主表索引 / 翻译表额外索引共用）
+void JsonTableDesigner::appendIndexRowTo(QTableWidget *table) {
+  const int row = table->rowCount();
+  table->insertRow(row);
+  table->setItem(row, IndexColName, new QTableWidgetItem(QString()));
+  table->setItem(row, IndexColCols, new QTableWidgetItem(QString()));
+  auto *typeCombo =
+      new AuiCellEditCombo(table, IndexColType, indexTypePresets(), table, true);
+  typeCombo->setText(QStringLiteral("普通"));
+  typeCombo->valueCommitted = [this] {
+    if (!m_loading) emit configChanged();
+  };
+  table->setCellWidget(row, IndexColType, typeCombo);
+  auto *parserItem = new QTableWidgetItem(QString());
+  parserItem->setToolTip(QStringLiteral("全文索引解析器，如 ngram（留空 = 数据库默认；仅全文索引有效）"));
+  table->setItem(row, IndexColParser, parserItem);
+  table->setCurrentCell(row, IndexColName);
 }
 
-QVector<JsonTableIndex> JsonTableDesigner::collectIndexes() const {
+/// 从指定索引表格收集索引定义（跳过索引名为空的行；非全文不保留解析器）
+QVector<JsonTableIndex> JsonTableDesigner::collectIndexesFrom(const QTableWidget *table) const {
   QVector<JsonTableIndex> out;
-  for (int r = 0; r < m_indexTable->rowCount(); ++r) {
+  for (int r = 0; r < table->rowCount(); ++r) {
     JsonTableIndex ix;
-    const QTableWidgetItem *nameIt = m_indexTable->item(r, IndexColName);
-    ix.name = nameIt ? nameIt->text().trimmed() : QString();
+    ix.name = cellOf(table, r, IndexColName);
     if (ix.name.isEmpty()) continue;  // 跳过未填索引名的行
-    const QTableWidgetItem *colsIt = m_indexTable->item(r, IndexColCols);
-    const QString colsStr = colsIt ? colsIt->text() : QString();
+    const QString colsStr = cellOf(table, r, IndexColCols);
     for (const QString &c : colsStr.split(QLatin1Char(','))) {
       const QString col = c.trimmed();
       if (!col.isEmpty()) ix.cols.append(col);
     }
-    const QTableWidgetItem *uniqIt = m_indexTable->item(r, IndexColUnique);
-    ix.unique = uniqIt && uniqIt->checkState() == Qt::Checked;
+    const auto *typeCombo =
+        dynamic_cast<const AuiCellEditCombo *>(table->cellWidget(r, IndexColType));
+    const QString typeText = typeCombo ? typeCombo->text().trimmed() : QString();
+    if (typeText == QStringLiteral("全文")) {
+      ix.type = QStringLiteral("fulltext");
+      ix.unique = false;
+    } else if (typeText == QStringLiteral("唯一")) {
+      ix.unique = true;
+    }
+    if (ix.isFulltext()) ix.parser = cellOf(table, r, IndexColParser);
     out.append(ix);
   }
   return out;

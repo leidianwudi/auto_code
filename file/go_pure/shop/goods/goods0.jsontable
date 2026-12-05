@@ -91,6 +91,9 @@
         "default": "CURRENT_TIMESTAMP"
       }
     ],
-    "indexes": [{"name":"uk_ext_id_lang","cols":["ext_id","lang"],"unique":true}]
+    "indexes": [
+      {"name":"uk_ext_id_lang","cols":["ext_id","lang"],"unique":true},
+      {"name":"ft_goods0_name_intro","cols":["name","intro"],"unique":false,"type":"fulltext","parser":"ngram"}
+    ]
   }
 }

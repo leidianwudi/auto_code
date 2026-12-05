@@ -40,7 +40,11 @@ export function uniqueIndexLines(table: Object): String[] {
   let configured: Object[] = table["indexes"];
   if (configured != null) {
     for (index in configured) {
-      if (index["unique"] == true && index["name"] != "PRIMARY") { indexes.append(index); }
+      let rawType: String = index["type"];
+      let indexType: String = "";
+      if (rawType != null) { indexType = rawType.toLowerCase(); }
+      if (indexType == "fulltext") { continue; }
+      if ((index["unique"] == true || indexType == "unique") && index["name"] != "PRIMARY") { indexes.append(index); }
     }
   }
   let lines: String[] = [];

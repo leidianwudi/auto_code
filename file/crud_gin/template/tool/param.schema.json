@@ -233,6 +233,14 @@
           description: '是否唯一索引（i18n 翻译表需含 uk(extKey, langKey) 唯一索引，upsert 依赖它）',
           type: 'bool',
         },
+        type: {
+          description: '索引类型：省略=普通/唯一（看 unique）；fulltext=全文索引（仅 char/varchar/text 列）',
+          type: 'string',
+        },
+        parser: {
+          description: '全文索引解析器（如 ngram；仅 type=fulltext 有效，留空=数据库默认）',
+          type: 'string',
+        },
       },
       required: [
         'name',
@@ -337,6 +345,11 @@
         table: {
           description: '翻译表表名（如 shop0）；Go 链翻译表必须也在 tables[] 中（生成期不连库，列定义来自配置），只生成实体文件',
           type: 'string',
+        },
+        indexes: {
+          description: '翻译表额外索引（如 ngram 全文索引；派生翻译表时追加，默认唯一索引 uk(extKey, langKey) 始终存在）',
+          items: 'IndexConfig',
+          type: 'array',
         },
       },
       required: [

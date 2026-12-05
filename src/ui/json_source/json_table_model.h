@@ -97,6 +97,10 @@ inline constexpr const char *kHidden =
 // 索引键
 inline constexpr const char *kCols = "cols";
 inline constexpr const char *kUnique = "unique";
+inline constexpr const char *kIndexType =
+    "type";  ///< 索引类型：空=普通/唯一（看 unique）；"fulltext"=全文索引
+inline constexpr const char *kIndexParser =
+    "parser";  ///< 全文索引解析器（如 ngram；空=数据库默认）
 // 表级进阶键（v2 结构化；此前走 extra 未知键保真）
 inline constexpr const char *kJoinTable = "joinTable";  ///< 联表声明（多对一列表联查/一对多详情聚合）
 inline constexpr const char *kJoinEnClass = "joinEnClass";  ///< join 目标实体/模型名（=目标表 modelName）
@@ -366,7 +370,19 @@ struct JsonTableEditCol {
 struct JsonTableIndex {
   QString name;         ///< 索引名（如 uk_name）
   QStringList cols;     ///< 索引列名列表
-  bool unique = false;  ///< 唯一索引
+  bool unique = false;  ///< 唯一索引（type 缺省时与普通索引二选一）
+  QString type;         ///< 索引类型：空=普通/唯一（看 unique）；"fulltext"=全文索引
+  QString parser;       ///< 全文解析器（如 ngram；空=数据库默认，仅全文索引有效）
+
+  /// 是否全文索引（type="fulltext"）
+  bool isFulltext() const {
+    return type.compare(QStringLiteral("fulltext"), Qt::CaseInsensitive) == 0;
+  }
+  /// 是否唯一索引（全文索引不参与唯一性；type="unique" 兼容手写配置）
+  bool isUniqueIndex() const {
+    return !isFulltext() &&
+           (unique || type.compare(QStringLiteral("unique"), Qt::CaseInsensitive) == 0);
+  }
 
   /// 序列化为 JSON 对象
   QJsonObject toJsonObject() const;
@@ -442,6 +458,7 @@ struct JsonTableI18n {
   QString extKey;               ///< 翻译表中关联主表主键的外键列（如 ext_id）
   QString langKey;              ///< 语言码列（如 lang）
   QList<JsonTableI18nField> fields;  ///< 参与多语言的翻译表文本列（可带自定义标题）
+  QVector<JsonTableIndex> indexes;   ///< 翻译表额外索引（如 ngram 全文索引；随派生表生成 DDL）
   QString defaultLang = QStringLiteral("zh");  ///< 默认语言（回退目标）
   QString langFrom = QStringLiteral("body");   ///< 语言码来源：body / header
 

@@ -401,6 +401,17 @@
       langFrom: 'header',
       langKey: 'lang',
       table: 'shop0',
+      indexes: [
+        {
+          cols: [
+            'name',
+          ],
+          name: 'ft_shop0_name',
+          parser: 'ngram',
+          type: 'fulltext',
+          unique: false,
+        },
+      ],
     },
     indexes: [
       {

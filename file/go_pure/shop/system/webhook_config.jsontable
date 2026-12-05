@@ -1,0 +1,105 @@
+{
+  "table": {
+    "tableName": "webhook_config",
+    "modelName": "webhook_config",
+    "tableComment": "Webhook回调配置",
+    "frontend": false,
+    "adminQueryMode": "empty",
+    "appQuery": false,
+    "manualUpdateTime": false,
+    "genAdd": false,
+    "genEdit": false,
+    "genDelete": false,
+    "genDetail": false,
+    "columns": [
+      {
+        "name": "id",
+        "mysqlType": "bigint",
+        "comment": "主键",
+        "title": "配置ID",
+        "nullable": false,
+        "unsigned": false,
+        "isPrimary": true,
+        "isAutoInc": true
+      },
+      {
+        "name": "name",
+        "mysqlType": "varchar(100)",
+        "comment": "配置名称",
+        "title": "配置名称",
+        "nullable": false,
+        "unsigned": false,
+        "isPrimary": false,
+        "isAutoInc": false,
+        "default": ""
+      },
+      {
+        "name": "url",
+        "mysqlType": "varchar(500)",
+        "comment": "回调地址",
+        "title": "回调地址",
+        "nullable": false,
+        "unsigned": false,
+        "isPrimary": false,
+        "isAutoInc": false,
+        "default": ""
+      },
+      {
+        "name": "secret",
+        "mysqlType": "varchar(128)",
+        "comment": "HMAC签名密钥",
+        "title": "签名密钥",
+        "nullable": false,
+        "unsigned": false,
+        "isPrimary": false,
+        "isAutoInc": false,
+        "default": ""
+      },
+      {
+        "name": "events",
+        "mysqlType": "varchar(255)",
+        "comment": "订阅事件，逗号分隔",
+        "title": "订阅事件",
+        "nullable": false,
+        "unsigned": false,
+        "isPrimary": false,
+        "isAutoInc": false,
+        "default": ""
+      },
+      {
+        "name": "enable",
+        "mysqlType": "tinyint",
+        "comment": "启停：0停用/1启用",
+        "title": "状态",
+        "nullable": false,
+        "unsigned": false,
+        "isPrimary": false,
+        "isAutoInc": false,
+        "default": "1"
+      },
+      {
+        "name": "created_at",
+        "mysqlType": "datetime",
+        "comment": "创建时间",
+        "title": "创建时间",
+        "nullable": false,
+        "unsigned": false,
+        "isPrimary": false,
+        "isAutoInc": false,
+        "default": "CURRENT_TIMESTAMP"
+      },
+      {
+        "name": "updated_at",
+        "mysqlType": "datetime",
+        "comment": "更新时间",
+        "title": "更新时间",
+        "nullable": false,
+        "unsigned": false,
+        "isPrimary": false,
+        "isAutoInc": false,
+        "default": "CURRENT_TIMESTAMP"
+      }
+    ],
+    "indexes": []
+  }
+}

@@ -103,6 +103,12 @@ private:
   void appendIndexRow();
   /// 从表格收集全部索引定义（跳过索引名为空的行）
   QVector<JsonTableIndex> collectIndexes() const;
+  /// 用索引定义重建指定索引表格（主表索引 / 翻译表额外索引共用）
+  void fillIndexTable(QTableWidget *table, const QVector<JsonTableIndex> &indexes);
+  /// 向指定索引表格追加一行空索引
+  void appendIndexRowTo(QTableWidget *table);
+  /// 从指定索引表格收集索引定义（跳过索引名为空的行）
+  QVector<JsonTableIndex> collectIndexesFrom(const QTableWidget *table) const;
   // ── 表级进阶键：查询配置 / 排序 ──
   /// 用排序定义全量重建排序表格
   void fillSortTable(const QVector<QPair<QString, QString>> &sort);
@@ -280,6 +286,9 @@ private:
   QTableWidget *m_i18nFieldTable = nullptr;   ///< 多语言字段表（列1=字段名常驻下拉，候选=翻译表列；列2=自定义标题，空=回退链）
   QPushButton *m_i18nFieldAddBtn = nullptr;   ///< + 加字段
   QPushButton *m_i18nFieldDelBtn = nullptr;   ///< - 删字段
+  QTableWidget *m_i18nIndexTable = nullptr;   ///< 翻译表额外索引表（如 ngram 全文索引，随派生翻译表生成）
+  QPushButton *m_i18nIndexAddBtn = nullptr;   ///< + 加翻译表索引
+  QPushButton *m_i18nIndexDelBtn = nullptr;   ///< - 删翻译表索引
   // ── 列名候选联动（补全器实例在 cpp 内具体类型，成员存基类指针）──
   QStringList m_i18nFieldOptions;                 ///< 多语言字段候选（翻译表列名，随翻译表名切换）
   QStringList m_viewBaselineOrder;    ///< 回填时的字段呈现行序（判断用户是否移动过行）

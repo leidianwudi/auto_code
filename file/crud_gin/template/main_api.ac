@@ -611,6 +611,16 @@ export function deriveI18nTable(mainTable: Object): Object {
   // 唯一索引：一行一种语言
   let idxs: Object[] = [];
   idxs.append({ name: "uk_" + extKey + "_" + langKey, cols: [extKey, langKey], unique: true });
+  // 翻译表额外索引（如 ngram 全文索引）：显式配置追加；与默认唯一索引同名时跳过
+  let extraIndexes: Object[] = cfg["indexes"];
+  if (extraIndexes != null) {
+    let defaultIndexName: String = "uk_" + extKey + "_" + langKey;
+    for (ei in extraIndexes) {
+      let eiName: String = ei["name"];
+      if (eiName == null || eiName.toLowerCase() == defaultIndexName.toLowerCase()) { continue; }
+      idxs.append(ei);
+    }
+  }
   // 组装翻译表配置
   let transComment: String = "多语言表";
   let mainComment: String = mainTable["tableComment"];

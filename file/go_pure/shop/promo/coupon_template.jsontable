@@ -1,0 +1,197 @@
+{
+  "table": {
+    "tableName": "coupon_template",
+    "modelName": "coupon_template",
+    "tableComment": "优惠券模板",
+    "frontend": false,
+    "adminQueryMode": "empty",
+    "appQuery": false,
+    "manualUpdateTime": false,
+    "genAdd": false,
+    "genEdit": false,
+    "genDelete": false,
+    "genDetail": false,
+    "columns": [
+      {
+        "name": "id",
+        "mysqlType": "bigint",
+        "comment": "主键",
+        "title": "优惠券ID",
+        "nullable": false,
+        "unsigned": false,
+        "isPrimary": true,
+        "isAutoInc": true
+      },
+      {
+        "name": "name",
+        "mysqlType": "varchar(100)",
+        "comment": "优惠券名称",
+        "title": "优惠券名称",
+        "nullable": false,
+        "unsigned": false,
+        "isPrimary": false,
+        "isAutoInc": false,
+        "default": ""
+      },
+      {
+        "name": "scope",
+        "mysqlType": "varchar(16)",
+        "comment": "适用范围：platform/shop",
+        "title": "适用范围",
+        "nullable": false,
+        "unsigned": false,
+        "isPrimary": false,
+        "isAutoInc": false,
+        "default": "platform"
+      },
+      {
+        "name": "shop_id",
+        "mysqlType": "bigint",
+        "comment": "店铺ID，平台券为0",
+        "title": "店铺ID",
+        "nullable": false,
+        "unsigned": false,
+        "isPrimary": false,
+        "isAutoInc": false,
+        "default": "0"
+      },
+      {
+        "name": "threshold_amount",
+        "mysqlType": "decimal(20,2)",
+        "comment": "使用门槛金额，0无门槛",
+        "title": "使用门槛",
+        "nullable": false,
+        "unsigned": false,
+        "isPrimary": false,
+        "isAutoInc": false,
+        "default": "0.00"
+      },
+      {
+        "name": "discount_amount",
+        "mysqlType": "decimal(20,2)",
+        "comment": "立减金额",
+        "title": "立减金额",
+        "nullable": false,
+        "unsigned": false,
+        "isPrimary": false,
+        "isAutoInc": false,
+        "default": "0.00"
+      },
+      {
+        "name": "discount_rate",
+        "mysqlType": "decimal(5,2)",
+        "comment": "折扣率，0.90为九折，0表示不使用折扣",
+        "title": "折扣率",
+        "nullable": false,
+        "unsigned": false,
+        "isPrimary": false,
+        "isAutoInc": false,
+        "default": "0.00"
+      },
+      {
+        "name": "total_quantity",
+        "mysqlType": "int",
+        "comment": "发放总量，0表示不限",
+        "title": "发放总量",
+        "nullable": false,
+        "unsigned": false,
+        "isPrimary": false,
+        "isAutoInc": false,
+        "default": "0"
+      },
+      {
+        "name": "per_user",
+        "mysqlType": "int",
+        "comment": "每人限领数量",
+        "title": "每人限领",
+        "nullable": false,
+        "unsigned": false,
+        "isPrimary": false,
+        "isAutoInc": false,
+        "default": "1"
+      },
+      {
+        "name": "start_at",
+        "mysqlType": "datetime",
+        "comment": "生效时间",
+        "title": "生效时间",
+        "nullable": false,
+        "unsigned": false,
+        "isPrimary": false,
+        "isAutoInc": false
+      },
+      {
+        "name": "end_at",
+        "mysqlType": "datetime",
+        "comment": "失效时间",
+        "title": "失效时间",
+        "nullable": false,
+        "unsigned": false,
+        "isPrimary": false,
+        "isAutoInc": false
+      },
+      {
+        "name": "enable",
+        "mysqlType": "tinyint",
+        "comment": "启停：0停用/1启用",
+        "title": "状态",
+        "nullable": false,
+        "unsigned": false,
+        "isPrimary": false,
+        "isAutoInc": false,
+        "default": "1"
+      },
+      {
+        "name": "created_at",
+        "mysqlType": "datetime",
+        "comment": "创建时间",
+        "title": "创建时间",
+        "nullable": false,
+        "unsigned": false,
+        "isPrimary": false,
+        "isAutoInc": false,
+        "default": "CURRENT_TIMESTAMP"
+      },
+      {
+        "name": "updated_at",
+        "mysqlType": "datetime",
+        "comment": "更新时间",
+        "title": "更新时间",
+        "nullable": false,
+        "unsigned": false,
+        "isPrimary": false,
+        "isAutoInc": false,
+        "default": "CURRENT_TIMESTAMP"
+      }
+    ],
+    "indexes": [
+      {
+        "name": "idx_coupon_template_enable",
+        "cols": ["enable", "start_at", "end_at"],
+        "unique": false
+      },
+      {
+        "name": "idx_coupon_template_shop",
+        "cols": ["shop_id", "enable"],
+        "unique": false
+      }
+    ],
+    "enums": [
+      {
+        "column": "scope",
+        "items": [
+          { "key": "Platform", "value": "platform", "valueType": "string", "label": "平台券" },
+          { "key": "Shop", "value": "shop", "valueType": "string", "label": "店铺券" }
+        ]
+      }
+    ],
+    "i18n": {
+      "defaultLang": "zh",
+      "extKey": "ext_id",
+      "langKey": "lang",
+      "langFrom": "header",
+      "table": "coupon_template0",
+      "fields": [{ "label": "优惠券名称", "name": "name" }]
+    }
+  }
+}

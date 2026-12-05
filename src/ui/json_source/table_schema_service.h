@@ -84,6 +84,9 @@ bool validateCrossRefs(const JsonTableTable &table, const JsonTableConfig &confi
 /// 校验物理命名、字段类型及数据库注释，DDL和设计器共用同一规则。
 bool validatePhysicalSchema(const QString &tableName, const QString &tableComment,
                             const QVector<JsonTableColumn> &cols, QString *err = nullptr);
+/// 校验索引定义（命名/类型/解析器/列存在性/全文列类型）；主表与派生翻译表共用
+bool validateIndexDefs(const QVector<JsonTableColumn> &cols,
+                       const QVector<JsonTableIndex> &indexes, QString *err = nullptr);
 /// 生成带标识符/字面量转义的建表语句；不合规返回空串并提供原因。
 QString createDdlText(const QString &tableName, const QString &tableComment,
                       const QVector<JsonTableColumn> &cols, const QVector<JsonTableIndex> &indexes,

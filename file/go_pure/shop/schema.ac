@@ -53,16 +53,23 @@ main {
           changed = changed + 1;
         }
       }
-      // 按索引列与唯一性判断等价索引，已有其他名称的索引不重复添加。
-      let actual: Object[] = db.query({sql: "SELECT INDEX_NAME AS name, NON_UNIQUE AS non_unique, GROUP_CONCAT(COLUMN_NAME ORDER BY SEQ_IN_INDEX SEPARATOR ',') AS fields FROM INFORMATION_SCHEMA.STATISTICS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='" + name + "' GROUP BY INDEX_NAME, NON_UNIQUE"});
+      // 按索引列、唯一性与类型（普通/唯一/全文）判断等价索引，已有其他名称的索引不重复添加。
+      // 全文解析器不参与比较：INFORMATION_SCHEMA.STATISTICS 不提供 WITH PARSER 信息。
+      let actual: Object[] = db.query({sql: "SELECT INDEX_NAME AS name, NON_UNIQUE AS non_unique, INDEX_TYPE AS index_type, GROUP_CONCAT(COLUMN_NAME ORDER BY SEQ_IN_INDEX SEPARATOR ',') AS fields FROM INFORMATION_SCHEMA.STATISTICS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='" + name + "' GROUP BY INDEX_NAME, NON_UNIQUE, INDEX_TYPE"});
       let indexes: Object[] = table["indexes"];
       if (indexes != null) {
         for (index in indexes) {
           let fields: String[] = index["cols"];
+          let rawType: String = index["type"];
+          let indexType: String = "";
+          if (rawType != null) { indexType = rawType.toLowerCase(); }
+          let wantFulltext: Bool = indexType == "fulltext";
+          let wantUnique: Bool = wantFulltext ? false : (index["unique"] == true || indexType == "unique");
           let found: Bool = false;
           for (item in actual) {
             let isUnique: Bool = ("" + item["non_unique"]) == "0";
-            if (item["fields"] == fields.join(",") && isUnique == (index["unique"] == true)) { found = true; }
+            let isFulltext: Bool = ("" + item["index_type"]).toUpperCase() == "FULLTEXT";
+            if (item["fields"] == fields.join(",") && isUnique == wantUnique && isFulltext == wantFulltext) { found = true; }
           }
           if (!found) {
             db.exec({sql: "ALTER TABLE `" + name + "` ADD " + schemaIndex(index)});

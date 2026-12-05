@@ -101,13 +101,26 @@ enum UCols {
   UColCount
 };
 
-/// 索引表格列索引
+/// 索引表格列索引（主表索引与翻译表额外索引用同一套列）
 enum IndexCols {
   IndexColName = 0,  ///< 索引名
   IndexColCols,      ///< 列（逗号分隔文本）
-  IndexColUnique,    ///< unique 复选框
+  IndexColType,      ///< 类型（常驻只读下拉：普通/唯一/全文）
+  IndexColParser,    ///< 全文解析器（如 ngram；非全文留空）
   IndexColCount
 };
+
+/// 索引类型下拉候选（显示文本）
+inline QStringList indexTypePresets() {
+  return {QStringLiteral("普通"), QStringLiteral("唯一"), QStringLiteral("全文")};
+}
+
+/// 索引定义 → 类型下拉显示文本
+inline QString indexTypeDisplay(const JsonTableIndex &index) {
+  if (index.isFulltext()) return QStringLiteral("全文");
+  if (index.isUniqueIndex()) return QStringLiteral("唯一");
+  return QStringLiteral("普通");
+}
 
 /// 复选框列条目（无可编辑文本，点击勾选框直接切换）
 

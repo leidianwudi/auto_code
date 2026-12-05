@@ -82,11 +82,13 @@ using namespace JsonTableDesignerDetail;
 bool JsonTableDesigner::validateForDdl(QString *err) const {
   const JsonTableTable main = collectTable();
   if (!validatePhysicalSchema(main.tableName, main.tableComment, main.columns, err)) return false;
-  // 派生翻译表同样检查，错误的extKey/langKey不能绕过主表校验。
+  if (!validateIndexDefs(main.columns, main.indexes, err)) return false;
+  // 派生翻译表同样检查，错误的extKey/langKey/索引不能绕过主表校验。
   if (main.i18n.isEnabled()) {
     const JsonTableTable translated = deriveI18nTable(main);
     if (!validatePhysicalSchema(translated.tableName, translated.tableComment,
                                 translated.columns, err)) return false;
+    if (!validateIndexDefs(translated.columns, translated.indexes, err)) return false;
   }
   return true;
 }
@@ -320,8 +322,14 @@ void JsonTableDesigner::applyDatabaseSnapshot(const DatabaseTableSnapshot &snaps
     for (const auto &cur : currentIndexes) {
       const QString key = cur.name.toLower();
       if (dbIndexByKey.contains(key)) {
-        nextIndexes.append(result.indexApplyByKey.value(key, false) ? dbIndexByKey.value(key)
-                                                                    : cur);
+        if (result.indexApplyByKey.value(key, false)) {
+          JsonTableIndex fromDb = dbIndexByKey.value(key);
+          // 数据库 STATISTICS 不含 WITH PARSER：同名列沿用现有解析器配置
+          if (fromDb.isFulltext() && fromDb.parser.isEmpty()) fromDb.parser = cur.parser;
+          nextIndexes.append(fromDb);
+        } else {
+          nextIndexes.append(cur);
+        }
       } else if (!result.indexApplyByKey.value(key, false)) {
         nextIndexes.append(cur);  // 删除索引默认保留
       }

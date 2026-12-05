@@ -1,0 +1,133 @@
+{
+  "table": {
+    "tableName": "goods_question",
+    "modelName": "goods_question",
+    "tableComment": "商品问答",
+    "frontend": false,
+    "adminQueryMode": "empty",
+    "appQuery": false,
+    "manualUpdateTime": false,
+    "genAdd": false,
+    "genEdit": false,
+    "genDelete": false,
+    "genDetail": false,
+    "columns": [
+      {
+        "name": "id",
+        "mysqlType": "bigint",
+        "comment": "主键",
+        "title": "问答ID",
+        "nullable": false,
+        "unsigned": false,
+        "isPrimary": true,
+        "isAutoInc": true
+      },
+      {
+        "name": "goods_id",
+        "mysqlType": "bigint",
+        "comment": "商品ID",
+        "title": "商品ID",
+        "nullable": false,
+        "unsigned": false,
+        "isPrimary": false,
+        "isAutoInc": false
+      },
+      {
+        "name": "user_id",
+        "mysqlType": "bigint",
+        "comment": "提问用户ID",
+        "title": "提问用户ID",
+        "nullable": false,
+        "unsigned": false,
+        "isPrimary": false,
+        "isAutoInc": false
+      },
+      {
+        "name": "content",
+        "mysqlType": "varchar(500)",
+        "comment": "问题内容",
+        "title": "问题内容",
+        "nullable": false,
+        "unsigned": false,
+        "isPrimary": false,
+        "isAutoInc": false,
+        "default": ""
+      },
+      {
+        "name": "answer",
+        "mysqlType": "varchar(1000)",
+        "comment": "商家答复",
+        "title": "商家答复",
+        "nullable": false,
+        "unsigned": false,
+        "isPrimary": false,
+        "isAutoInc": false,
+        "default": ""
+      },
+      {
+        "name": "answered_at",
+        "mysqlType": "datetime",
+        "comment": "答复时间",
+        "title": "答复时间",
+        "nullable": true,
+        "unsigned": false,
+        "isPrimary": false,
+        "isAutoInc": false
+      },
+      {
+        "name": "status",
+        "mysqlType": "varchar(16)",
+        "comment": "展示状态：visible/hidden",
+        "title": "展示状态",
+        "nullable": false,
+        "unsigned": false,
+        "isPrimary": false,
+        "isAutoInc": false,
+        "default": "visible"
+      },
+      {
+        "name": "created_at",
+        "mysqlType": "datetime",
+        "comment": "创建时间",
+        "title": "创建时间",
+        "nullable": false,
+        "unsigned": false,
+        "isPrimary": false,
+        "isAutoInc": false,
+        "default": "CURRENT_TIMESTAMP"
+      },
+      {
+        "name": "updated_at",
+        "mysqlType": "datetime",
+        "comment": "更新时间",
+        "title": "更新时间",
+        "nullable": false,
+        "unsigned": false,
+        "isPrimary": false,
+        "isAutoInc": false,
+        "default": "CURRENT_TIMESTAMP"
+      }
+    ],
+    "indexes": [
+      {
+        "name": "idx_goods_question_goods",
+        "cols": ["goods_id", "status", "id"],
+        "unique": false
+      },
+      {
+        "name": "idx_goods_question_user",
+        "cols": ["user_id", "id"],
+        "unique": false
+      }
+    ],
+    "enums": [
+      {
+        "column": "status",
+        "items": [
+          { "key": "Visible", "value": "visible", "valueType": "string", "label": "展示中" },
+          { "key": "Hidden", "value": "hidden", "valueType": "string", "label": "已隐藏" }
+        ]
+      }
+    ]
+  }
+}

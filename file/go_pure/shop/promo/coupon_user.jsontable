@@ -1,0 +1,125 @@
+{
+  "table": {
+    "tableName": "coupon_user",
+    "modelName": "coupon_user",
+    "tableComment": "用户优惠券",
+    "frontend": false,
+    "adminQueryMode": "empty",
+    "appQuery": false,
+    "manualUpdateTime": false,
+    "genAdd": false,
+    "genEdit": false,
+    "genDelete": false,
+    "genDetail": false,
+    "columns": [
+      {
+        "name": "id",
+        "mysqlType": "bigint",
+        "comment": "主键",
+        "title": "领取ID",
+        "nullable": false,
+        "unsigned": false,
+        "isPrimary": true,
+        "isAutoInc": true
+      },
+      {
+        "name": "coupon_id",
+        "mysqlType": "bigint",
+        "comment": "优惠券模板ID",
+        "title": "优惠券模板ID",
+        "nullable": false,
+        "unsigned": false,
+        "isPrimary": false,
+        "isAutoInc": false,
+        "default": "0"
+      },
+      {
+        "name": "user_id",
+        "mysqlType": "bigint",
+        "comment": "领取用户ID",
+        "title": "领取用户ID",
+        "nullable": false,
+        "unsigned": false,
+        "isPrimary": false,
+        "isAutoInc": false,
+        "default": "0"
+      },
+      {
+        "name": "status",
+        "mysqlType": "varchar(16)",
+        "comment": "状态：unused/used/expired",
+        "title": "状态",
+        "nullable": false,
+        "unsigned": false,
+        "isPrimary": false,
+        "isAutoInc": false,
+        "default": "unused"
+      },
+      {
+        "name": "order_id",
+        "mysqlType": "bigint",
+        "comment": "使用的订单ID",
+        "title": "订单ID",
+        "nullable": false,
+        "unsigned": false,
+        "isPrimary": false,
+        "isAutoInc": false,
+        "default": "0"
+      },
+      {
+        "name": "used_at",
+        "mysqlType": "datetime",
+        "comment": "使用时间",
+        "title": "使用时间",
+        "nullable": true,
+        "unsigned": false,
+        "isPrimary": false,
+        "isAutoInc": false
+      },
+      {
+        "name": "created_at",
+        "mysqlType": "datetime",
+        "comment": "领取时间",
+        "title": "领取时间",
+        "nullable": false,
+        "unsigned": false,
+        "isPrimary": false,
+        "isAutoInc": false,
+        "default": "CURRENT_TIMESTAMP"
+      },
+      {
+        "name": "updated_at",
+        "mysqlType": "datetime",
+        "comment": "更新时间",
+        "title": "更新时间",
+        "nullable": false,
+        "unsigned": false,
+        "isPrimary": false,
+        "isAutoInc": false,
+        "default": "CURRENT_TIMESTAMP"
+      }
+    ],
+    "indexes": [
+      {
+        "name": "uk_coupon_user",
+        "cols": ["coupon_id", "user_id"],
+        "unique": true
+      },
+      {
+        "name": "idx_coupon_user_user",
+        "cols": ["user_id", "status", "id"],
+        "unique": false
+      }
+    ],
+    "enums": [
+      {
+        "column": "status",
+        "items": [
+          { "key": "Unused", "value": "unused", "valueType": "string", "label": "未使用" },
+          { "key": "Used", "value": "used", "valueType": "string", "label": "已使用" },
+          { "key": "Expired", "value": "expired", "valueType": "string", "label": "已过期" }
+        ]
+      }
+    ]
+  }
+}

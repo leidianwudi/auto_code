@@ -104,7 +104,8 @@ DatabaseTableSnapshot TableDatabaseService::readTable(const JsonTableConfig &con
     accore::AcJsonValue idxParams = accore::AcJsonValue::makeObject();
     idxParams.set(QString::fromLatin1(AcDB::kSql),
                   accore::AcJsonValue(
-                      QStringLiteral("SELECT INDEX_NAME, NON_UNIQUE, SEQ_IN_INDEX, COLUMN_NAME "
+                      QStringLiteral("SELECT INDEX_NAME, NON_UNIQUE, INDEX_TYPE, SEQ_IN_INDEX, "
+                                     "COLUMN_NAME "
                                      "FROM INFORMATION_SCHEMA.STATISTICS "
                                      "WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = %1 "
                                      "ORDER BY INDEX_NAME, SEQ_IN_INDEX")
@@ -129,6 +130,13 @@ DatabaseTableSnapshot TableDatabaseService::readTable(const JsonTableConfig &con
           JsonTableIndex index;
           index.name = name;
           index.unique = row.value(QStringLiteral("NON_UNIQUE")).toString() == QStringLiteral("0");
+          // INFORMATION_SCHEMA.STATISTICS 不提供 WITH PARSER，解析器留空
+          if (row.value(QStringLiteral("INDEX_TYPE"))
+                  .toString()
+                  .compare(QStringLiteral("FULLTEXT"), Qt::CaseInsensitive) == 0) {
+            index.type = QStringLiteral("fulltext");
+            index.unique = false;
+          }
           dbIndexes.append(index);
         }
         dbIndexes[position].cols << column;

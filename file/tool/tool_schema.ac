@@ -23,6 +23,16 @@ export function validJoinAlias(name: String): Bool {
   return true;
 }
 
+/// 全文索引允许的列类型（MySQL InnoDB 字符/文本列）。
+export function fulltextColumnAllowed(mysqlType: String): Bool {
+  if (mysqlType == null) { return false; }
+  let t: String = mysqlType.trim().toLowerCase();
+  let p: Number = t.indexOf("(");
+  if (p >= 0) { t = t.substring(0, p).trim(); }
+  return t == "char" || t == "varchar" || t == "tinytext" || t == "text" ||
+         t == "mediumtext" || t == "longtext";
+}
+
 /// 先校验整张表，再允许写代码或生成DDL；错误明确到具体表和列。
 export function validateTableSchema(table: Object): Bool {
   let name: String = table["tableName"];
@@ -42,6 +52,7 @@ export function validateTableSchema(table: Object): Bool {
     return false;
   }
   let seen: Object = {};
+  let columnTypes: Object = {};
   for (column in columns) {
     let col: String = column["name"];
     let colComment: String = column["comment"];
@@ -55,6 +66,7 @@ export function validateTableSchema(table: Object): Bool {
       valid = false;
     }
     seen[col] = true;
+    columnTypes[col] = columnType;
     if (colComment == null || colComment.trim() == "") {
       printError("列缺少数据库注释：" + name + "." + col);
       valid = false;
@@ -62,6 +74,68 @@ export function validateTableSchema(table: Object): Bool {
     if (columnType == null || columnType.trim() == "") {
       printError("列缺少数据库类型：" + name + "." + col);
       valid = false;
+    }
+  }
+  // 索引：仅对全文索引做严格校验（新增能力）；旧普通/唯一索引保持原行为，
+  // 不新增命名/空列限制，避免历史配置在生成期被拦下。
+  let indexes: Object[] = table["indexes"];
+  if (indexes != null) {
+    let indexNames: Object = {};
+    for (index in indexes) {
+      let indexName: String = index["name"];
+      if (indexName == null) { indexName = ""; }
+      let rawType: String = index["type"];
+      let indexType: String = "";
+      if (rawType != null) { indexType = rawType.toLowerCase(); }
+      if (indexType != "" && indexType != "normal" && indexType != "unique" && indexType != "fulltext") {
+        printError("索引类型无效（只允许空/normal/unique/fulltext）：" + name + "." + indexName);
+        valid = false;
+      }
+      let isFulltext: Bool = indexType == "fulltext";
+      if (!isFulltext) {
+        let parser: String = index["parser"];
+        if (parser != null && parser.trim() != "") {
+          printError("只有全文索引可配置解析器：" + name + "." + indexName);
+          valid = false;
+        }
+        continue;
+      }
+      // 全文索引为新增能力：命名/列/解析器均按严格规则校验
+      if (!validPhysicalName(indexName, true)) {
+        printError("全文索引名只允许小写字母、数字和下划线：" + name + "." + indexName);
+        valid = false;
+      }
+      if (indexNames[indexName] == true) {
+        printError("索引名重复：" + name + "." + indexName);
+        valid = false;
+      }
+      indexNames[indexName] = true;
+      let isUnique: Bool = index["unique"] == true || indexType == "unique";
+      if (isUnique) {
+        printError("索引不能同时是全文索引和唯一索引：" + name + "." + indexName);
+        valid = false;
+      }
+      let parser: String = index["parser"];
+      if (parser != null && parser.trim() != "" && parser.toLowerCase() != "ngram") {
+        printError("全文解析器只允许 ngram：" + name + "." + indexName);
+        valid = false;
+      }
+      let indexCols: String[] = index["cols"];
+      if (indexCols == null || indexCols.length == 0) {
+        printError("全文索引缺少字段：" + name + "." + indexName);
+        valid = false;
+      }
+      if (indexCols != null) {
+        for (field in indexCols) {
+          if (field == null || columnTypes[field] == null) {
+            printError("索引列不存在：" + name + "." + indexName + " -> " + field);
+            valid = false;
+          } else if (!fulltextColumnAllowed(columnTypes[field])) {
+            printError("全文索引只允许 char/varchar/text 列：" + name + "." + indexName + " -> " + field);
+            valid = false;
+          }
+        }
+      }
     }
   }
   // 翻译表由主表内嵌声明，后台单独生成时也不能绕过物理名称校验。
@@ -177,7 +251,21 @@ export function schemaIndex(index: Object): String {
     assert(validPhysicalName(field, false), "不合法的索引列：" + field);
     parts.append("`" + field + "`");
   }
-  return (index["unique"] == true ? "UNIQUE KEY " : "KEY ") + "`" + name + "` (" + parts.join(", ") + ")";
+  let rawType: String = index["type"];
+  let indexType: String = "";
+  if (rawType != null) { indexType = rawType.toLowerCase(); }
+  let isFulltext: Bool = indexType == "fulltext";
+  let isUnique: Bool = isFulltext ? false : (index["unique"] == true || indexType == "unique");
+  let head: String = isFulltext ? "FULLTEXT KEY " : (isUnique ? "UNIQUE KEY " : "KEY ");
+  let sql: String = head + "`" + name + "` (" + parts.join(", ") + ")";
+  if (isFulltext) {
+    let parser: String = index["parser"];
+    if (parser != null && parser.trim() != "") {
+      assert(parser.toLowerCase() == "ngram", "不支持的全文解析器：" + name + "." + parser);
+      sql = sql + " WITH PARSER " + parser.toLowerCase();
+    }
+  }
+  return sql;
 }
 
 /// 按已验证的配置生成建表语句，不向仓库输出初始化或迁移SQL文件。
