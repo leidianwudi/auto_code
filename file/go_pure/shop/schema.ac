@@ -1,6 +1,45 @@
 /// @file schema.ac — shop元数据建表入口，只创建缺少的表、列和索引，不删除或重置数据。
+/// 全文索引额外校验解析器（SHOW CREATE TABLE）：与配置不一致时只报错并终止，不自动重建。
 import { validateTableSchema, schemaCreate, schemaColumn, schemaIndex } from "../../tool/tool_schema.ac";
 import { deriveI18nTable } from "../../crud_gin/template/main_api.ac";
+
+/// 从 SHOW CREATE TABLE 的 DDL 中提取指定全文索引的解析器。
+/// 返回 { found, parser }：found=false 表示 DDL 中未定位到该索引；
+/// parser 为空串表示索引存在但未声明 WITH PARSER（使用数据库默认解析器）。
+function fulltextParserInfo(ddl: String, indexName: String): Object {
+  let result: Object = { found: false, parser: "" };
+  if (ddl == null || ddl == "" || indexName == null || indexName == "") { return result; }
+  let lowerDdl: String = ddl.toLowerCase();
+  let needle: String = "fulltext key `" + indexName.toLowerCase() + "`";
+  let namePos: Number = lowerDdl.indexOf(needle);
+  if (namePos < 0) { return result; }
+  result["found"] = true;
+  let openPos: Number = ddl.indexOf("(", namePos);
+  if (openPos < 0) { return result; }
+  let closePos: Number = ddl.indexOf(")", openPos);
+  if (closePos < 0) { return result; }
+  // 右括号后到行尾/下一个逗号之间是本索引的选项区（WITH PARSER 等）
+  let tailStart: Number = closePos + 1;
+  let tailEnd: Number = ddl.length;
+  let newlinePos: Number = ddl.indexOf("\n", tailStart);
+  if (newlinePos >= 0 && newlinePos < tailEnd) { tailEnd = newlinePos; }
+  let commaPos: Number = ddl.indexOf(",", tailStart);
+  if (commaPos >= 0 && commaPos < tailEnd) { tailEnd = commaPos; }
+  let tail: String = ddl.substring(tailStart, tailEnd).toLowerCase();
+  let parserPos: Number = tail.indexOf("with parser");
+  if (parserPos < 0) { return result; }
+  let after: String = tail.substring(parserPos + 11).trim();
+  if (after.startsWith("`")) { after = after.substring(1); }
+  let allowed: String = "abcdefghijklmnopqrstuvwxyz0123456789_";
+  let parser: String = "";
+  for (let i = 0; i < after.length; i = i + 1) {
+    let ch: String = after[i];
+    if (allowed.indexOf(ch) < 0) { break; }
+    parser = parser + ch;
+  }
+  result["parser"] = parser;
+  return result;
+}
 
 main {
   let project: Object = readJson(scriptDir() + "/project.acproj");
@@ -34,6 +73,7 @@ main {
   // 全部配置通过后才连接数据库，连接和凭据只从项目配置读取。
   let db = new DB(dbConfig);
   let changed: Number = 0;
+  let parserMismatch: Number = 0;
   for (table in tables) {
     let name: String = table["tableName"];
     let existing: Object[] = db.tableSchema({table: name});
@@ -54,9 +94,42 @@ main {
         }
       }
       // 按索引列、唯一性与类型（普通/唯一/全文）判断等价索引，已有其他名称的索引不重复添加。
-      // 全文解析器不参与比较：INFORMATION_SCHEMA.STATISTICS 不提供 WITH PARSER 信息。
       let actual: Object[] = db.query({sql: "SELECT INDEX_NAME AS name, NON_UNIQUE AS non_unique, INDEX_TYPE AS index_type, GROUP_CONCAT(COLUMN_NAME ORDER BY SEQ_IN_INDEX SEPARATOR ',') AS fields FROM INFORMATION_SCHEMA.STATISTICS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='" + name + "' GROUP BY INDEX_NAME, NON_UNIQUE, INDEX_TYPE"});
       let indexes: Object[] = table["indexes"];
+      // 全文解析器：INFORMATION_SCHEMA 不提供 WITH PARSER，解析 SHOW CREATE TABLE 获取。
+      // actualParsers 仅记录能在 DDL 中定位到的全文索引（空串 = 数据库默认解析器）。
+      let actualParsers: Object = {};
+      let needParser: Bool = false;
+      if (indexes != null) {
+        for (index in indexes) {
+          let rawType: String = index["type"];
+          if (rawType != null && rawType.toLowerCase() == "fulltext") { needParser = true; }
+        }
+      }
+      if (needParser) {
+        let createRows: Object[] = db.query({sql: "SHOW CREATE TABLE `" + name + "`"});
+        let ddl: String = "";
+        if (createRows != null && createRows.length > 0) {
+          // MySQL 返回列名 Create Table；按值扫描兼容不同驱动/大小写
+          for (value in createRows[0].values()) {
+            let text: String = "" + value;
+            if (text.toUpperCase().includes("CREATE TABLE")) { ddl = text; }
+          }
+        }
+        if (ddl == "") {
+          printError("无法读取 SHOW CREATE TABLE，跳过全文解析器校验：" + name);
+        } else {
+          for (item in actual) {
+            if (("" + item["index_type"]).toUpperCase() == "FULLTEXT") {
+              let itemName: String = "" + item["name"];
+              let info: Object = fulltextParserInfo(ddl, itemName);
+              if (info["found"] == true) {
+                actualParsers[itemName.toLowerCase()] = "" + info["parser"];
+              }
+            }
+          }
+        }
+      }
       if (indexes != null) {
         for (index in indexes) {
           let fields: String[] = index["cols"];
@@ -65,13 +138,45 @@ main {
           if (rawType != null) { indexType = rawType.toLowerCase(); }
           let wantFulltext: Bool = indexType == "fulltext";
           let wantUnique: Bool = wantFulltext ? false : (index["unique"] == true || indexType == "unique");
-          let found: Bool = false;
+          let wantParser: String = "";
+          if (wantFulltext) {
+            let rawParser: String = index["parser"];
+            if (rawParser != null) { wantParser = rawParser.trim().toLowerCase(); }
+          }
+          let shapeFound: Bool = false;
+          let parserMatched: Bool = false;
+          let actualParser: String = "";
+          let matchedIndexName: String = "";
           for (item in actual) {
             let isUnique: Bool = ("" + item["non_unique"]) == "0";
             let isFulltext: Bool = ("" + item["index_type"]).toUpperCase() == "FULLTEXT";
-            if (item["fields"] == fields.join(",") && isUnique == wantUnique && isFulltext == wantFulltext) { found = true; }
+            if (item["fields"] == fields.join(",") && isUnique == wantUnique && isFulltext == wantFulltext) {
+              shapeFound = true;
+              if (!wantFulltext) {
+                parserMatched = true;
+              } else {
+                let itemName: String = "" + item["name"];
+                let parserKey: String = itemName.toLowerCase();
+                if (actualParsers[parserKey] == null) {
+                  // DDL 未定位到该索引或读取失败：退回按列/类型匹配
+                  parserMatched = true;
+                } else if (("" + actualParsers[parserKey]).toLowerCase() == wantParser) {
+                  parserMatched = true;
+                } else {
+                  actualParser = "" + actualParsers[parserKey];
+                  matchedIndexName = itemName;
+                }
+              }
+            }
           }
-          if (!found) {
+          if (shapeFound && wantFulltext && !parserMatched) {
+            let wantText: String = wantParser == "" ? "(默认)" : wantParser;
+            let actualText: String = actualParser == "" ? "(默认)" : actualParser;
+            printError("全文索引解析器不一致：" + name + "." + matchedIndexName
+                       + " 期望 " + wantText + "，实际 " + actualText
+                       + "；请先删除该索引后重新运行同步");
+            parserMismatch = parserMismatch + 1;
+          } else if (!shapeFound) {
             db.exec({sql: "ALTER TABLE `" + name + "` ADD " + schemaIndex(index)});
             printLog("添加索引：" + name + "." + index["name"]);
             changed = changed + 1;
@@ -81,5 +186,6 @@ main {
     }
   }
   db.disconnect();
+  assert(parserMismatch == 0, "存在 " + parserMismatch + " 个全文索引解析器与配置不一致，请按日志手动重建后重新运行");
   printLog("shop结构同步完成，变更项：" + changed);
 }
