@@ -336,6 +336,21 @@
           "settle_at"
         ],
         "unique": false
+      },
+      {
+        "name": "idx_created_at",
+        "cols": [
+          "created_at"
+        ],
+        "unique": false
+      },
+      {
+        "name": "idx_shop_created",
+        "cols": [
+          "shop_id",
+          "created_at"
+        ],
+        "unique": false
       }
     ],
     "frontend": false,
