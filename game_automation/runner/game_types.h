@@ -5,7 +5,7 @@
 #include <stdexcept>
 
 namespace GameTest {
-inline constexpr char kRunnerVersion[] = "0.3.0";
+inline constexpr char kRunnerVersion[] = "0.5.4";
 inline constexpr int kProtocolVersion = 1;
 inline constexpr int kCapabilityVersion = 1;
 /// @brief 结果契约版本；v2 引入 taskId、任务聚合和显式重跑策略，旧 summary 不再读取。
@@ -47,7 +47,8 @@ inline QString statusFor(int code) {
 
 /// @brief 多用例汇总保留最高优先级失败，不让取消覆盖原始错误。
 inline int aggregateCode(int left, int right) {
-  if (left < ExitOk || left > ExitCancelled || right < ExitOk || right > ExitCancelled) return ExitInternal;
+  if (left < ExitOk || left > ExitCancelled || right < ExitOk || right > ExitCancelled)
+    return ExitInternal;
   const int rank[] = {0, 2, 3, 4, 6, 5, 7, 1};
   return rank[right] > rank[left] ? right : left;
 }

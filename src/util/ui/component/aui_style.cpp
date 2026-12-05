@@ -285,6 +285,20 @@ QString AuiStyle::menuButtonStyleSheet() {
       .arg(textColor().name(), hoverBackground().name(), borderColor().name());
 }
 
+QString AuiStyle::segmentButtonStyleSheet() {
+  // 容器与按钮都完全透明、无边框；仅悬停时显示主题底色，
+  // 当前项只通过图标 On 态（高亮色）区分。
+  return QStringLiteral(
+             "QWidget[auiSegmentGroup=\"true\"] { background: transparent; border: none; }"
+             "QWidget[auiSegmentGroup=\"true\"] QToolButton { color: %1;"
+             " background: transparent; border: none; padding: 0px; font-size: 12px; }"
+             "QWidget[auiSegmentGroup=\"true\"] QToolButton:checked { background: transparent;"
+             " border: none; }"
+             "QWidget[auiSegmentGroup=\"true\"] QToolButton:hover { background: %2;"
+             " border: none; border-radius: 3px; }")
+      .arg(textColor().name(), hoverBackground().name());
+}
+
 QString AuiStyle::menuStyleSheet() {
   // 直接设置到 QMenu 上，QMenu 是弹出式顶层窗口，不继承主窗口样式表
   return QStringLiteral(

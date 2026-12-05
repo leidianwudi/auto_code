@@ -8,6 +8,7 @@
 #include <QRegularExpression>
 #include <QSet>
 
+#include "game_automation/capability/api_contract.h"
 #include "game_automation/capability/vm/vm_config.h"
 #include "game_automation/common/json_io.h"
 #include "game_automation/common/storage_identity.h"
@@ -15,6 +16,7 @@
 #include "protocol_keys.h"
 #include "run_support.h"
 #include "src/engine/ac_api_version.h"
+#include "target_recovery.h"
 
 namespace GameTest {
 /// @brief 严格 JSON 结构校验：未知字段直接拒绝，并用 JSON Pointer 指出位置。
@@ -54,7 +56,7 @@ int CasePackage::timeout(const QString &phase, int fallback) const {
   return int(number);
 }
 
-CasePackage CasePackage::load(const QString &directory) {
+CasePackage CasePackage::load(const QString &directory, bool compileVisual) {
   CasePackage package;
   package.root = QFileInfo(directory).canonicalFilePath();
   if (!QFileInfo(package.root).isDir())
@@ -66,34 +68,50 @@ CasePackage CasePackage::load(const QString &directory) {
   package.manifest = readObject(package.resolve("manifest.json"));
   package.config = readObject(package.resolve("case.json"));
   rejectUnknown(package.manifest,
-                {"schemaVersion", "engineApiVersion", "capabilityVersion", "gameId", "id", "name",
-                 "entry", "setup", "teardown", "recovery", "target", "timeouts", "retry",
-                 "models", "skip", "requiredCapabilities", "guards", "inputs", "caseType"},
+                {"schemaVersion",
+                 "engineApiVersion",
+                 "capabilityVersion",
+                 "gameId",
+                 "id",
+                 "name",
+                 "entry",
+                 "setup",
+                 "teardown",
+                 "recovery",
+                 "target",
+                 "timeouts",
+                 "retry",
+                 "models",
+                 "skip",
+                 "requiredCapabilities",
+                 "guards",
+                 "inputs",
+                 "caseType",
+                 "targetHealth",
+                 "authoring"},
                 "manifest.json");
-  rejectUnknown(package.config,
-                {"source", "profile", "profiles", "templates", "rois", "params", "detector",
-                 "calibration"},
-                "case.json");
+  rejectUnknown(
+      package.config,
+      {"source", "profile", "profiles", "templates", "rois", "params", "detector", "calibration"},
+      "case.json");
   rejectUnknown(package.manifest.value("timeouts").toObject(),
                 {"startup", "setup", "entry", "teardown", "recovery", "attempt", "cancelGrace"},
                 "manifest.json/timeouts");
   rejectUnknown(package.manifest.value("retry").toObject(), {"count", "reasons"},
                 "manifest.json/retry");
   rejectUnknown(package.manifest.value("target").toObject(),
-                {"title", "className", "match", "activate", "processId"},
-                "manifest.json/target");
+                {"title", "className", "match", "activate", "processId"}, "manifest.json/target");
   const auto sourceObject = package.config.value("source").toObject();
   rejectUnknown(sourceObject, {"type", "path", "adb", "vm", "capture", "resourceId"},
                 "case.json/source");
-  rejectUnknown(sourceObject.value("adb").toObject(), {"path", "serial"},
-                "case.json/source/adb");
+  rejectUnknown(sourceObject.value("adb").toObject(), {"path", "serial"}, "case.json/source/adb");
   rejectUnknown(sourceObject.value("vm").toObject(),
                 {"provider", "path", "name", "user", "userEnv", "password", "passwordEnv",
                  "inputCommand", "timeoutMs"},
                 "case.json/source/vm");
   rejectUnknown(package.config.value("detector").toObject(),
-                {"model", "ep", "deviceId", "deviceName", "inputSize", "allowCpuNodes",
-                 "roi", "conf", "iou", "classes"},
+                {"model", "ep", "deviceId", "deviceName", "inputSize", "allowCpuNodes", "roi",
+                 "conf", "iou", "classes", "warmupRuns", "minBoxPx"},
                 "case.json/detector");
   const auto profileSections = package.config.value("profiles").toObject();
   for (auto it = profileSections.begin(); it != profileSections.end(); ++it) {
@@ -103,11 +121,13 @@ CasePackage CasePackage::load(const QString &directory) {
                   {"w", "h", "dpiScale", "uiScale", "rois", "templates", "detector"},
                   "case.json/profiles/" + it.key());
   }
+  if (package.manifest.contains("targetHealth") && !package.manifest["targetHealth"].isObject())
+    throw Error(ExitPackage, "package", "targetHealth must be an object");
+  TargetRecovery::parse(package.manifest.value("targetHealth").toObject());
   const auto caseType = package.manifest.value("caseType");
-  if (!caseType.isUndefined() &&
-      (!caseType.isString() ||
-       (caseType.toString() != "business" && caseType.toString() != "smoke" &&
-        caseType.toString() != "diagnostic")))
+  if (!caseType.isUndefined() && (!caseType.isString() || (caseType.toString() != "business" &&
+                                                           caseType.toString() != "smoke" &&
+                                                           caseType.toString() != "diagnostic")))
     throw Error(ExitPackage, "package",
                 "manifest.json/caseType must be business, smoke or diagnostic");
   if (package.manifest[Protocol::kSchemaVersion].toInt(-1) != 2)
@@ -127,7 +147,17 @@ CasePackage CasePackage::load(const QString &directory) {
   if (package.gameId.endsWith('.') || package.id.endsWith('.') ||
       !validStorageComponent(storageName))
     throw Error(ExitPackage, "package", "Case identity is not a valid Windows storage name");
-  package.resolve(package.manifest.value("entry").toString());
+  const auto authoring = package.manifest.value("authoring");
+  if (!authoring.isUndefined()) {
+    if (!authoring.isObject()) throw Error(ExitPackage, "flow", "authoring requires object");
+    rejectUnknown(authoring.toObject(), {"mode", "flow"}, "authoring");
+    if (authoring.toObject()["mode"] != "visual")
+      throw Error(ExitPackage, "flow", "Unknown authoring mode");
+    package.flowFile = authoring.toObject()["flow"].toString();
+    package.resolve(package.flowFile);
+    package.manifest["entry"] = "__visual_entry.ac";
+  } else
+    package.resolve(package.manifest.value("entry").toString());
   for (const auto &phase : {"setup", "teardown", "recovery"})
     if (package.manifest.contains(phase)) package.resolve(package.manifest[phase].toString());
   for (const auto &phase :
@@ -145,7 +175,7 @@ CasePackage CasePackage::load(const QString &directory) {
   for (auto it = templates.begin(); it != templates.end(); ++it) {
     if (!it.value().isObject())
       throw Error(ExitPackage, "package", "Template must be an object: " + it.key());
-    rejectUnknown(it.value().toObject(), {"path", "threshold", "roi", "scale"},
+    rejectUnknown(it.value().toObject(), {"path", "threshold", "roi", "scale", "displayName"},
                   "case.json/templates/" + it.key());
     package.resolve(it.value().toObject()["path"].toString());
   }
@@ -187,8 +217,7 @@ CasePackage CasePackage::load(const QString &directory) {
   for (auto it = rois.begin(); it != rois.end(); ++it) {
     if (!it.value().isObject())
       throw Error(ExitPackage, "package", "ROI must be an object: " + it.key());
-    rejectUnknown(it.value().toObject(), {"x", "y", "w", "h"},
-                  "case.json/rois/" + it.key());
+    rejectUnknown(it.value().toObject(), {"x", "y", "w", "h"}, "case.json/rois/" + it.key());
     const auto roi = it.value().toObject();
     for (const auto &field : {"x", "y", "w", "h"}) {
       const auto value = roi[field];
@@ -216,12 +245,21 @@ CasePackage CasePackage::load(const QString &directory) {
     throw Error(ExitPackage, "package", "manifest.json/skip must be boolean");
   if (package.manifest.contains("inputs") && !package.manifest["inputs"].isArray())
     throw Error(ExitPackage, "package", "manifest.json/inputs must be an array");
+  if (compileVisual && !package.flowFile.isEmpty()) {
+    package.flow =
+        FlowCompiler::compile(readObject(package.resolve(package.flowFile)), package.config,
+                              gameApiDescriptors(), package.root, package.flowFile);
+    for (const auto &dependency : package.flow.dependencies) package.resolve(dependency);
+    auto required = package.manifest.value("requiredCapabilities").toArray();
+    for (const auto &capability : package.flow.capabilities)
+      if (!required.contains(capability)) required.append(capability);
+    package.manifest["requiredCapabilities"] = required;
+  }
   return package;
 }
 
 void CasePackage::applyProfile(const QString &name) {
-  if (name.isEmpty())
-    throw Error(ExitPackage, "package", "Profile name must be nonempty");
+  if (name.isEmpty()) throw Error(ExitPackage, "package", "Profile name must be nonempty");
   const auto profiles = config.value("profiles").toObject();
   if (!profiles.value(name).isObject())
     throw Error(ExitPackage, "package", "Select an existing case.profile: " + name);
@@ -247,6 +285,20 @@ void CasePackage::applyProfile(const QString &name) {
     }
   config["profile"] = name;
   profile = name;
+  if (!flowFile.isEmpty() && !flow.source.isEmpty())
+    flow = FlowCompiler::compile(readObject(resolve(flowFile)), config, gameApiDescriptors(), root,
+                                 flowFile);
+}
+
+void CasePackage::applyParameters(const QJsonObject &values) {
+  auto parameters = config.value("params").toObject();
+  for (auto it = values.begin(); it != values.end(); ++it) parameters[it.key()] = it.value();
+  auto candidate = config;
+  candidate["params"] = parameters;
+  if (!flowFile.isEmpty())
+    flow = FlowCompiler::compile(readObject(resolve(flowFile)), candidate, gameApiDescriptors(),
+                                 root, flowFile);
+  config = candidate;
 }
 
 QStringList CasePackage::discover(const QString &directory) {

@@ -20,6 +20,7 @@
 #include <QPair>
 #include <QString>
 #include <QVariant>
+#include <functional>
 #include <initializer_list>
 
 class QComboBox;
@@ -55,7 +56,9 @@ ConfigDialogFrame beginConfigDialog(QDialog *dialog, const QString &title,
  *
  * 确定 → QDialog::accept，取消 → QDialog::reject（AuiButton::createDialogButtons 统一样式）
  */
-void finishConfigDialog(QDialog *dialog, const ConfigDialogFrame &frame);
+/// @brief 提交校验返回 false 时保持窗口与输入不变；空回调保持原有行为。
+void finishConfigDialog(QDialog *dialog, const ConfigDialogFrame &frame,
+                        const std::function<bool()> &submit = {});
 
 /// QComboBox 按 userData 选中项；未找到时选中 fallback（默认 -1 表示不改变当前项）
 void comboSelectData(QComboBox *combo, const QVariant &data, int fallback = -1);

@@ -5,6 +5,7 @@
 #include <QString>
 #include <QVector>
 #include <atomic>
+#include <functional>
 
 #include "case_package.h"
 
@@ -31,15 +32,15 @@ struct RerunSelection {
 QJsonObject describeRunOptions(const RunOptions &options);
 /// @brief 固化显式输入清单、静态 import 闭包和模型指纹；staging 完成后原子发布。
 CasePackage freezePackage(const CasePackage &package, const QString &directory,
-                          const QJsonObject &sourceOverride = {},
-                          const QString &imageOverride = {},
+                          const QJsonObject &sourceOverride = {}, const QString &imageOverride = {},
                           const std::atomic_bool *cancelled = nullptr);
 /// @brief 加载已固化包时校验文件及外部模型，避免把修改后的内容当作原运行复现。
 void verifySnapshot(const QString &directory);
 /// @brief 根据真实设备身份生成跨 runner 租约路径；离线源返回空。
 QString resourceLeasePath(const QJsonObject &source);
 /// @brief 仅在显式 --control-stdin 时消费父控制管道；管道断开即取消。
-void pollRunControl(QByteArray &pending, std::atomic_bool &cancelled);
+void pollRunControl(QByteArray &pending, std::atomic_bool &cancelled,
+                    const std::function<void(const QJsonObject &)> &onMessage = {});
 /// @brief 只接受 v2 summary；旧文件直接拒绝并提示重新生成。
 void validateSummaryV2(const QJsonObject &summary);
 /// @brief 无副作用包检查：资产、模型、profile、后端命令与凭据存在性，不启动设备。

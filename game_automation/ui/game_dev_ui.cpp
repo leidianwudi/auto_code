@@ -1,6 +1,7 @@
 #include "game_dev_ui.h"
 
 #include <QBuffer>
+#include <QButtonGroup>
 #include <QCheckBox>
 #include <QCloseEvent>
 #include <QComboBox>
@@ -8,6 +9,7 @@
 #include <QCryptographicHash>
 #include <QDateTime>
 #include <QDesktopServices>
+#include <QDialog>
 #include <QDir>
 #include <QDirIterator>
 #include <QEventLoop>
@@ -17,7 +19,6 @@
 #include <QFutureWatcher>
 #include <QGraphicsSimpleTextItem>
 #include <QHBoxLayout>
-#include <QInputDialog>
 #include <QJsonDocument>
 #include <QJsonParseError>
 #include <QLabel>
@@ -28,6 +29,7 @@
 #include <QSettings>
 #include <QSignalBlocker>
 #include <QSplitter>
+#include <QStackedWidget>
 #include <QStandardPaths>
 #include <QTextBlock>
 #include <QTextCursor>
@@ -36,27 +38,39 @@
 #include <QToolButton>
 #include <QTreeWidget>
 #include <QUrl>
+#include <QUuid>
 #include <QVBoxLayout>
 #include <QtConcurrent/QtConcurrentRun>
 #include <algorithm>
 #include <cmath>
 
 #include "annotation_draft.h"
+#include "flow_editor.h"
+#include "game_automation/authoring/visual_assets.h"
 #include "game_automation/common/json_io.h"
+#include "game_automation/common/storage_identity.h"
 #include "game_automation/runner/protocol_keys.h"
 #include "game_settings_keys.h"
 #include "image_annotator.h"
 #include "src/util/common/code_constants.h"
 #include "src/util/ui/aui_window.h"
 #include "src/util/ui/code/code_editor.h"
+#include "src/util/ui/component/aui_button.h"
+#include "src/util/ui/component/aui_combo_box.h"
+#include "src/util/ui/component/aui_icon.h"
+#include "src/util/ui/component/aui_input_dialog.h"
 #include "src/util/ui/component/aui_menu.h"
 #include "src/util/ui/component/aui_message_box.h"
 #include "src/util/ui/component/aui_splitter.h"
 #include "src/util/ui/component/aui_style.h"
+#include "src/util/ui/component/aui_tab_widget.h"
+#include "src/util/ui/component/aui_tool_bar.h"
 #include "src/util/ui/component/aui_tool_button.h"
+#include "src/util/ui/component/aui_tree.h"
 #include "src/util/ui/highlighter/light_ac.h"
 #include "src/util/ui/highlighter/light_json.h"
 #include "src/util/ui/setting_store.h"
+#include "visual_workspace.h"
 
 namespace GameTest {
 /// @brief UI 写入配置也使用原子文件替换，避免半个 JSON 包。
@@ -68,6 +82,39 @@ static bool saveBytes(const QString &path, const QByteArray &bytes) {
 /// @brief 组装单行控制命令（cancel/shutdown），键名统一走协议常量。
 static QByteArray controlLine(const char *command) {
   return QJsonDocument(QJsonObject{{"type", command}}).toJson(QJsonDocument::Compact) + '\n';
+}
+
+/// @brief 多行参数输入：与 AuiInputDialog 共用无边框标题栏和对话框按钮样式。
+static bool getMultiLineText(QWidget *parent, const QString &title, const QString &label,
+                             const QString &init, QString *text) {
+  QDialog dialog(parent);
+  dialog.setWindowTitle(title);
+  AuiWindow::setupFramelessDialog(&dialog);
+  TitleBarOptions options;
+  options.title = title;
+  options.showMinButton = false;
+  options.showMaxButton = false;
+  options.closeRejectsDialog = true;
+  const auto titleBar = AuiWindow::createTitleBar(&dialog, options);
+  auto *content = new QWidget;
+  auto *layout = new QVBoxLayout(content);
+  layout->setContentsMargins(16, 12, 16, 12);
+  layout->setSpacing(8);
+  layout->addWidget(new QLabel(label, content));
+  auto *edit = new QPlainTextEdit(init, content);
+  edit->setMinimumHeight(120);
+  layout->addWidget(edit, 1);
+  const auto buttons = AuiButton::createDialogButtons(&dialog, true);
+  AuiButton::applyCompactDialogButtonStyle(buttons.okBtn);
+  AuiButton::applyCompactDialogButtonStyle(buttons.cancelBtn);
+  QObject::connect(buttons.okBtn, &QPushButton::clicked, &dialog, &QDialog::accept);
+  QObject::connect(buttons.cancelBtn, &QPushButton::clicked, &dialog, &QDialog::reject);
+  layout->addLayout(buttons.layout);
+  AuiWindow::applyWindowFrame(&dialog, titleBar.titleBar, content);
+  dialog.resize(460, 300);
+  if (dialog.exec() != QDialog::Accepted) return false;
+  *text = edit->toPlainText();
+  return true;
 }
 
 /// @brief 识别结果标签配色：固定高对比色，深浅截图上都能区分多个类别。
@@ -93,23 +140,24 @@ GameDevUi::GameDevUi(QWidget *parent) : QMainWindow(parent) {
       m_log->appendPlainText(QStringLiteral("标注草稿保存失败：") + error);
   });
   m_fileWatcher = new QFileSystemWatcher(this);
-  connect(m_fileWatcher, &QFileSystemWatcher::fileChanged, this,
-          &GameDevUi::onWatchedFileChanged);
+  connect(m_fileWatcher, &QFileSystemWatcher::fileChanged, this, &GameDevUi::onWatchedFileChanged);
   connect(m_fileWatcher, &QFileSystemWatcher::directoryChanged, this,
           &GameDevUi::onWatchedFileChanged);
   m_splitter = new AuiSplitter(Qt::Horizontal, this);
-  m_tree = new QTreeWidget(m_splitter);
+  m_tree = AuiTree::createListTree();
   m_tree->setHeaderLabel(QStringLiteral("游戏 / 用例文件"));
+  m_splitter->addWidget(m_tree);
   m_editor = new CodeEditor(m_splitter);
   auto *right = new AuiSplitter(Qt::Vertical, m_splitter);
   m_preview = new ImageAnnotator(right);
   m_log = new QPlainTextEdit(right);
   m_log->setReadOnly(true);
   m_log->setMaximumBlockCount(2000);
-  m_diagnostics = new QTreeWidget(right);
+  m_diagnostics = AuiTree::createListTree();
   m_diagnostics->setObjectName(CodeConstants::ObjectNames::kGameDiagnostics);
   m_diagnostics->setHeaderLabels(
       {QStringLiteral("阶段 / 问题"), QString::fromUtf8(CodeConstants::UiText::kPosition)});
+  right->addWidget(m_diagnostics);
   connect(m_diagnostics, &QTreeWidget::itemDoubleClicked, this, [this](QTreeWidgetItem *item, int) {
     const QString path = item->data(0, Qt::UserRole).toString();
     if (!QFileInfo::exists(path)) return;
@@ -140,62 +188,71 @@ GameDevUi::GameDevUi(QWidget *parent) : QMainWindow(parent) {
   });
   connect(&m_versionProcess, &QProcess::finished, this,
           [this](int code, QProcess::ExitStatus status) {
-    const QFileInfo info(m_runner);
-    const auto output = QJsonDocument::fromJson(m_versionProcess.readAllStandardOutput()).object();
-    const bool compatible =
-        status == QProcess::NormalExit && code == 0 &&
-        output.value("protocolVersion").toInt() == 1 &&
-        output.value(Protocol::kCapabilityVersion).toInt() == 1 &&
-        output.value(Protocol::kEngineApiVersion).toInt() == 1 && info.exists();
-    m_runnerCompatible = compatible;
-    if (!compatible) {
-      m_log->appendPlainText(QStringLiteral("runner 与工作区版本不兼容"));
-      m_pendingRunArgs.clear();
-      return;
-    }
-    m_runnerIdentity = info.canonicalFilePath() + '|' + QString::number(info.size()) + '|' +
-                      QString::number(info.lastModified().toMSecsSinceEpoch());
-    if (!m_pendingRunArgs.isEmpty()) {
-      const auto arguments = m_pendingRunArgs;
-      m_pendingRunArgs.clear();
-      startRun(arguments);
-    }
-  });
+            const QFileInfo info(m_runner);
+            const auto output =
+                QJsonDocument::fromJson(m_versionProcess.readAllStandardOutput()).object();
+            const bool compatible =
+                status == QProcess::NormalExit && code == 0 &&
+                output.value("protocolVersion").toInt() == 1 &&
+                output.value(Protocol::kCapabilityVersion).toInt() == 1 &&
+                output.value(Protocol::kEngineApiVersion).toInt() == 1 &&
+                output.value("features").toArray().contains("flow.v1") &&
+                output.value("features").toArray().contains("deviceSession.v1") &&
+                output.value("features").toArray().contains("framePinnedMatch.v1") &&
+                output.value("features").toArray().contains("actionOutcome.v1") && info.exists();
+            m_runnerCompatible = compatible;
+            if (!compatible) {
+              m_log->appendPlainText(QStringLiteral("runner 与工作区版本不兼容"));
+              m_pendingRunArgs.clear();
+              if (m_visual) m_visual->setRunning(false);
+              return;
+            }
+            m_runnerIdentity = info.canonicalFilePath() + '|' + QString::number(info.size()) + '|' +
+                               QString::number(info.lastModified().toMSecsSinceEpoch());
+            if (!m_pendingRunArgs.isEmpty()) {
+              const auto arguments = m_pendingRunArgs;
+              m_pendingRunArgs.clear();
+              startRun(arguments);
+            }
+          });
   connect(&m_versionProcess, &QProcess::errorOccurred, this, [this] {
     if (m_versionProcess.state() == QProcess::NotRunning) {
       m_log->appendPlainText(m_versionProcess.errorString());
       m_pendingRunArgs.clear();
+      if (m_visual) m_visual->setRunning(false);
     }
   });
-  connect(&m_contractProcess, &QProcess::finished, this,
-          [this](int code, QProcess::ExitStatus status) {
-    const QFileInfo info(m_runner);
-    const auto output = QJsonDocument::fromJson(m_contractProcess.readAllStandardOutput()).object();
-    m_apiContract =
-        status == QProcess::NormalExit && code == 0 ? output.value("api").toArray() : QJsonArray();
-    m_apiContractIdentity = info.canonicalFilePath() + '|' + QString::number(info.size()) + '|' +
-                            QString::number(info.lastModified().toMSecsSinceEpoch());
-    if (!m_apiContractRequested) return;
-    m_apiContractRequested = false;
-    for (const auto &value : m_apiContract) {
-      const auto item = value.toObject();
-      QStringList parameters;
-      for (const auto &parameter : item["parameters"].toArray()) {
-        const auto field = parameter.toObject();
-        parameters << field["name"].toString() +
-                          (field["required"].toBool() ? QString() : QStringLiteral("?"));
-      }
-      const auto returnsValue = item["returns"];
-      const QString returnsText =
-          returnsValue.isObject()
-              ? QString::fromUtf8(
-                    QJsonDocument(returnsValue.toObject()).toJson(QJsonDocument::Compact))
-              : returnsValue.toString();
-      m_log->appendPlainText(item["name"].toString() + "({ " + parameters.join(", ") + " }) → " +
-                             returnsText);
-    }
-    showStatus(QStringLiteral("能力 API 已加载"));
-  });
+  connect(
+      &m_contractProcess, &QProcess::finished, this, [this](int code, QProcess::ExitStatus status) {
+        const QFileInfo info(m_runner);
+        const auto output =
+            QJsonDocument::fromJson(m_contractProcess.readAllStandardOutput()).object();
+        m_apiContract = status == QProcess::NormalExit && code == 0 ? output.value("api").toArray()
+                                                                    : QJsonArray();
+        m_apiContractIdentity = info.canonicalFilePath() + '|' + QString::number(info.size()) +
+                                '|' + QString::number(info.lastModified().toMSecsSinceEpoch());
+        if (m_visual) m_visual->flowEditor()->setApiContract(m_apiContract);
+        if (!m_apiContractRequested) return;
+        m_apiContractRequested = false;
+        for (const auto &value : m_apiContract) {
+          const auto item = value.toObject();
+          QStringList parameters;
+          for (const auto &parameter : item["parameters"].toArray()) {
+            const auto field = parameter.toObject();
+            parameters << field["name"].toString() +
+                              (field["required"].toBool() ? QString() : QStringLiteral("?"));
+          }
+          const auto returnsValue = item["returns"];
+          const QString returnsText =
+              returnsValue.isObject()
+                  ? QString::fromUtf8(
+                        QJsonDocument(returnsValue.toObject()).toJson(QJsonDocument::Compact))
+                  : returnsValue.toString();
+          m_log->appendPlainText(item["name"].toString() + "({ " + parameters.join(", ") +
+                                 " }) → " + returnsText);
+        }
+        showStatus(QStringLiteral("能力 API 已加载"));
+      });
   m_splitter->setSizes({220, 650, 500});
 
   // ── 标题栏 + 「工作区」菜单按钮（与主窗口的 文件/视图 按钮同款）──
@@ -212,15 +269,18 @@ GameDevUi::GameDevUi(QWidget *parent) : QMainWindow(parent) {
           });
   connect(workspaceMenu->addAction(QStringLiteral("选择 runner"), "import"), &QAction::triggered,
           this, [this] {
+            if (m_visual && m_visual->locked()) return;
             const auto path =
                 QFileDialog::getOpenFileName(this, QStringLiteral("game_runner.exe"), {}, "*.exe");
             if (!path.isEmpty()) {
               m_runner = path;
+              if (m_visual) m_visual->setRunner(path);
               invalidateRunnerContract();
             }
           });
   connect(workspaceMenu->addAction(QStringLiteral("模型目录"), "folder"), &QAction::triggered, this,
           [this] {
+            if (m_visual && m_visual->locked()) return;
             const auto path = QFileDialog::getExistingDirectory(this, QStringLiteral("模型根目录"));
             if (!path.isEmpty()) m_models = path;
           });
@@ -238,21 +298,180 @@ GameDevUi::GameDevUi(QWidget *parent) : QMainWindow(parent) {
   if (auto *titleLayout = qobject_cast<QHBoxLayout *>(m_titleBar->layout()))
     titleLayout->insertWidget(tb.contentInsertIndex, menuBtn);
 
-  // ── 内容容器：工具栏作普通控件入布局（QMainWindow 停靠区会被 applyWindowFrame
-  //    的 centralWidget 覆盖，不再使用 addToolBar/menuBar/statusBar）──
+  // ── 页面切换：标题栏「工作区」右侧的分段按钮。
+  //    两个页面互斥，一次点击切换且选中态常显，不占用内容区高度。──
+  m_pageSwitch = new QWidget(m_titleBar);
+  m_pageSwitch->setObjectName("gamePageSwitch");
+  m_pageSwitch->setProperty("auiSegmentGroup", true);
+  auto *switchLayout = new QHBoxLayout(m_pageSwitch);
+  switchLayout->setContentsMargins(1, 1, 1, 1);
+  switchLayout->setSpacing(0);
+  auto makePageButton = [this, switchLayout](const QString &text, const QString &icon,
+                                             const QString &tooltip) {
+    auto *button = new AuiToolButton(m_pageSwitch);
+    button->setText(text);
+    button->setIcon(AuiIcon::createIcon(icon));
+    button->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+    button->setToolTip(tooltip);
+    button->setCheckable(true);
+    button->setMetrics(24, AuiStyle::kSegmentButtonIconSize, 6);
+    switchLayout->addWidget(button);
+    return button;
+  };
+  m_visualNav = makePageButton(QStringLiteral("可视化"), "devices",
+                               QStringLiteral("可视化编排：连接设备、取图、录制与编辑流程"));
+  m_sourceNav = makePageButton(QStringLiteral("源码"), "code",
+                               QStringLiteral("源码与标注：高级源码、诊断与数据标注"));
+  auto *pageGroup = new QButtonGroup(m_pageSwitch);
+  pageGroup->setExclusive(true);
+  pageGroup->addButton(m_visualNav, 0);
+  pageGroup->addButton(m_sourceNav, 1);
+  if (auto *titleLayout = qobject_cast<QHBoxLayout *>(m_titleBar->layout()))
+    titleLayout->insertWidget(tb.contentInsertIndex + 1, m_pageSwitch);
+
+  // ── 内容容器：页面栈；命令条归属各自页面，切换页面时内容顶部不发生位移 ──
   auto *content = new QWidget;
   auto *contentLayout = new QVBoxLayout(content);
   contentLayout->setContentsMargins(0, 0, 0, 0);
   contentLayout->setSpacing(0);
-  auto *tools = new QToolBar(QStringLiteral("用例"), content);
+  m_pages = new QStackedWidget(content);
+  m_visual = new VisualWorkspace(m_pages);
+  // 用例/资产工具栏放进「源码与标注」页面内部，不再占用页面栈上方空间。
+  auto *sourcePage = new QWidget(m_pages);
+  auto *sourceLayout = new QVBoxLayout(sourcePage);
+  sourceLayout->setContentsMargins(0, 0, 0, 0);
+  sourceLayout->setSpacing(0);
+  auto *tools = new QToolBar(QStringLiteral("用例"), sourcePage);
   tools->setMovable(false);
   tools->setFloatable(false);
-  contentLayout->addWidget(tools);
-  auto *assets = new QToolBar(QStringLiteral("资产"), content);
+  sourceLayout->addWidget(tools);
+  auto *assets = new QToolBar(QStringLiteral("资产"), sourcePage);
   assets->setMovable(false);
   assets->setFloatable(false);
-  contentLayout->addWidget(assets);
-  contentLayout->addWidget(m_splitter, 1);
+  sourceLayout->addWidget(assets);
+  sourceLayout->addWidget(m_splitter, 1);
+  m_pages->addWidget(m_visual);
+  m_pages->addWidget(sourcePage);
+  contentLayout->addWidget(m_pages, 1);
+  connect(pageGroup, &QButtonGroup::idClicked, m_pages, &QStackedWidget::setCurrentIndex);
+  m_visualNav->setChecked(true);
+  connect(m_visual, &VisualWorkspace::interactionLockedChanged, m_editor, &CodeEditor::setReadOnly);
+  connect(m_visual, &VisualWorkspace::message, this, [this](const QString &text) {
+    m_log->appendPlainText(text);
+    showStatus(text);
+  });
+  connect(m_visual, &VisualWorkspace::createRequested, this, &GameDevUi::createVisualPackage);
+  connect(m_visual, &VisualWorkspace::openRequested, this, [this] {
+    const QString path =
+        QFileDialog::getExistingDirectory(this, QStringLiteral("打开用例目录（.gcase）或套件"));
+    if (path.isEmpty()) return;
+    if (QFileInfo(QDir(path).filePath("manifest.json")).isFile()) {
+      openPackage(path);
+      return;
+    }
+    const auto cases = QDir(path).entryList({"*.gcase"}, QDir::Dirs | QDir::NoDotAndDotDot);
+    bool ok = false;
+    const QString selected = AuiInputDialog::getItem(this, QStringLiteral("选择用例"),
+                                                     QStringLiteral("用例"), cases, 0, &ok, true);
+    if (ok && !selected.isEmpty()) openPackage(QDir(path).filePath(selected));
+  });
+  connect(m_visual, &VisualWorkspace::stopRequested, this, &GameDevUi::requestStop);
+  connect(m_visual, &VisualWorkspace::targetSelected, this, [this](const QString &target) {
+    QString key;
+    for (auto it = m_attempts.begin(); it != m_attempts.end(); ++it)
+      if (it->targetId == target && (key.isEmpty() || it->round >= m_attempts[key].round))
+        key = it.key();
+    if (!key.isEmpty()) selectAttempt(key);
+  });
+  connect(m_visual, &VisualWorkspace::debugRequested, this, [this](const QString &command) {
+    if (m_process.state() == QProcess::Running)
+      m_process.write(QJsonDocument(QJsonObject{{"type", "flowDebug"}, {"command", command}})
+                          .toJson(QJsonDocument::Compact) +
+                      '\n');
+  });
+  connect(m_visual, &VisualWorkspace::runRequested, this, [this](const RunRequest &request) {
+    if (request.caseDirectory != m_activeCase || request.runner != m_runner) {
+      m_visual->setRunning(false);
+      showStatus(QStringLiteral("运行上下文已改变，本次准备已取消"));
+      return;
+    }
+    run(false, false, &request);
+  });
+  m_visual->saveTarget = [this](const QImage &image, const QRect &rect, const QString &name,
+                                QString *error) {
+    return saveRegion(name, rect, true, error, image);
+  };
+  m_visual->assetConfig = [this] {
+    QJsonObject config;
+    QString error;
+    if (m_activeCase.isEmpty()) return QJsonObject();
+    readVersionedJson(QDir(m_activeCase).filePath("case.json"), &config, &error);
+    return VisualAssets::effective(config);
+  };
+  m_visual->commitAssets = [this](const QJsonArray &operations, QString *error) {
+    if (m_visual->locked() || m_activeCase.isEmpty()) return false;
+    const QString path = QDir(m_activeCase).filePath("case.json");
+    if (path == m_file && !saveEditor()) return false;
+    QJsonObject config;
+    if (!readVersionedJson(path, &config, error)) return false;
+    for (const auto &value : operations) {
+      const auto operation = value.toObject();
+      if (!VisualAssets::edit(config, m_activeCase, operation["action"].toString(),
+                              operation["id"].toString(), operation["changes"].toObject(),
+                              m_visual->flowEditor()->document(), error))
+        return false;
+    }
+    if (!saveVersionedJson(path, config, error)) return false;
+    if (path == m_file) reloadFileFromDisk();
+    return true;
+  };
+  m_visual->saveRoi = [this](const QImage &image, const QRect &rect, const QString &name,
+                             QString *error) {
+    return saveRegion(name, rect, false, error, image);
+  };
+  m_visual->selectProfile = [this](const QString &name) {
+    QString error;
+    const bool ok = selectProfile(name, &error);
+    if (!ok) showStatus(error);
+    return ok;
+  };
+  m_visual->bindSource = [this](const QJsonObject &source, int width, int height) {
+    if (m_visual->locked() || m_activeCase.isEmpty() || width <= 0 || height <= 0) return false;
+    const QString path = QDir(m_activeCase).filePath("case.json");
+    if (path == m_file && !saveEditor()) return false;
+    QJsonObject config;
+    QString error;
+    if (!readVersionedJson(path, &config, &error)) {
+      showStatus(error);
+      return false;
+    }
+    if (!source.isEmpty()) config["source"] = source;
+    auto profiles = config["profiles"].toObject();
+    QString profile = config["profile"].toString();
+    const auto current = profiles[profile].toObject();
+    if (current["w"].toInt() != width || current["h"].toInt() != height) {
+      profile = QString("device_%1x%2").arg(width).arg(height);
+      if (!profiles.contains(profile))
+        profiles[profile] = QJsonObject{{"w", width},
+                                        {"h", height},
+                                        {"dpiScale", 1},
+                                        {"uiScale", 1},
+                                        {"templates", QJsonObject{}},
+                                        {"rois", QJsonObject{}}};
+      config["profiles"] = profiles;
+      config["profile"] = profile;
+    }
+    if (!saveVersionedJson(path, config, &error)) {
+      showStatus(error);
+      return false;
+    }
+    if (path == m_file) reloadFileFromDisk();
+    updateContext();
+    return true;
+  };
+  m_visual->createProfile = [this](int width, int height) {
+    return m_visual->bindSource({}, width, height);
+  };
   // 项目统一状态栏：状态文字 + 尺寸抓手
   m_statusLabel = new QLabel;
   m_statusLabel->setContentsMargins(4, 0, 4, 0);
@@ -260,16 +479,20 @@ GameDevUi::GameDevUi(QWidget *parent) : QMainWindow(parent) {
   AuiWindow::applyWindowFrame(this, m_titleBar, content);
   // 边框拉伸/命中测试由 setupFramelessWindow 统一安装
 
-  tools->addAction(QStringLiteral("新建包"), this, &GameDevUi::createPackage);
-  tools->addAction(QStringLiteral("打开包"), this, [this] {
+  AuiToolBar::addIconAction(tools, this, "new", QStringLiteral("新建包"),
+                            [this] { createPackage(); });
+  AuiToolBar::addIconAction(tools, this, "folder", QStringLiteral("打开包或套件"), [this] {
     const auto directory =
         QFileDialog::getExistingDirectory(this, QStringLiteral("打开用例包或套件"));
     if (!directory.isEmpty()) openPackage(directory);
   });
-  auto *save = tools->addAction(QString::fromUtf8(CodeConstants::UiText::kSave), this,
-                                [this] { saveEditor(); });
+  auto *save = AuiToolBar::addIconAction(
+      tools, this, "save",
+      QString::fromUtf8(CodeConstants::UiText::kSave) + QStringLiteral("（Ctrl+S）"),
+      [this] { saveEditor(); });
   save->setShortcut(QKeySequence::Save);
-  tools->addAction(QStringLiteral("能力 API 说明"), this, [this] { loadApiContract(true); });
+  AuiToolBar::addIconAction(tools, this, "help", QStringLiteral("能力 API 说明"),
+                            [this] { loadApiContract(true); });
   m_editor->setCompletionProvider([this](const QString &text, int position) {
     const QString prefix = text.left(position);
     QStringList values;
@@ -287,97 +510,116 @@ GameDevUi::GameDevUi(QWidget *parent) : QMainWindow(parent) {
     }
     return values;
   });
-  tools->addAction(QStringLiteral("运行当前用例"), this, [this] { run(false); });
-  tools->addAction(QStringLiteral("运行整个套件"), this, [this] { run(false, true); });
-  tools->addAction(QStringLiteral("选择并发目标"), this, [this] {
+  AuiToolBar::addIconAction(tools, this, "play", QStringLiteral("运行当前用例"),
+                            [this] { run(false); });
+  AuiToolBar::addTextAction(tools, this, QStringLiteral("套件运行"), QStringLiteral("运行整个套件"),
+                            [this] { run(false, true); });
+  AuiToolBar::addIconAction(tools, this, "devices", QStringLiteral("选择并发目标"), [this] {
+    if (m_visual && m_visual->locked()) return;
     m_targets = QFileDialog::getOpenFileName(this, QStringLiteral("targets.json（取消清除选择）"),
                                              {}, "*.json");
     updateContext();
   });
   m_contextLabel = new QLabel(this);
   tools->addWidget(m_contextLabel);
-  m_profiles = new QComboBox(this);
+  m_profiles = AuiComboBox::create(this);
   m_profiles->setObjectName("gameProfiles");
   tools->addWidget(m_profiles);
   connect(m_profiles, &QComboBox::textActivated, this, [this](const QString &name) {
     QString error;
     if (!selectProfile(name, &error)) m_log->appendPlainText(error);
   });
-  m_attemptFilter = new QComboBox(this);
+  m_attemptFilter = AuiComboBox::create(this);
   m_attemptFilter->setObjectName("gameAttempts");
+  m_visual->setAttemptModel(m_attemptFilter->model());
+  connect(m_visual, &VisualWorkspace::attemptSelected, this,
+          [this](const QString &key) { selectAttempt(key); });
   m_attemptFilter->setMinimumContentsLength(20);
   tools->addWidget(m_attemptFilter);
   connect(m_attemptFilter, &QComboBox::currentIndexChanged, this, [this](int index) {
     if (index < 0) return;
     const QString key = m_attemptFilter->itemData(index).toString();
     if (!key.isEmpty()) {
-      m_currentAttempt = key;
-      displayAttempt(key);
+      selectAttempt(key);
     }
   });
-  tools->addAction(QStringLiteral("停止"), this, &GameDevUi::requestStop);
+  AuiToolBar::addIconAction(tools, this, "stop", QStringLiteral("停止运行"),
+                            [this] { requestStop(); });
   m_allowInput = new QCheckBox(QStringLiteral("允许真实输入"), this);
   tools->addWidget(m_allowInput);
-  assets->addAction(QStringLiteral("载入截图"), this, [this] {
-    const auto path = QFileDialog::getOpenFileName(this, QStringLiteral("截图"), {},
-                                                   "Images (*.png *.bmp *.jpg)");
-    if (path.isEmpty()) return;
-    QImage image(path);
-    if (image.isNull()) {
-      AuiMessageBox::show(this, QStringLiteral("截图"), QStringLiteral("无法读取图片"));
-      return;
-    }
-    if (!resolveAnnotations()) return;
-    resetAnnotationContext();
-    m_session.reset();
-    showAnnotationImage(path);
-  });
-  assets->addAction(QStringLiteral("保存 ROI"), this, [this] { saveSelection(false); });
-  assets->addAction(QStringLiteral("提取模板"), this, [this] { saveSelection(true); });
-  assets->addAction(QStringLiteral("离线用例"), this, [this] { run(true); });
-  assets->addAction(QStringLiteral("试匹配模板"), this, [this] { trial(false); });
-  assets->addAction(QStringLiteral("试跑模型"), this, [this] { trial(true); });
-  assets->addAction(QStringLiteral("添加目标框"), this, [this] {
-    const QRect rect = m_preview->selection();
-    if (rect.isEmpty()) return;
-    const QString label =
-        QInputDialog::getText(this, QStringLiteral("目标类别"), QStringLiteral("类别名"));
-    if (label.isEmpty()) return;
-    addAnnotation(rect, label);
-  });
-  assets->addAction(QStringLiteral("导入 YOLO 数据集"), this, [this] {
-    const auto root = QFileDialog::getExistingDirectory(this, QStringLiteral("YOLO 数据集"));
-    if (!root.isEmpty()) importDataset(root);
-  });
-  auto *previous = assets->addAction(QStringLiteral("上一张"), this,
-                                     [this] { selectSample(m_session.currentIndex() - 1); });
+  AuiToolBar::addTextAction(
+      assets, this, QStringLiteral("截图"), QStringLiteral("载入本地截图"), [this] {
+        const auto path = QFileDialog::getOpenFileName(this, QStringLiteral("截图"), {},
+                                                       "Images (*.png *.bmp *.jpg)");
+        if (path.isEmpty()) return;
+        QImage image(path);
+        if (image.isNull()) {
+          AuiMessageBox::show(this, QStringLiteral("截图"), QStringLiteral("无法读取图片"));
+          return;
+        }
+        if (!resolveAnnotations()) return;
+        resetAnnotationContext();
+        m_session.reset();
+        showAnnotationImage(path);
+      });
+  AuiToolBar::addTextAction(assets, this, QStringLiteral("存 ROI"),
+                            QStringLiteral("保存当前框选为 ROI"), [this] { saveSelection(false); });
+  AuiToolBar::addTextAction(assets, this, QStringLiteral("提模板"),
+                            QStringLiteral("提取当前框选为模板"), [this] { saveSelection(true); });
+  AuiToolBar::addTextAction(assets, this, QStringLiteral("离线跑"),
+                            QStringLiteral("用当前图片运行离线用例"), [this] { run(true); });
+  AuiToolBar::addTextAction(assets, this, QStringLiteral("试匹配"), QStringLiteral("试匹配模板"),
+                            [this] { trial(false); });
+  AuiToolBar::addTextAction(assets, this, QStringLiteral("试模型"), QStringLiteral("试跑模型"),
+                            [this] { trial(true); });
+  AuiToolBar::addTextAction(
+      assets, this, QStringLiteral("目标框"), QStringLiteral("添加标注目标框"), [this] {
+        const QRect rect = m_preview->selection();
+        if (rect.isEmpty()) return;
+        const QString label = AuiInputDialog::getText(this, QStringLiteral("目标类别"),
+                                                      QStringLiteral("类别名"), QString(), true);
+        if (label.isEmpty()) return;
+        addAnnotation(rect, label);
+      });
+  AuiToolBar::addTextAction(
+      assets, this, QStringLiteral("导入数据"), QStringLiteral("导入 YOLO 数据集"), [this] {
+        const auto root = QFileDialog::getExistingDirectory(this, QStringLiteral("YOLO 数据集"));
+        if (!root.isEmpty()) importDataset(root);
+      });
+  auto *previous = AuiToolBar::addTextAction(
+      assets, this, QStringLiteral("上一张"), QStringLiteral("上一张截图（Alt+Left）"),
+      [this] { selectSample(m_session.currentIndex() - 1); });
   previous->setShortcut(QKeySequence("Alt+Left"));
-  auto *next = assets->addAction(QStringLiteral("下一张"), this,
-                                 [this] { selectSample(m_session.currentIndex() + 1); });
+  auto *next = AuiToolBar::addTextAction(assets, this, QStringLiteral("下一张"),
+                                         QStringLiteral("下一张截图（Alt+Right）"),
+                                         [this] { selectSample(m_session.currentIndex() + 1); });
   next->setShortcut(QKeySequence("Alt+Right"));
-  assets->addAction(QStringLiteral("撤销目标框"), this, [this] {
-    if (m_session.boxes().isEmpty()) return;
-    m_session.removeLastBox();
-    annotationChanged();
-    m_preview->setImage(m_image);
-    for (const auto &value : m_session.boxes()) {
-      const auto box = value.toObject();
-      m_preview->box(QRectF(box["x"].toDouble(), box["y"].toDouble(), box["w"].toDouble(),
-                            box["h"].toDouble()));
-    }
-  });
-  assets->addAction(QStringLiteral("导出 YOLO 样本"), this, &GameDevUi::exportSample);
-  assets->addAction(QStringLiteral("恢复标注草稿"), this, [this] {
-    const auto candidates = AnnotationDraft::available();
-    if (candidates.isEmpty()) {
-      AuiMessageBox::show(this, QStringLiteral("标注草稿"), QStringLiteral("没有可恢复草稿"));
-      return;
-    }
-    const auto path =
-        QInputDialog::getItem(this, QStringLiteral("恢复标注草稿"),
-                              QStringLiteral("选择上次保存的草稿"), candidates, 0, false);
-    if (!path.isEmpty()) restoreDraft(path);
-  });
+  AuiToolBar::addTextAction(assets, this, QStringLiteral("撤框"),
+                            QStringLiteral("撤销上一个目标框"), [this] {
+                              if (m_session.boxes().isEmpty()) return;
+                              m_session.removeLastBox();
+                              annotationChanged();
+                              m_preview->setImage(m_image);
+                              for (const auto &value : m_session.boxes()) {
+                                const auto box = value.toObject();
+                                m_preview->box(QRectF(box["x"].toDouble(), box["y"].toDouble(),
+                                                      box["w"].toDouble(), box["h"].toDouble()));
+                              }
+                            });
+  AuiToolBar::addTextAction(assets, this, QStringLiteral("导出样本"),
+                            QStringLiteral("导出 YOLO 样本"), [this] { exportSample(); });
+  AuiToolBar::addTextAction(
+      assets, this, QStringLiteral("恢复草稿"), QStringLiteral("恢复标注草稿"), [this] {
+        const auto candidates = AnnotationDraft::available();
+        if (candidates.isEmpty()) {
+          AuiMessageBox::show(this, QStringLiteral("标注草稿"), QStringLiteral("没有可恢复草稿"));
+          return;
+        }
+        const auto path = AuiInputDialog::getItem(this, QStringLiteral("恢复标注草稿"),
+                                                  QStringLiteral("选择上次保存的草稿"), candidates,
+                                                  0, nullptr, true);
+        if (!path.isEmpty()) restoreDraft(path);
+      });
   connect(m_tree, &QTreeWidget::itemDoubleClicked, this,
           [this](QTreeWidgetItem *item, int) { openFile(item->data(0, Qt::UserRole).toString()); });
   connect(&m_process, &QProcess::readyReadStandardOutput, this, &GameDevUi::consumeOutput);
@@ -385,13 +627,17 @@ GameDevUi::GameDevUi(QWidget *parent) : QMainWindow(parent) {
     m_log->appendPlainText(QString::fromUtf8(m_process.readAllStandardError()).left(8192));
   });
   connect(&m_process, &QProcess::errorOccurred, this, [this] {
-    if (m_process.state() == QProcess::NotRunning) m_runLock.reset();
+    if (m_process.state() == QProcess::NotRunning) {
+      m_runLock.reset();
+      if (m_visual) m_visual->setRunning(false);
+    }
     m_log->appendPlainText(m_process.errorString());
   });
   connect(&m_process, &QProcess::finished, this, [this](int code, QProcess::ExitStatus) {
     consumeOutput();
     m_runLock.reset();
     m_stopRequested = false;
+    if (m_visual) m_visual->setRunning(false);
     showStatus(QStringLiteral("执行结束，退出码 %1").arg(code));
   });
   // 主题切换：窗口级样式表与标题栏统一走 AuiWindow::refreshWindowTheme
@@ -411,6 +657,7 @@ GameDevUi::GameDevUi(QWidget *parent) : QMainWindow(parent) {
                         QDir(QCoreApplication::applicationDirPath()).filePath("game_runner.exe"))
                  .toString();
   m_models = state.value(SettingsKeys::kModels).toString();
+  m_visual->setRunner(m_runner);
   const QString recent = state.value(SettingsKeys::kRecent).toString();
   if (QDir(recent).exists() && !recent.isEmpty()) openPackage(recent);
   QTimer::singleShot(0, this, [this] {
@@ -445,19 +692,23 @@ void GameDevUi::saveState() {
 void GameDevUi::showStatus(const QString &text) { m_statusLabel->setText(text); }
 
 void GameDevUi::applyStyle() {
-  // 工具栏底色与窗口一致、去掉原生边框；分隔线用主题边框色。
-  // 子按钮的 hover/文字色由 qApp 级 QToolButton 规则 + Fusion 调色板管理
-  const QString barQss =
-      QStringLiteral(
-          "QToolBar { background: %1; border: none; spacing: 2px; padding: 2px 4px; }"
-          "QToolBar::separator { background: %2; width: 1px; margin: 3px 4px; }")
-          .arg(AuiStyle::background().name(), AuiStyle::borderColor().name());
-  for (QToolBar *bar : findChildren<QToolBar *>()) bar->setStyleSheet(barQss);
+  // 标题栏页面分段按钮：透明无边框、仅悬停高亮，样式由 AuiStyle 统一提供。
+  if (m_pageSwitch) m_pageSwitch->setStyleSheet(AuiStyle::segmentButtonStyleSheet());
+  // 图标颜色固化在创建时，主题切换后按当前文字色重绘；选中态自动使用高亮变体。
+  if (m_visualNav) m_visualNav->setIcon(AuiIcon::createIcon("devices"));
+  if (m_sourceNav) m_sourceNav->setIcon(AuiIcon::createIcon("code"));
+  // 工具栏底色、图标尺寸与按钮悬停样式统一由公共工具应用。
+  for (QToolBar *bar : findChildren<QToolBar *>()) AuiToolBar::applyStyle(bar);
+  // 自绘标签栏与列表样式固化了创建时的主题色，切换主题后需按当前色重建。
+  for (AuiTabWidget *tabs : findChildren<AuiTabWidget *>()) tabs->reloadStyle();
+  for (QTreeWidget *tree : findChildren<QTreeWidget *>())
+    tree->setStyleSheet(AuiTree::listStyleSheet());
   // 日志面板与主窗口输出面板同款（背景/文字/边框统一由 AuiStyle 管理）
   m_log->setStyleSheet(AuiStyle::logPanelStyleSheet());
 }
 
 bool GameDevUi::resolveUnsaved() {
+  if (m_visual && !m_visual->resolveUnsaved()) return false;
   if (m_file.isEmpty() || !m_editor->document()->isModified()) return true;
   const auto answer = AuiMessageBox::question3(
       this, QStringLiteral("未保存"), QStringLiteral("保存当前文件的修改？"),
@@ -498,9 +749,10 @@ bool GameDevUi::readVersionedJson(const QString &path, QJsonObject *object, QStr
   const auto document = QJsonDocument::fromJson(bytes, &parse);
   if (parse.error != QJsonParseError::NoError || !document.isObject()) {
     if (error)
-      *error = parse.error != QJsonParseError::NoError
-                   ? QStringLiteral("%1: %2（字节 %3）").arg(path, parse.errorString()).arg(parse.offset)
-                   : QStringLiteral("JSON 顶层不是对象: ") + path;
+      *error =
+          parse.error != QJsonParseError::NoError
+              ? QStringLiteral("%1: %2（字节 %3）").arg(path, parse.errorString()).arg(parse.offset)
+              : QStringLiteral("JSON 顶层不是对象: ") + path;
     return false;
   }
   *object = document.object();
@@ -511,6 +763,10 @@ bool GameDevUi::readVersionedJson(const QString &path, QJsonObject *object, QStr
 }
 
 bool GameDevUi::saveVersionedJson(const QString &path, const QJsonObject &object, QString *error) {
+  if (m_visual && m_visual->locked()) {
+    if (error) *error = QStringLiteral("准备或运行期间不能修改用例配置");
+    return false;
+  }
   if (path == m_file && m_externalConflict) {
     if (error) *error = QStringLiteral("保存冲突未解决，请先处理编辑器缓冲: ") + path;
     return false;
@@ -588,7 +844,8 @@ void GameDevUi::reloadFileFromDisk() {
   const int scroll = m_editor->verticalScrollBar()->value();
   m_editor->setPlainText(QString::fromUtf8(bytes));
   QTextCursor cursor = m_editor->textCursor();
-  cursor.setPosition(std::clamp(position, 0, std::max(0, m_editor->document()->characterCount() - 1)));
+  cursor.setPosition(
+      std::clamp(position, 0, std::max(0, m_editor->document()->characterCount() - 1)));
   m_editor->setTextCursor(cursor);
   m_editor->verticalScrollBar()->setValue(scroll);
   m_editor->document()->setModified(false);
@@ -606,6 +863,10 @@ bool GameDevUi::saveEditor() {
   const QByteArray editorBytes = m_editor->toPlainText().toUtf8();
   const QByteArray editorDigest = digestBytes(editorBytes);
   const bool edited = editorDigest != m_diskContentDigest;
+  if (edited && m_visual && m_visual->locked()) {
+    showStatus(QStringLiteral("准备或运行期间不能保存源码修改"));
+    return false;
+  }
   const DiskVersion disk = diskVersion(m_file);
   if (!disk.valid) {
     if (!edited) {
@@ -614,10 +875,10 @@ bool GameDevUi::saveEditor() {
                           QStringLiteral("磁盘文件已不存在，运行前请重新打开或另存：\n") + m_file);
       return false;
     }
-    const auto choice = AuiMessageBox::question3(
-        this, QStringLiteral("文件冲突"),
-        QStringLiteral("磁盘文件已被删除，但编辑器仍有修改：\n") + m_file,
-        QStringLiteral("重新创建文件"), QStringLiteral("保留副本"));
+    const auto choice =
+        AuiMessageBox::question3(this, QStringLiteral("文件冲突"),
+                                 QStringLiteral("磁盘文件已被删除，但编辑器仍有修改：\n") + m_file,
+                                 QStringLiteral("重新创建文件"), QStringLiteral("保留副本"));
     if (choice == AuiMessageBox::Choice::kFirst) {
       if (!saveBytes(m_file, editorBytes)) {
         AuiMessageBox::show(this, QString::fromUtf8(CodeConstants::UiText::kSaveFailed), m_file);
@@ -630,9 +891,10 @@ bool GameDevUi::saveEditor() {
       return true;
     }
     if (choice == AuiMessageBox::Choice::kSecond) {
-      const QString copy = m_file + ".conflict-" +
-                           QDateTime::currentDateTime().toString("yyyyMMdd-HHmmsszzz");
-      if (saveBytes(copy, editorBytes)) m_log->appendPlainText(QStringLiteral("已保留副本：") + copy);
+      const QString copy =
+          m_file + ".conflict-" + QDateTime::currentDateTime().toString("yyyyMMdd-HHmmsszzz");
+      if (saveBytes(copy, editorBytes))
+        m_log->appendPlainText(QStringLiteral("已保留副本：") + copy);
     }
     m_externalConflict = true;
     return false;
@@ -642,13 +904,13 @@ bool GameDevUi::saveEditor() {
       reloadFileFromDisk();
       return true;
     }
-    const auto choice = AuiMessageBox::question3(
-        this, QStringLiteral("文件冲突"),
-        QStringLiteral("磁盘文件与编辑器缓冲都已修改：\n") + m_file,
-        QStringLiteral("保留副本并重载"), QStringLiteral("覆盖磁盘"));
+    const auto choice =
+        AuiMessageBox::question3(this, QStringLiteral("文件冲突"),
+                                 QStringLiteral("磁盘文件与编辑器缓冲都已修改：\n") + m_file,
+                                 QStringLiteral("保留副本并重载"), QStringLiteral("覆盖磁盘"));
     if (choice == AuiMessageBox::Choice::kFirst) {
-      const QString copy = m_file + ".conflict-" +
-                           QDateTime::currentDateTime().toString("yyyyMMdd-HHmmsszzz");
+      const QString copy =
+          m_file + ".conflict-" + QDateTime::currentDateTime().toString("yyyyMMdd-HHmmsszzz");
       if (!saveBytes(copy, editorBytes)) {
         AuiMessageBox::show(this, QStringLiteral("保存副本失败"), copy);
         m_externalConflict = true;
@@ -821,6 +1083,11 @@ void GameDevUi::loadApiContract(bool announce) {
 }
 
 bool GameDevUi::setActiveCase(const QString &path, QString *error) {
+  if (m_visual && m_visual->locked()) {
+    if (error) *error = QStringLiteral("准备或运行期间不能切换用例");
+    return false;
+  }
+  if (m_visual && m_activeCase != path && !m_visual->resolveUnsaved()) return false;
   const QString root = QFileInfo(path).canonicalFilePath();
   QJsonObject manifest, config;
   QString reason;
@@ -831,7 +1098,14 @@ bool GameDevUi::setActiveCase(const QString &path, QString *error) {
     if (error) *error = reason.isEmpty() ? QStringLiteral("请选择工作区内的有效用例包") : reason;
     return false;
   }
-  if (m_activeCase != root) stopProbe();
+  if (m_visual && !m_visual->openCase(root)) {
+    if (error) *error = QStringLiteral("用例加载失败，保留原上下文");
+    return false;
+  }
+  if (m_activeCase != root) {
+    stopProbe();
+    resetAttempts();
+  }
   m_activeCase = root;
   if (!m_configVersions.contains(QDir(root).filePath("case.json")))
     m_configVersions[QDir(root).filePath("case.json")] =
@@ -885,20 +1159,77 @@ void GameDevUi::updateContext() {
                           target);
 }
 
+void GameDevUi::createVisualPackage() {
+  if (!resolveUnsaved()) return;
+  const QString directory =
+      QFileDialog::getSaveFileName(this, QStringLiteral("新建可视化用例目录"), {}, "*.gcase");
+  if (directory.isEmpty()) return;
+  const QString root = directory.endsWith(".gcase") ? directory : directory + ".gcase";
+  if (QFileInfo::exists(root)) {
+    AuiMessageBox::show(this, QStringLiteral("目录已存在"),
+                        QStringLiteral("请选择新的用例目录，避免覆盖现有文件"));
+    return;
+  }
+  const QString gameName = AuiInputDialog::getText(this, QStringLiteral("游戏名称"),
+                                                   QStringLiteral("例如：我的游戏（可使用中文）"),
+                                                   QStringLiteral("新游戏"), true)
+                               .trimmed();
+  if (gameName.isEmpty() || gameName.size() > 128) return;
+  const QString caseName =
+      AuiInputDialog::getText(this, QStringLiteral("用例名称"), QStringLiteral("例如：打开背包"),
+                              QFileInfo(root).completeBaseName(), true)
+          .trimmed();
+  if (caseName.isEmpty() || caseName.size() > 128) return;
+  const QString gameId =
+      "game_" +
+      QString::fromLatin1(
+          QCryptographicHash::hash(gameName.toUtf8(), QCryptographicHash::Sha256).toHex().left(12));
+  const QString caseId = "case_" + QUuid::createUuid().toString(QUuid::Id128).left(12);
+  QDir().mkpath(root);
+  const QJsonObject manifest{
+      {"schemaVersion", 2},
+      {"engineApiVersion", 1},
+      {"capabilityVersion", 1},
+      {"gameId", gameId},
+      {"id", caseId},
+      {"name", caseName},
+      {"authoring", QJsonObject{{"mode", "visual"}, {"flow", "flow.json"}}},
+      {"timeouts", QJsonObject{{"startup", 15000}, {"entry", 120000}, {"attempt", 180000}}}};
+  const QJsonObject flow{
+      {"schemaVersion", 1},
+      {"id", caseId},
+      {"steps", QJsonArray{}},
+      {"variables",
+       QJsonObject{{"count", 0}, {"detection", QJsonObject{}}, {"observation", QJsonObject{}}}}};
+  if (!saveBytes(QDir(root).filePath("manifest.json"), QJsonDocument(manifest).toJson()) ||
+      !saveBytes(QDir(root).filePath("case.json"),
+                 QJsonDocument(QJsonObject{{"source", QJsonObject{{"type", "none"}}},
+                                           {"params", QJsonObject{{"gameName", gameName}}}})
+                     .toJson()) ||
+      !saveBytes(QDir(root).filePath("flow.json"), QJsonDocument(flow).toJson())) {
+    AuiMessageBox::show(this, QStringLiteral("创建失败"),
+                        QStringLiteral("目录中可能有未完成文件，请检查写入权限"));
+    return;
+  }
+  openPackage(root);
+  m_pages->setCurrentIndex(0);
+  m_visualNav->setChecked(true);
+}
+
 void GameDevUi::createPackage() {
   const QString path =
       QFileDialog::getSaveFileName(this, QStringLiteral("新建包目录"), {}, "*.gcase");
   if (path.isEmpty() || QFileInfo::exists(path)) return;
-  const QString game =
-      QInputDialog::getText(this, QStringLiteral("游戏 ID"),
-                            QStringLiteral("小写字母、数字、下划线，例如 world_of_warcraft"));
+  const QString game = AuiInputDialog::getText(
+      this, QStringLiteral("游戏 ID"),
+      QStringLiteral("小写字母、数字、下划线，例如 world_of_warcraft"), QString(), true);
   if (!QRegularExpression("^[a-z0-9][a-z0-9_-]{0,63}$").match(game).hasMatch()) return;
-  const QString id = QInputDialog::getText(this, QStringLiteral("用例 ID"),
-                                           QStringLiteral("同一游戏内唯一，例如 inventory_open"),
-                                           QLineEdit::Normal, QFileInfo(path).completeBaseName());
+  const QString id = AuiInputDialog::getText(this, QStringLiteral("用例 ID"),
+                                             QStringLiteral("同一游戏内唯一，例如 inventory_open"),
+                                             QFileInfo(path).completeBaseName(), true);
   if (!QRegularExpression("^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$").match(id).hasMatch()) return;
   if (!QDir().mkpath(path)) return;
-  const QJsonObject manifest{{Protocol::kSchemaVersion, 1},
+  const QJsonObject manifest{{Protocol::kSchemaVersion, 2},
                              {Protocol::kEngineApiVersion, 1},
                              {Protocol::kCapabilityVersion, 1},
                              {"gameId", game},
@@ -924,9 +1255,38 @@ void GameDevUi::createPackage() {
   openPackage(path);
 }
 
-void GameDevUi::run(bool probe, bool suite) {
-  if (m_package.isEmpty() || m_process.state() != QProcess::NotRunning || !saveEditor()) return;
-  const QString runRoot = suite && !probe ? m_package : m_activeCase;
+void GameDevUi::run(bool probe, bool suite, const RunRequest *request) {
+  if (m_process.state() != QProcess::NotRunning ||
+      m_versionProcess.state() != QProcess::NotRunning ||
+      (!request && m_visual && m_visual->locked())) {
+    showStatus(QStringLiteral("已有运行或准备任务，请先停止或等待完成"));
+    return;
+  }
+  if (m_package.isEmpty() || (!request && !saveEditor())) {
+    if (m_visual) m_visual->setRunning(false);
+    return;
+  }
+  if (!request && !probe && m_visual) {
+    auto *flow = m_visual->flowEditor();
+    flow->flushProperties();
+    if (flow->hasPendingEdits()) {
+      const auto choice = AuiMessageBox::question3(
+          this, QStringLiteral("可视化流程尚未保存"),
+          QStringLiteral("源码/套件运行将读取磁盘。保存当前流程，或明确使用磁盘版本？"),
+          QStringLiteral("保存并运行"), QStringLiteral("使用磁盘版本"));
+      if (choice == AuiMessageBox::Choice::kCancel) return;
+      if (choice == AuiMessageBox::Choice::kFirst) {
+        QString error;
+        if (!flow->prepareRun(&error) || !flow->save(&error)) {
+          showStatus(error);
+          return;
+        }
+      }
+    }
+  }
+  const QString runRoot = request && !request->launchDirectory.isEmpty()
+                              ? request->launchDirectory
+                              : (suite && !probe ? m_package : m_activeCase);
   if (runRoot.isEmpty()) {
     showStatus(QStringLiteral("请先打开一个用例内文件以选择当前用例"));
     return;
@@ -943,13 +1303,19 @@ void GameDevUi::run(bool probe, bool suite) {
                    QDir(QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation))
                        .filePath("game-results"),
                    "--control-stdin"};
-  if (probe)
+  if (request)
+    args << request->arguments();
+  else if (probe)
     args << "--image" << m_session.currentImage();
   else if (m_allowInput->isChecked())
     args << "--allow-input";
-  if (!probe && !suite && !m_targets.isEmpty()) args << "--multi" << "--targets" << m_targets;
+  if (!request && !probe && !suite && !m_targets.isEmpty())
+    args << "--multi" << "--targets" << m_targets;
   if (!m_models.isEmpty()) args << "--models-root" << m_models;
-  checkRunnerForRun(args);
+  if (!probe && m_visual)
+    m_visual->handoff([this, args] { checkRunnerForRun(args); });
+  else
+    checkRunnerForRun(args);
 }
 
 void GameDevUi::checkRunnerForRun(const QStringList &arguments) {
@@ -970,6 +1336,7 @@ void GameDevUi::checkRunnerForRun(const QStringList &arguments) {
   QTimer::singleShot(3000, &m_versionProcess, [this] {
     if (m_versionProcess.state() != QProcess::NotRunning) {
       m_pendingRunArgs.clear();
+      if (m_visual) m_visual->setRunning(false);
       m_versionProcess.kill();
       m_log->appendPlainText(QStringLiteral("runner 版本检查超时或启动失败"));
     }
@@ -977,6 +1344,13 @@ void GameDevUi::checkRunnerForRun(const QStringList &arguments) {
 }
 
 void GameDevUi::startRun(const QStringList &arguments) {
+  QString error;
+  if (m_visual && !m_visual->validatePendingRun(&error)) {
+    m_visual->cancelPreparation(true, error);
+    showStatus(error);
+    return;
+  }
+  if (m_visual) m_visual->setRunning(true);
   m_log->clear();
   m_diagnostics->clear();
   m_outputDecoder.clear();
@@ -1005,12 +1379,19 @@ void GameDevUi::invalidateRunnerContract() {
 }
 
 void GameDevUi::requestStop() {
+  if (m_visual && m_visual->preparing()) {
+    m_pendingRunArgs.clear();
+    m_versionProcess.kill();
+    m_visual->cancelPreparation();
+    return;
+  }
   if (m_process.state() == QProcess::NotRunning) return;
   if (m_stopRequested) {
     showStatus(QStringLiteral("已请求停止，等待清理完成"));
     return;
   }
   m_stopRequested = true;
+  if (m_visual) m_visual->setStopping();
   m_process.write(controlLine(Protocol::kCancel));
   showStatus(QStringLiteral("正在取消…"));
 }
@@ -1035,13 +1416,13 @@ void GameDevUi::trial(bool detector) {
   if (!saveEditor() || m_activeCase.isEmpty() || m_session.currentImage().isEmpty() ||
       !m_probeRequest.isEmpty())
     return;
-  bool accepted = false;
-  const QString text = QInputDialog::getMultiLineText(
-      this, QStringLiteral("试跑参数 JSON"),
-      detector ? QStringLiteral("例如 {\"conf\":0.25,\"iou\":0.45,\"classes\":[\"enemy\"]}")
-               : QStringLiteral("例如 {\"name\":\"button\",\"threshold\":0.9}"),
-      detector ? "{}" : "{\"name\":\"\"}", &accepted);
-  if (!accepted) return;
+  QString text;
+  if (!getMultiLineText(
+          this, QStringLiteral("试跑参数 JSON"),
+          detector ? QStringLiteral("例如 {\"conf\":0.25,\"iou\":0.45,\"classes\":[\"enemy\"]}")
+                   : QStringLiteral("例如 {\"name\":\"button\",\"threshold\":0.9}"),
+          detector ? "{}" : "{\"name\":\"\"}", &text))
+    return;
   const auto args = QJsonDocument::fromJson(text.toUtf8());
   if (!args.isObject()) {
     AuiMessageBox::show(this, QStringLiteral("参数错误"), QStringLiteral("请输入 JSON 对象"));
@@ -1099,11 +1480,9 @@ QString GameDevUi::registerAttempt(const QJsonObject &event, const QJsonObject &
     if (m_attemptFilter) {
       const QSignalBlocker blocker(m_attemptFilter);
       const QString target = targetId.isEmpty() ? QStringLiteral("单目标") : targetId;
-      m_attemptFilter->addItem(QString("%1 · r%2 · %3")
-                                   .arg(target)
-                                   .arg(view.round)
-                                   .arg(attemptId.section('|', -1)),
-                               key);
+      m_attemptFilter->addItem(
+          QString("%1 · r%2 · %3").arg(target).arg(view.round).arg(attemptId.section('|', -1)),
+          key);
       if (m_currentAttempt.isEmpty()) {
         m_currentAttempt = key;
         m_attemptFilter->setCurrentIndex(m_attemptFilter->count() - 1);
@@ -1111,8 +1490,8 @@ QString GameDevUi::registerAttempt(const QJsonObject &event, const QJsonObject &
     }
     it = m_attempts.find(key);
   }
-  const QString directory = detail[Protocol::kResultDirectory].toString(
-      event[Protocol::kResultDirectory].toString());
+  const QString directory =
+      detail[Protocol::kResultDirectory].toString(event[Protocol::kResultDirectory].toString());
   if (!directory.isEmpty()) it->resultDirectory = directory;
   return key;
 }
@@ -1127,6 +1506,8 @@ QStringList GameDevUi::attemptKeys() const { return m_attempts.keys(); }
 bool GameDevUi::selectAttempt(const QString &key) {
   if (!m_attempts.contains(key)) return false;
   m_currentAttempt = key;
+  if (m_visual) m_visual->selectAttemptKey(key);
+  if (m_visual) m_visual->selectRunAttempt(m_attempts[key].targetId, m_attempts[key].attemptId);
   if (m_attemptFilter) {
     const QSignalBlocker blocker(m_attemptFilter);
     const int index = m_attemptFilter->findData(key);
@@ -1160,8 +1541,7 @@ QStringList GameDevUi::previewLabels() const {
   QStringList labels;
   if (!m_preview || !m_preview->scene()) return labels;
   for (auto *item : m_preview->scene()->items())
-    if (auto *text = qgraphicsitem_cast<QGraphicsSimpleTextItem *>(item))
-      labels << text->text();
+    if (auto *text = qgraphicsitem_cast<QGraphicsSimpleTextItem *>(item)) labels << text->text();
   return labels;
 }
 
@@ -1181,8 +1561,11 @@ void GameDevUi::drawObservation(const QJsonObject &result) {
 }
 
 void GameDevUi::displayAttempt(const QString &key) {
+  if (m_visual && m_attempts.contains(key))
+    m_visual->selectRunAttempt(m_attempts[key].targetId, m_attempts[key].attemptId);
   const auto found = m_attempts.constFind(key);
   if (found == m_attempts.constEnd()) return;
+  if (m_visual) m_visual->selectAttemptKey(key);
   if (!found->imagePath.isEmpty()) {
     QImage image(found->imagePath);
     if (!image.isNull()) {
@@ -1192,10 +1575,14 @@ void GameDevUi::displayAttempt(const QString &key) {
       m_showingRunPreview = true;
       m_preview->setImage(image);
       // 观测只在同一帧上叠加；不同目标即使 frameId 相同也不能互串。
-      if (!view->observation.isEmpty() &&
-          (view->observationFrameId < 0 || view->imageFrameId < 0 ||
-           view->observationFrameId == view->imageFrameId))
+      if (!view->observation.isEmpty() && (view->observationFrameId < 0 || view->imageFrameId < 0 ||
+                                           view->observationFrameId == view->imageFrameId))
         drawObservation(view->observation);
+      if (m_visual)
+        m_visual->showRunPreview(image, (view->observationFrameId < 0 || view->imageFrameId < 0 ||
+                                         view->observationFrameId == view->imageFrameId)
+                                            ? view->observation
+                                            : QJsonObject{});
       showStatus(QStringLiteral("运行预览：%1").arg(key));
       return;
     }
@@ -1236,6 +1623,7 @@ void GameDevUi::consumeProbe() {
 }
 
 void GameDevUi::handleRunnerEvent(const QJsonObject &event) {
+  if (m_visual) m_visual->handleEvent(event);
   const QString type = event["type"].toString();
   if (type == "runState") {
     const QString state = event["state"].toString();
@@ -1294,15 +1682,14 @@ void GameDevUi::handleRunnerEvent(const QJsonObject &event) {
       // 默认打开实际执行的固定副本；有副本时单独提供原始源码入口。
       const QString target = QFileInfo::exists(snapshot) ? snapshot : original;
       const QString position = target + ":" + QString::number(line);
-      auto *item = new QTreeWidgetItem(
-          m_diagnostics,
-          {failure.value("phase").toString() + ": " + failure.value("message").toString(),
-           position});
+      auto *item = new QTreeWidgetItem(m_diagnostics, {failure.value("phase").toString() + ": " +
+                                                           failure.value("message").toString(),
+                                                       position});
       item->setData(0, Qt::UserRole, target);
       item->setData(1, Qt::UserRole, line);
       if (!target.isEmpty() && !original.isEmpty() && target != original) {
-        auto *source = new QTreeWidgetItem(item, {QStringLiteral("原始源码"),
-                                                  original + ":" + QString::number(line)});
+        auto *source = new QTreeWidgetItem(
+            item, {QStringLiteral("原始源码"), original + ":" + QString::number(line)});
         source->setData(0, Qt::UserRole, original);
         source->setData(1, Qt::UserRole, line);
       }
@@ -1317,8 +1704,8 @@ void GameDevUi::handleRunnerEvent(const QJsonObject &event) {
   } else if (type == Protocol::kError) {
     m_log->appendPlainText(event["message"].toString());
   } else if (type == "selection.empty" || type == "selection.warning") {
-    m_log->appendPlainText(type + ": " + QString::fromUtf8(
-                                        QJsonDocument(event).toJson(QJsonDocument::Compact)));
+    m_log->appendPlainText(type + ": " +
+                           QString::fromUtf8(QJsonDocument(event).toJson(QJsonDocument::Compact)));
   }
 }
 
@@ -1333,22 +1720,26 @@ void GameDevUi::consumeOutput() {
 
 void GameDevUi::saveSelection(bool asTemplate) {
   if (!resolveUnsaved()) return;
-  const QString name =
-      QInputDialog::getText(this, QStringLiteral("资产名称"), QStringLiteral("字母、数字、下划线"));
+  const QString name = AuiInputDialog::getText(
+      this, QStringLiteral("资产名称"), QStringLiteral("字母、数字、下划线"), QString(), true);
   if (name.isEmpty()) return;
   QString error;
   if (!saveRegion(name, m_preview->selection(), asTemplate, &error))
     AuiMessageBox::show(this, QStringLiteral("资产保存失败"), error);
 }
 
-bool GameDevUi::saveRegion(const QString &name, const QRect &rect, bool asTemplate,
-                           QString *error) {
+bool GameDevUi::saveRegion(const QString &name, const QRect &rect, bool asTemplate, QString *error,
+                           const QImage &sourceImage) {
+  const QImage &image = sourceImage.isNull() ? m_image : sourceImage;
   auto fail = [&](const QString &reason) {
     if (error) *error = reason;
     return false;
   };
-  if (rect.isEmpty() || m_image.isNull() || !m_image.rect().contains(rect) ||
-      m_activeCase.isEmpty() || !QRegularExpression("^[A-Za-z0-9_-]{1,64}$").match(name).hasMatch())
+  if (m_visual && m_visual->locked()) return fail(QStringLiteral("准备或运行期间不能修改资产"));
+  if (rect.isEmpty() || image.isNull() || !image.rect().contains(rect) || m_activeCase.isEmpty() ||
+      name.isEmpty() || name.size() > 64 || !std::all_of(name.begin(), name.end(), [](QChar value) {
+        return value.isLetterOrNumber() || value == '_' || value == '-';
+      }))
     return fail(QStringLiteral("请先选择当前用例、载入原图并选择有效区域与资产名称"));
   const QString configPath = QDir(m_activeCase).filePath("case.json");
   if (configPath == m_file && !saveEditor())
@@ -1359,8 +1750,8 @@ bool GameDevUi::saveRegion(const QString &name, const QRect &rect, bool asTempla
   auto profiles = config["profiles"].toObject();
   auto selected = profile.isEmpty() ? config : profiles[profile].toObject();
   if (!profile.isEmpty() &&
-      (!profiles[profile].isObject() || selected["w"].toInt() != m_image.width() ||
-       selected["h"].toInt() != m_image.height()))
+      (!profiles[profile].isObject() || selected["w"].toInt() != image.width() ||
+       selected["h"].toInt() != image.height()))
     return fail(QStringLiteral("当前图片尺寸与选定 profile 不一致"));
   // profile 首次覆盖整节时继承有效内容，避免新增一项就丢掉已有模板或 ROI。
   for (const auto &key : {"templates", "rois"})
@@ -1369,7 +1760,7 @@ bool GameDevUi::saveRegion(const QString &name, const QRect &rect, bool asTempla
     QByteArray pixels;
     QBuffer buffer(&pixels);
     buffer.open(QIODevice::WriteOnly);
-    if (!m_image.copy(rect).save(&buffer, "PNG")) return fail(QStringLiteral("无法编码模板"));
+    if (!image.copy(rect).save(&buffer, "PNG")) return fail(QStringLiteral("无法编码模板"));
     const QString hash = QString::fromLatin1(
         QCryptographicHash::hash(pixels, QCryptographicHash::Sha256).toHex().left(16));
     const QString profileHash = QString::fromLatin1(
@@ -1393,9 +1784,11 @@ bool GameDevUi::saveRegion(const QString &name, const QRect &rect, bool asTempla
     profiles[profile] = selected;
     config["profiles"] = profiles;
   }
-  config["calibration"] = QJsonObject{{"width", m_image.width()},
-                                      {"height", m_image.height()},
-                                      {"source", QFileInfo(m_session.currentImage()).fileName()}};
+  config["calibration"] =
+      QJsonObject{{"width", image.width()},
+                  {"height", image.height()},
+                  {"source", sourceImage.isNull() ? QFileInfo(m_session.currentImage()).fileName()
+                                                  : QStringLiteral("device-preview")}};
   if (!saveVersionedJson(configPath, config, error)) {
     if (error && error->isEmpty()) *error = QStringLiteral("无法保存 case.json");
     return false;
@@ -1625,9 +2018,9 @@ void GameDevUi::exportSample() {
   if (m_image.isNull()) return;
   const QString directory = QFileDialog::getExistingDirectory(this, QStringLiteral("数据集目录"));
   if (directory.isEmpty()) return;
-  const QString split = QInputDialog::getItem(this, QStringLiteral("数据划分"),
-                                              QStringLiteral("请按采集场次划分，避免相邻帧泄漏"),
-                                              {"train", "val", "test"}, 0, false);
+  const QString split = AuiInputDialog::getItem(this, QStringLiteral("数据划分"),
+                                                QStringLiteral("请按采集场次划分，避免相邻帧泄漏"),
+                                                {"train", "val", "test"}, 0, nullptr, true);
   if (split.isEmpty()) return;
   QString error;
   if (!exportAnnotations(directory, split, &error))

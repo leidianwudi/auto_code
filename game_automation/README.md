@@ -4,6 +4,20 @@
 
 游戏差异放在独立 .gcase 配置和 .ac 脚本中；抓帧、模板、ONNX、输入、进程看护和报告共用同一实现。魔兽世界是首个待真机标定的示例，不是框架中的专用分支。
 
+## 可视化连接雷电（0.5.4）
+
+启动完整分发包 auto_code.exe，进入“工作区 → 游戏测试”，默认使用可视化编排。支持雷电发现/启动/连接、截图预览、点按/滑动/长按、取点/取图、图片试匹配、步骤树、变量/条件/循环/子流程、操作录制、单步调试和设备勾选运行。
+
+首次操作见 [VISUAL_GUIDE.md](VISUAL_GUIDE.md)。模板匹配需要视觉 runner；真实模拟器和游戏待用户验证。CLI 与工作区共用执行器，截图预览不是视频流。
+
+0.5.1 修正了未完成流程的保存/恢复、指定帧匹配、多设备步骤状态隔离、子流程参数作用域和本机设备设置。连接不自动写回用例，新增“新建方案 / 保存默认设备”显式入口；任意步骤重试已关闭，优先使用条件等待及任务恢复。本轮仅完成编译与静态验证，新增测试待开发者或 CI 执行；旧 0.5.0 ZIP 未更新。
+
+0.5.4 补齐取消刷新、无会话交接、变量/资产事务、原子切例、录制重置、源码运行选择、外部文件监听、后台诊断和冻结运行包。逐项见 [本轮交付](../docs/game_visual_workspace_review_054.md)。本轮编译/静态检查与功能/真机验收分别记录；旧 ZIP 未更新。
+
+0.5.3 修复可视化覆盖串用、离线/恢复状态、旧画面归属和只读绕过；采用先校验/确认后保存的运行流程，加入尝试选择、相同配置免确认、同级复制、有界请求预算及临时目录回收。常见诊断中文化，对话框和有界数值输入复用统一 UI。逐项交付见 [本轮修正清单](../docs/game_visual_workspace_review_053.md)，操作与回归步骤见 [VISUAL_GUIDE.md](VISUAL_GUIDE.md)。本轮只做编译及静态检查，测试源与真机体验待开发者/CI 验证。
+
+0.5.2 增加准备阶段锁定与运行确认、动作/截图分离回执、识别框替换、统一精确数值输入、正常结束恢复预览、多版本草稿选择、问题定位和首次使用引导。工作区中的“游戏名称”是本机包名别名。新版本需配套支持 actionOutcome.v1 的 runner；旧 ZIP 未更新。本轮仍只做编译及静态验证。
+
 ## 已实现与验证边界
 
 - 纯 CLI，无 Qt Widgets/MySQL 依赖；游戏工作区复用原编辑器和主题。
@@ -18,6 +32,8 @@
 - 显式分辨率 profile、精度回退门槛、CI 工作流及结果保留工具。
 
 受控 Win32 窗口已验证抓帧、实际输入消息、强杀后释放、桌面互斥和恢复；真实游戏输入兼容性、显示配置、模型精度和游戏性能仍需运行游戏后验证。没有内置魔兽世界模型、模板、账号操作、自动战斗或反作弊规避。
+
+真机验收步骤、检查表和记录模板见 [ACCEPTANCE_TESTING.md](ACCEPTANCE_TESTING.md)；已执行结果见 [VALIDATION.md](VALIDATION.md)，兼容矩阵见 [COMPATIBILITY.md](COMPATIBILITY.md)。
 
 ## 构建
 
@@ -238,14 +254,14 @@ game_runner --run <case.gcase> --multi --targets <targets.json> --output <dir> [
 }
 ```
 
-- `executionMode` 可选 `isolated_workers`（默认）或 `in_process_lanes`。进程内 lane 只接受 adb/vm/none，所有 lane 共享一个检测器会话和有界推理串行锁；window 目标仍必须使用独立 worker。
+- `executionMode` 可选 `isolated_workers`（默认，每路独立 worker）或 `in_process_lanes`（多路共用一个受父进程看护的组 worker）。同一模型与执行设备的 lane 共用一个会话，阈值、类别和 ROI 按请求切换；不同权重/执行设备分别建会话。排队有界，等待期间检查取消和帧时效。两种多目标模式只接受 adb/vm/none，window 通过普通串行执行。
 - `profile` 为每目标显式选择 profile；缺失时使用 case.profile，未知 profile 在启动设备前拒绝。
-- `healthCommand`/`restartCommand` 是字符串数组，支持 `{serial}` `{device}` `{package}` `{activity}` 占位符；`restartAttempts` 默认在有 restartCommand 时为 1，范围 0..5。ADB 目标可只声明 `androidPackage`/`androidActivity`，自动生成 `pidof` 健康检查和 `am start`/`monkey` 重启命令。被测游戏崩溃后自动重启并从用例入口重跑，不保存断点；脚本必须幂等。
+- 两种模式均执行 `healthCommand`/`restartCommand`（字符串数组），支持 `{serial}` `{device}` `{package}` `{activity}` 占位符；`restartAttempts` 有重启命令时默认 1，范围 0..5，显式 0 禁用重启。`healthIntervalMs` 默认 1000，`healthTimeoutMs` 默认 5000，均为整数 100..60000；重启和就绪检查共用一次绝对超时预算。重启命令必须配健康检查，成功返回也检查目标存活。ADB 可通过 `androidPackage`/`androidActivity` 自动生成命令。恢复后从入口整段重跑，脚本须幂等；结果保留 crashes/crashCount/recovered，失败记录 recovery_exhausted。普通串行用例可在 manifest.targetHealth 使用同一组字段（命令不展开多目标占位符）。
 
 - `--multi` 只接受单个 `.gcase`，`targets` 只支持 `adb`、`vm` 和无设备的 `none`（用于离线试跑）；`window` 不支持，因为 SendInput 只能操作前台单窗口。
 - 每路独立结果目录位于 `<output>/<runId>/lanes/<targetId>/<laneRunId>/<caseId>/r<round>-a<n>/`，汇总的 `attempts[].resultDirectory` 是结果定位依据。外层根目录写 `summary.json`；取消后未开始的目标与轮次也产生终态。
-- `concurrency` 为 1..64，默认取目标数并最多 64。每路拥有独立 worker 和模型会话，按设备显存与内存设置并发数；不再以线程共享会话换取无法强制终止的原生调用。
-- 原生调用卡住时仅终止本路 worker 的 Job；恢复脚本在新 worker 中运行。不健康状态按资源隔离，恢复失败的目标后续轮次标记跳过。
+- `concurrency` 为 1..64，默认取目标数并最多 64。独立 worker 模式按路加载模型；组模式复用会话并输出 `summary.detectorPool` 的会话创建数、队列容量和峰值。按实际权重和设备负载选择并发数，16 路合成模型回归不代表真实游戏吞吐达标。
+- 独立 worker 原生调用卡住时终止本路 Job。组模式中可协作的脚本错误/超时按 lane 结束；原生调用无法响应时，父进程在阶段/尝试预算到期后给 500ms 取消宽限，再终止整组 Job。父进程持有设备租约和已确认输入账本，补发松键并补齐终态；最多重启组一次，只重跑未完成且非超时责任方的任务。已完成结果和原始组失败保留，因此后续重跑通过仍是严格非零退出。无法确认输入释放时不重启组。
 - VirtualBox 抓帧用 `screenshotpng`，原生输入只支持键盘（`keyboardputscancode`）；鼠标输入需要给 `vm.inputCommand` 配一个访客代理命令。
 - VMware 抓帧用 `vmrun captureScreen`（需要 `user`/`userEnv`、`passwordEnv` 环境变量和 VMware Tools）；`vmrun` 没有原生输入注入，也必须配置 `vm.inputCommand`。
 - `vm.inputCommand` 是字符串数组，首项为程序，其余为参数，支持 `{device}` `{code}` `{down}` `{x}` `{y}` `{dx}` `{dy}` `{button}` 占位符，例如 `["C:/agent/vm-input.exe", "{device}", "{code}", "{down}", "{x}", "{y}"]`。
@@ -269,7 +285,7 @@ python game_automation/tools/prune_results.py --root '<运行结果根>' --days 
 普通 Windows CI 运行核心/视觉离线测试；专用交互工作流仅手动触发，需配置 machine 环境变量 GAME_TEST_RUNNER/SUITE/MODELS，并显式勾选 allow_input。可选 DATASET/MODEL_CASE/MODEL_BASELINE 接入真实模型门槛。工作流文件已提供，远端运行与真实游戏验收尚未执行。
 
 
-## 0.3.0 结果 v2、任务身份与失败重跑
+## 0.4.0 结果 v2、任务身份与失败重跑
 
 - result、summary、report 和 gates 统一为 `resultSchemaVersion=2`；旧 summary 直接拒绝并提示重新生成，不提供迁移工具。
 - `taskId` 由逻辑用例、目标、profile 和轮次组成；`attemptId` 在任务内附加尝试号。结果目录使用独立的短名称（`<caseId>/r<round>-a<n>`），不把逻辑身份当路径。
@@ -284,7 +300,8 @@ python game_automation/tools/prune_results.py --root '<运行结果根>' --days 
 - 外部命令按块排空 stdout/stderr 并执行运行期配额；超限、超时、取消、启动失败和命令失败分别归类，诊断尾部有界并在出口统一脱敏。
 - 快照只复制显式输入清单，先在 staging 校验后原子发布；run-plan.json 记录计划任务、目标、profile、快照和资源。
 - `--check-package <case-or-suite> [--models-root <dir>] [--gates <json>]` 执行无副作用检查：资产、模型、profile、后端命令和凭据存在性，不启动设备、不发送输入。
-- `executionMode: in_process_lanes` 使用单进程多 lane 和共享检测器会话；单 lane 断言/脚本/超时不影响其他 lane。目标可配置健康检查与重启命令，游戏崩溃后重启并从入口整段重跑，记录 crashCount/recovered/recovery_exhausted。
+- 两种执行模式共用生命周期、执行标记、事件封装、健康恢复和结果整理。组模式的原生故障隔离边界为整组，具体看护/重启规则见多目标章节；取消在准备、排队、执行和目标恢复阶段均可处理。
+- 快照写入已选 profile 的有效配置和守卫；worker 重读时与调度器预检一致，避免按默认 profile 执行却标注成目标 profile。版本为 0.4.0，结果继续使用 v2，旧 v1 不兼容。
 
 ## 0.2.1 可靠性更新
 

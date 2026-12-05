@@ -37,6 +37,12 @@ public:
   /// 对单个对话框按钮应用样式
   static void applyDialogButtonStyle(QPushButton *btn);
 
+  /// 紧凑对话框按钮样式表（高频操作界面用，内边距和字号更小）
+  static QString compactDialogButtonStyleSheet();
+
+  /// 对单个对话框按钮应用紧凑样式（标记供主题刷新）
+  static void applyCompactDialogButtonStyle(QPushButton *btn);
+
   // ════════════════════════════════════════════════════════════
   //  工厂方法
   // ════════════════════════════════════════════════════════════

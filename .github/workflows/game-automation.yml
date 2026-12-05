@@ -43,6 +43,8 @@ jobs:
           if('${{ matrix.vision }}' -eq 'true') { $arguments += '--vision' }
           python game_automation/tests/test_runner.py @arguments
           if($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python game_automation/tests/test_visual_runner.py @arguments
+          if($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python game_automation/tests/test_tools.py
       - uses: actions/upload-artifact@v4
         if: always()
@@ -51,3 +53,28 @@ jobs:
           path: |
             build/game-*/Release/
           retention-days: 14
+
+  visual-ui:
+    runs-on: windows-2022
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Install Qt Widgets dependencies
+        shell: pwsh
+        run: |
+          python -m pip install aqtinstall==3.3.0
+          python -m aqt install-qt windows desktop 6.8.3 win64_msvc2022_64 -m qtsvg -O "$env:RUNNER_TEMP/Qt"
+          "QT_HOME=$env:RUNNER_TEMP/Qt/6.8.3/msvc2022_64" >> $env:GITHUB_ENV
+      - name: Build visual workspace checks
+        shell: pwsh
+        run: |
+          ./game_automation/tools/build.ps1 -CoreOnly -WithIde -QtRoot $env:QT_HOME
+          if($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Offscreen visual workspace regression
+        shell: pwsh
+        run: |
+          ctest --test-dir build/game-core -C Release -R "^game_(visual_ui_tests|ui_tests)$" --output-on-failure
+          exit $LASTEXITCODE

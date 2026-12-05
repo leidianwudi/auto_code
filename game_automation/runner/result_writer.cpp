@@ -10,6 +10,15 @@
 #include "game_types.h"
 
 namespace GameTest {
+namespace {
+thread_local std::function<void(const QJsonObject &)> g_eventSink;
+}
+ResultWriter::EventScope::EventScope(std::function<void(const QJsonObject &)> sink)
+    : m_previous(std::move(g_eventSink)) {
+  g_eventSink = std::move(sink);
+}
+ResultWriter::EventScope::~EventScope() { g_eventSink = std::move(m_previous); }
+
 ResultWriter::ResultWriter(QString runId, QString attemptId, QString taskId)
     : m_runId(std::move(runId)), m_attemptId(std::move(attemptId)), m_taskId(std::move(taskId)) {}
 
@@ -22,7 +31,12 @@ void ResultWriter::event(const QString &type, QJsonObject data) {
   if (!m_targetId.isEmpty() && !data.contains("targetId")) data["targetId"] = m_targetId;
   data["seq"] = ++m_sequence;
   data["type"] = type;
-  publishConsoleEvent(data);
+  if (g_eventSink) {
+    const auto sink = g_eventSink;
+    EventScope direct({});
+    sink(data);
+  } else
+    publishConsoleEvent(data);
 }
 
 void ResultWriter::save(const QString &path, const QJsonObject &result) {
@@ -36,18 +50,18 @@ void ResultWriter::save(const QString &path, const QJsonObject &result) {
 
 QJsonObject ResultWriter::result(const QString &caseId, int attempt, int code,
                                  const QJsonObject &failure, qint64 durationMs) const {
-  QJsonObject result{{"resultSchemaVersion", kResultVersion},
-                     {"runId", m_runId},
-                     {"caseId", caseId},
-                     {"attemptId", m_attemptId},
-                     {"attempt", attempt},
-                     {"status", statusFor(code)},
-                     {"exitCode", code},
-                     {"durationMs", durationMs},
-                     {"failure",
-                      failure.isEmpty() ? QJsonValue(QJsonValue::Null) : QJsonValue(failure)},
-                     {"cleanupFailure", QJsonValue(QJsonValue::Null)},
-                     {"retried", attempt > 1}};
+  QJsonObject result{
+      {"resultSchemaVersion", kResultVersion},
+      {"runId", m_runId},
+      {"caseId", caseId},
+      {"attemptId", m_attemptId},
+      {"attempt", attempt},
+      {"status", statusFor(code)},
+      {"exitCode", code},
+      {"durationMs", durationMs},
+      {"failure", failure.isEmpty() ? QJsonValue(QJsonValue::Null) : QJsonValue(failure)},
+      {"cleanupFailure", QJsonValue(QJsonValue::Null)},
+      {"retried", attempt > 1}};
   if (!m_taskId.isEmpty()) result["taskId"] = m_taskId;
   return result;
 }

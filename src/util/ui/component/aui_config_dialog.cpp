@@ -7,14 +7,14 @@
 
 #include <QApplication>
 #include <QClipboard>
-#include <QFontMetrics>
-#include <QLineEdit>
 #include <QComboBox>
 #include <QDialog>
 #include <QFile>
 #include <QFileInfo>
+#include <QFontMetrics>
 #include <QGuiApplication>
 #include <QKeyEvent>
+#include <QLineEdit>
 #include <QPainter>
 #include <QPushButton>
 #include <QStandardItem>
@@ -54,11 +54,14 @@ ConfigDialogFrame beginConfigDialog(QDialog *dialog, const QString &title, const
   return frame;
 }
 
-void finishConfigDialog(QDialog *dialog, const ConfigDialogFrame &frame) {
+void finishConfigDialog(QDialog *dialog, const ConfigDialogFrame &frame,
+                        const std::function<bool()> &submit) {
   // 底部按钮在业务内容之后添加，保证显示在对话框底部
   auto btns = AuiButton::createDialogButtons(dialog);
   // 确定 → accept，取消 → reject（此前遗漏连接，导致三个配置对话框按钮无效）
-  QObject::connect(btns.okBtn, &QPushButton::clicked, dialog, &QDialog::accept);
+  QObject::connect(btns.okBtn, &QPushButton::clicked, dialog, [dialog, submit] {
+    if (!submit || submit()) dialog->accept();
+  });
   if (btns.cancelBtn)
     QObject::connect(btns.cancelBtn, &QPushButton::clicked, dialog, &QDialog::reject);
   frame.contentLayout->addLayout(btns.layout);
@@ -172,8 +175,7 @@ protected:
 /// 也不会出现 item 文字 + 控件文字双层错位（重影）。
 class CenterCheckDelegate : public QStyledItemDelegate {
 public:
-  explicit CenterCheckDelegate(QTableWidget *table)
-      : QStyledItemDelegate(table), m_table(table) {}
+  explicit CenterCheckDelegate(QTableWidget *table) : QStyledItemDelegate(table), m_table(table) {}
 
   /// 无文本 + 有勾选态 = 纯复选框单元格
   static bool isBareCheckCell(const QModelIndex &index) {
@@ -255,10 +257,11 @@ public:
                         const QModelIndex &) const override {
     auto *edit = new QLineEdit(parent);
     edit->setFrame(false);
-    edit->setStyleSheet(QStringLiteral("QLineEdit {"
-                                       "  border: none;"
-                                       "  padding: 0px 2px;"
-                                       "}"));
+    edit->setStyleSheet(
+        QStringLiteral("QLineEdit {"
+                       "  border: none;"
+                       "  padding: 0px 2px;"
+                       "}"));
     return edit;
   }
 

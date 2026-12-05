@@ -2,6 +2,7 @@ param(
   [Parameter(Mandatory=$true)][string]$Runner,
   [Parameter(Mandatory=$true)][string]$QtBin,
   [string]$VCRuntimeDirectory = '',
+  [string]$Ide = '',
   [string]$Destination = (Join-Path $PSScriptRoot '../../build/game-runner-dist')
 )
 $ErrorActionPreference = 'Stop'
@@ -14,6 +15,22 @@ if((Test-Path -LiteralPath $Destination) -or (Test-Path -LiteralPath ($Destinati
 }
 New-Item -ItemType Directory -Path $Destination | Out-Null
 Copy-Item -LiteralPath $runnerPath -Destination $Destination
+
+# 可选 IDE 与 runner 同目录部署，用户启动后即可使用可视化工作区。
+if($Ide) {
+  $idePath = [IO.Path]::GetFullPath($Ide)
+  if(!(Test-Path -LiteralPath $idePath)) { throw "IDE executable does not exist: $idePath" }
+  Copy-Item -LiteralPath $idePath -Destination $Destination
+  $ideDirectory = Split-Path -Parent $idePath
+  foreach($name in @('libmysql.dll','libssl-3-x64.dll','libcrypto-3-x64.dll')) {
+    $dependency = Join-Path $ideDirectory $name
+    if(!(Test-Path -LiteralPath $dependency)) { throw "Missing IDE dependency: $dependency" }
+    Copy-Item -LiteralPath $dependency -Destination $Destination
+  }
+  & (Join-Path $QtBin 'windeployqt.exe') --release --no-translations --no-opengl-sw --dir $Destination $idePath
+  if($LASTEXITCODE -ne 0) { throw 'IDE windeployqt failed' }
+  Copy-Item -LiteralPath (Join-Path $repo 'game_automation/VISUAL_GUIDE.md') -Destination $Destination
+}
 
 # Qt 分析静态导入表；显式加载的推理 DLL 另外部署。
 & (Join-Path $QtBin 'windeployqt.exe') --release --no-translations --no-opengl-sw --dir $Destination $runnerPath
@@ -88,6 +105,7 @@ Edit each manifest target to match your client language/version first.
 UI/input examples stay skipped until your own templates and recovery scripts are ready.
 See README.md for source builds, model metadata and verification boundaries.
 '@
+if($Ide) { $quickStart = "Open auto_code.exe, then Workspace > Game testing. See VISUAL_GUIDE.md." + [Environment]::NewLine + $quickStart }
 $quickStart | Set-Content -LiteralPath (Join-Path $Destination 'QUICKSTART.txt') -Encoding utf8
 $inventory = Get-ChildItem -LiteralPath $Destination -Recurse -File | ForEach-Object {
   [pscustomobject]@{

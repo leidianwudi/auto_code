@@ -2,12 +2,23 @@
 
 #include <QJsonObject>
 #include <QString>
+#include <functional>
 #include <mutex>
 
 namespace GameTest {
 /// @brief 有界协议输出和原子结果写入，父进程也可为死亡 worker 补写终态。
 class ResultWriter {
 public:
+  /// @brief 当前执行线程的事件可转交公共看护出口，回调本身不会再次被拦截。
+  class EventScope {
+  public:
+    explicit EventScope(std::function<void(const QJsonObject &)> sink);
+    ~EventScope();
+    EventScope(const EventScope &) = delete;
+
+  private:
+    std::function<void(const QJsonObject &)> m_previous;
+  };
   ResultWriter(QString runId, QString attemptId, QString taskId = {});
   /// @brief 输出一行事件，自动分配序号；并发控制回执不会交叉写入。
   void event(const QString &type, QJsonObject data = {});

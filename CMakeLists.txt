@@ -38,6 +38,7 @@ add_subdirectory(game_automation)
 
 if(AC_BUILD_IDE)
 add_library(ac_ui STATIC
+    src/util/ui/component/aui_number_edit.h
     # ── UI 工具层（src/util/ui + util/design）──
     src/util/ui/code/tree_dir.h
     src/util/ui/code/tree_dir.cpp

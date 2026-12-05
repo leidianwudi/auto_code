@@ -49,6 +49,6 @@ if(!$CoreOnly) {
 }
 Invoke-CMake $arguments
 $targets = @('game_runner')
-if($WithIde) { $targets += @('auto_code','auto_code_tests','game_ui_tests') }
+if($WithIde) { $targets += @('auto_code','auto_code_tests','game_ui_tests','game_visual_ui_tests') }
 Invoke-CMake (@('--build', $build, '--config', 'Release', '--target') + $targets + @('--parallel','6'))
 Write-Output "Runner: $(Join-Path $build 'Release/game_runner.exe')"

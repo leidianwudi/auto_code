@@ -26,10 +26,14 @@ class QCloseEvent;
 class QEventLoopLocker;
 class QFileSystemWatcher;
 class QTimer;
+class QStackedWidget;
+class AuiToolButton;
 
 namespace GameTest {
 class ImageAnnotator;
 class AnnotationDraft;
+struct RunRequest;
+class VisualWorkspace;
 /// @brief 多游戏开发工作区；观测与执行委托独立 runner，图像标注保留原始像素坐标。
 class GameDevUi : public QMainWindow {
 public:
@@ -46,7 +50,9 @@ public:
   bool selectProfile(const QString &name, QString *error = nullptr);
   /// @brief 将原图区域保存到当前 profile，供工具栏和无对话框回归共用。
   bool saveRegion(const QString &name, const QRect &rectangle, bool asTemplate,
-                  QString *error = nullptr);
+                  QString *error = nullptr, const QImage &sourceImage = {});
+  /// @brief 创建以 flow.json 为唯一编辑源的可视化包。
+  void createVisualPackage();
   /// @brief 导入显式 YOLO split 与类别映射，失败返回原因且不修改现有工作区。
   bool openDataset(const QString &root, QString *error = nullptr);
   /// @brief 标注变更与恢复入口；草稿独立于正式数据集，导出成功后清理对应修改。
@@ -109,7 +115,7 @@ private:
   static QByteArray digestBytes(const QByteArray &bytes);
   DiskVersion diskVersion(const QString &path) const;
   /// @brief 启动 runner；probe 只消费已选择图片。
-  void run(bool probe, bool suite = false);
+  void run(bool probe, bool suite = false, const RunRequest *request = nullptr);
   /// @brief 幂等停止请求；重复点击只更新状态，不重复写入取消。
   void requestStop();
   /// @brief 校验 runner 兼容性后启动；缓存按 runner 文件身份失效。
@@ -161,6 +167,11 @@ private:
   /// @brief 应用已校验的草稿；调用方负责未导出标注的确认。
   bool applyDraftRestore(DraftSnapshotData data, QString *error);
 
+  VisualWorkspace *m_visual = nullptr;
+  QWidget *m_pageSwitch = nullptr;
+  AuiToolButton *m_visualNav = nullptr;
+  AuiToolButton *m_sourceNav = nullptr;
+  QStackedWidget *m_pages = nullptr;
   QTreeWidget *m_tree = nullptr;
   CodeEditor *m_editor = nullptr;
   QPlainTextEdit *m_log = nullptr;

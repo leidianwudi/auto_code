@@ -15,7 +15,8 @@ namespace GameTest {
 int runProbeSession(const QString &directory) {
   ResultWriter writer({}, {});
   QFile input;
-  if (!input.open(stdin, QIODevice::ReadOnly)) throw Error(ExitInternal, "protocol", "Cannot open stdin");
+  if (!input.open(stdin, QIODevice::ReadOnly))
+    throw Error(ExitInternal, "protocol", "Cannot open stdin");
   std::unique_ptr<GameContext> context;
   writer.event(Protocol::kProbeReady, {{"offlineOnly", true}});
   while (!input.atEnd()) {
@@ -32,7 +33,9 @@ int runProbeSession(const QString &directory) {
       if (!document.isObject() || request.value("type") != Protocol::kProbe ||
           !requestId.isString() || requestId.toString().size() > 128)
         throw Error(ExitPackage, "package", "Expected probe request with string requestId");
-      auto package = CasePackage::load(directory);
+      auto package = CasePackage::load(directory, false);
+      // probe 只运行图像能力，不能执行输入节点，不要求整条流程的输入能力。
+      package.manifest.remove("requiredCapabilities");
       if (!context) context = std::make_unique<GameContext>(package, QString(), writer);
       const QString image = request.value("image").toString();
       if (image.isEmpty()) throw Error(ExitPackage, "package", "Probe requires image");

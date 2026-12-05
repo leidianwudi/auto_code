@@ -11,6 +11,7 @@
 namespace GameTest {
 namespace {
 thread_local const std::atomic_bool *g_cancelled = nullptr;
+thread_local const std::atomic_bool *g_secondary = nullptr;
 
 /// @brief 在生成诊断文本前替换命令行中的已知敏感值（-gp/-gu）。
 QString redact(const QString &text, const QStringList &arguments) {
@@ -32,7 +33,11 @@ QString redact(const QString &text, const QStringList &arguments) {
 }
 }  // namespace
 
-void setCommandCancellation(const std::atomic_bool *cancelled) { g_cancelled = cancelled; }
+void setCommandCancellation(const std::atomic_bool *cancelled, const std::atomic_bool *secondary) {
+  g_cancelled = cancelled;
+  g_secondary = secondary;
+}
+const std::atomic_bool *commandCancellationSecondary() { return g_secondary; }
 
 const std::atomic_bool *commandCancellation() { return g_cancelled; }
 
@@ -45,18 +50,18 @@ QByteArray runCommand(const QString &program, const QStringList &arguments, int 
   // adb 是控制台程序，后台运行时不应闪出控制台窗口。
   process.setCreateProcessArgumentsModifier(
       [](QProcess::CreateProcessArguments *args) { args->flags |= CREATE_NO_WINDOW; });
+  QElapsedTimer clock;
+  clock.start();
   process.start();
   if (!process.waitForStarted(std::min(5000, timeoutMs)))
     throw Error(ExitEnvironment, "command_start", stage + ": cannot start " + program);
 
-  QElapsedTimer clock;
-  clock.start();
   QByteArray output;
   QByteArray diagnostics;
   bool diagnosticsTruncated = false;
   const auto cancellation = commandCancellation();
   while (process.state() != QProcess::NotRunning) {
-    if (cancellation && cancellation->load())
+    if ((cancellation && cancellation->load()) || (g_secondary && g_secondary->load()))
       stopProcess(process, ExitEnvironment, "command_cancelled", stage + ": cancelled");
     const qint64 remaining = timeoutMs - clock.elapsed();
     if (remaining <= 0)

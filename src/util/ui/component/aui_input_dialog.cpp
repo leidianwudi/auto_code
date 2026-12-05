@@ -22,16 +22,17 @@ namespace {
 /// 输入对话框 — 私有实现，不暴露给外部
 class InputDialog : public QDialog {
 public:
-  InputDialog(const QString &title, const QString &label, const QString &init, QWidget *parent)
+  InputDialog(const QString &title, const QString &label, const QString &init, QWidget *parent,
+              bool compact)
       : QDialog(parent) {
-    setupUI(title, label, init);
+    setupUI(title, label, init, compact);
   }
 
   /// 返回输入框的去除首尾空白后的文本
   QString text() const { return m_edit->text().trimmed(); }
 
 private:
-  void setupUI(const QString &title, const QString &label, const QString &init) {
+  void setupUI(const QString &title, const QString &label, const QString &init, bool compact) {
     setWindowTitle(title);
 
     AuiWindow::setupFramelessDialog(this);
@@ -59,6 +60,10 @@ private:
     connect(m_edit, &QLineEdit::returnPressed, this, &QDialog::accept);
 
     auto btns = AuiButton::createDialogButtons(this, true);
+    if (compact) {
+      AuiButton::applyCompactDialogButtonStyle(btns.okBtn);
+      AuiButton::applyCompactDialogButtonStyle(btns.cancelBtn);
+    }
     connect(btns.okBtn, &QPushButton::clicked, this, &QDialog::accept);
     connect(btns.cancelBtn, &QPushButton::clicked, this, &QDialog::reject);
     contentLayout->addLayout(btns.layout);
@@ -77,8 +82,8 @@ private:
 }  // namespace
 
 QString AuiInputDialog::getText(QWidget *parent, const QString &title, const QString &label,
-                                const QString &init) {
-  InputDialog dlg(title, label, init, parent);
+                                const QString &init, bool compact) {
+  InputDialog dlg(title, label, init, parent, compact);
   const bool accepted = dlg.exec() == QDialog::Accepted;
   if (!accepted) return QString();
   return dlg.text();
@@ -90,7 +95,7 @@ namespace {
 class ComboDialog : public QDialog {
 public:
   ComboDialog(const QString &title, const QString &label, const QStringList &items, int current,
-              QWidget *parent)
+              QWidget *parent, bool compact)
       : QDialog(parent) {
     setWindowTitle(title);
 
@@ -118,6 +123,10 @@ public:
     contentLayout->addWidget(m_combo);
 
     auto btns = AuiButton::createDialogButtons(this, true);
+    if (compact) {
+      AuiButton::applyCompactDialogButtonStyle(btns.okBtn);
+      AuiButton::applyCompactDialogButtonStyle(btns.cancelBtn);
+    }
     connect(btns.okBtn, &QPushButton::clicked, this, &QDialog::accept);
     connect(btns.cancelBtn, &QPushButton::clicked, this, &QDialog::reject);
     contentLayout->addLayout(btns.layout);
@@ -138,8 +147,8 @@ private:
 }  // namespace
 
 QString AuiInputDialog::getItem(QWidget *parent, const QString &title, const QString &label,
-                                const QStringList &items, int current, bool *ok) {
-  ComboDialog dlg(title, label, items, current, parent);
+                                const QStringList &items, int current, bool *ok, bool compact) {
+  ComboDialog dlg(title, label, items, current, parent, compact);
   const bool accepted = dlg.exec() == QDialog::Accepted;
   if (ok) *ok = accepted;
   if (!accepted) return QString();

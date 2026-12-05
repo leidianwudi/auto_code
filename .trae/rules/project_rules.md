@@ -130,6 +130,19 @@ QSS `color` 修改——同类标记想统一颜色时必然出现色差。需�
 **判断标准**：新增引擎代码若能用 AcJsonValue / QString 完成，就不引入新的 Qt 类型；
 不改动既有已解耦的核心（AcJsonValue 的 ArrData/ObjData 存储与 parse/serialize）。
 
+### UI 控件与样式目录唯一
+
+全项目只保留一个通用 UI 控件目录：`src/util/ui`。
+
+- 通用控件、样式、图标统一放在 `src/util/ui/component`（`aui_*`）；代码编辑相关放
+  `src/util/ui/code`，语法高亮放 `src/util/ui/highlighter`。
+- 业务模块（如 `game_automation/ui`）不得新建自己的 `aui_*`、`*style*` 或复用控件目录，
+  也不得在各模块内复制通用 QSS。
+- 业务模块只保留依赖自身领域语义的界面（如设备画布、流程编辑器）；需要新的通用控件时，
+  先加到 `src/util/ui/component`，再由各模块引用。
+- 图标尺寸、工具栏动作、分段按钮等跨模块样式统一由 `AuiStyle` / `AuiToolBar` / `AuiIcon`
+  提供，避免各模块各自设置图标尺寸和按钮样式。
+
 ### 🚫 AI 不运行 .exe 进行 GUI/交互测试
 
 AI 不会主动运行项目编译出的 `.exe` 文件进行功能测试，因为 AI 无法进行鼠标点击、按钮等 GUI 交互。所有功能测试由开发者手动完成。AI 仅在代码层面支持：编译验证（build），但不运行程序验证。

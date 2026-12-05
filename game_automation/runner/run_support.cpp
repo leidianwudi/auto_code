@@ -16,8 +16,8 @@
 #include <QUuid>
 #include <functional>
 
-#include "game_automation/common/json_io.h"
 #include "game_automation/capability/api_contract.h"
+#include "game_automation/common/json_io.h"
 #include "game_types.h"
 #include "protocol_keys.h"
 #include "result_writer.h"
@@ -59,6 +59,12 @@ QJsonObject describeRunOptions(const RunOptions &options) {
           {"allowInput", options.allowInput && !options.probe},
           {"repeat", options.repeat},
           {"imageOverride", !options.image.isEmpty()},
+          {"parameterOverridesHash",
+           QString::fromLatin1(
+               QCryptographicHash::hash(
+                   QJsonDocument(options.parameterOverrides).toJson(QJsonDocument::Compact),
+                   QCryptographicHash::Sha256)
+                   .toHex())},
           {"probe", options.probe},
           {"targetId", options.targetId},
           {"rerunPolicy", rerunPolicyName(options.rerunPolicy)}};
@@ -115,9 +121,8 @@ QJsonObject diagnosePackages(const QString &directory, const QString &modelsRoot
       try {
         preflightCapabilities(package, false);
       } catch (const Error &error) {
-        errors.append(QJsonObject{{"kind", error.kind},
-                                  {"message", error.message},
-                                  {"pointer", "requiredCapabilities"}});
+        errors.append(QJsonObject{
+            {"kind", error.kind}, {"message", error.message}, {"pointer", "requiredCapabilities"}});
       }
       QJsonArray models;
       for (const auto &value : package.manifest["models"].toObject()) {
@@ -131,9 +136,8 @@ QJsonObject diagnosePackages(const QString &directory, const QString &modelsRoot
         const QString file = meta["file"].toString("model.onnx");
         model["available"] = readable && QFileInfo(QDir(modelDirectory).filePath(file)).isFile();
         if (!readable)
-          errors.append(QJsonObject{{"kind", "package"},
-                                    {"message", error},
-                                    {"pointer", "manifest.json/models/" + id}});
+          errors.append(QJsonObject{
+              {"kind", "package"}, {"message", error}, {"pointer", "manifest.json/models/" + id}});
         else if (!model["available"].toBool())
           errors.append(QJsonObject{{"kind", "package"},
                                     {"message", "Model file not found: " + file},
@@ -172,9 +176,8 @@ QJsonObject diagnosePackages(const QString &directory, const QString &modelsRoot
       entry["credentials"] = credentials;
       const auto guards = package.manifest["guards"].toObject();
       if (!guards.isEmpty())
-        entry["guards"] = QJsonObject{{"w", guards["w"]},
-                                      {"h", guards["h"]},
-                                      {"dpiScale", guards["dpiScale"]}};
+        entry["guards"] =
+            QJsonObject{{"w", guards["w"]}, {"h", guards["h"]}, {"dpiScale", guards["dpiScale"]}};
     } catch (const Error &error) {
       errors.append(QJsonObject{{"kind", error.kind}, {"message", error.message}});
     }
@@ -205,46 +208,45 @@ QJsonArray buildTaskResults(const QJsonArray &attempts) {
       indexes.insert(taskId, aggregates.size());
       const QString caseId = attempt["caseId"].toString();
       Aggregate aggregate;
-      aggregate.task = QJsonObject{
-          {"taskId", taskId},
-          {"caseId", caseId},
-          {"logicalCaseId", attempt["logicalCaseId"].toString(caseId)},
-          {"gameId", attempt["gameId"]},
-          {"targetId", attempt["targetId"]},
-          {"profile", attempt["profile"]},
-          {"round", attempt["round"].toInt(1)},
-          {"packageKey", attempt["packageKey"]},
-          {"identitySource", attempt["identitySource"].toString("package")},
-          {"caseType", attempt["caseType"].toString("business")},
-          {"attempts", QJsonArray()},
-          {"attemptCount", 0},
-          {"assertions",
-           QJsonObject{{"total", 0}, {"succeeded", 0}, {"failed", 0}}},
-          {"businessAssertions", 0},
-          {"firstFailure", QJsonValue(QJsonValue::Null)},
-          {"finalAttemptId", ""},
-          {"finalStatus", ""},
-          {"finalExitCode", 0},
-          {"finalResultDirectory", ""},
-          {"strictStatus", "passed"},
-          {"strictExitCode", 0},
-          {"flaky", false},
-          {"executed", false},
-          {"recovery", QJsonValue(QJsonValue::Null)},
-          {"crashes", QJsonArray()},
-          {"baselineRestored", false},
-          {"snapshotId", ""}};
+      aggregate.task =
+          QJsonObject{{"taskId", taskId},
+                      {"caseId", caseId},
+                      {"logicalCaseId", attempt["logicalCaseId"].toString(caseId)},
+                      {"gameId", attempt["gameId"]},
+                      {"targetId", attempt["targetId"]},
+                      {"profile", attempt["profile"]},
+                      {"round", attempt["round"].toInt(1)},
+                      {"packageKey", attempt["packageKey"]},
+                      {"identitySource", attempt["identitySource"].toString("package")},
+                      {"caseType", attempt["caseType"].toString("business")},
+                      {"attempts", QJsonArray()},
+                      {"attemptCount", 0},
+                      {"assertions", QJsonObject{{"total", 0}, {"succeeded", 0}, {"failed", 0}}},
+                      {"businessAssertions", 0},
+                      {"firstFailure", QJsonValue(QJsonValue::Null)},
+                      {"finalAttemptId", ""},
+                      {"finalStatus", ""},
+                      {"finalExitCode", 0},
+                      {"finalResultDirectory", ""},
+                      {"strictStatus", "passed"},
+                      {"strictExitCode", 0},
+                      {"flaky", false},
+                      {"executed", false},
+                      {"recovery", QJsonValue(QJsonValue::Null)},
+                      {"crashes", QJsonArray()},
+                      {"baselineRestored", false},
+                      {"snapshotId", ""}};
       aggregates.append(aggregate);
     }
     auto &aggregate = aggregates[indexes.value(taskId)];
     const int exitCode = attempt["exitCode"].toInt();
     const QString status = attempt["status"].toString();
-    aggregate.attempts.append(QJsonObject{{"attemptId", attempt["attemptId"]},
-                                          {"attempt", attempt["attempt"].toInt(1)},
-                                          {"status", status},
-                                          {"exitCode", exitCode},
-                                          {Protocol::kResultDirectory,
-                                           attempt[Protocol::kResultDirectory]}});
+    aggregate.attempts.append(
+        QJsonObject{{"attemptId", attempt["attemptId"]},
+                    {"attempt", attempt["attempt"].toInt(1)},
+                    {"status", status},
+                    {"exitCode", exitCode},
+                    {Protocol::kResultDirectory, attempt[Protocol::kResultDirectory]}});
     aggregate.strictCode = aggregateCode(aggregate.strictCode, exitCode);
     aggregate.passed |= status == "passed";
     aggregate.failed |= status == "failed" || status == "timeout" || status == "error";
@@ -258,15 +260,12 @@ QJsonArray buildTaskResults(const QJsonArray &attempts) {
     const auto attemptAssertions = attempt["assertions"].toObject();
     auto totals = aggregate.task["assertions"].toObject();
     totals["total"] = totals["total"].toInt() + attemptAssertions["total"].toInt();
-    totals["succeeded"] =
-        totals["succeeded"].toInt() + attemptAssertions["succeeded"].toInt();
+    totals["succeeded"] = totals["succeeded"].toInt() + attemptAssertions["succeeded"].toInt();
     totals["failed"] = totals["failed"].toInt() + attemptAssertions["failed"].toInt();
     aggregate.task["assertions"] = totals;
-    if (status == "passed" &&
-        aggregate.task["caseType"].toString("business") == "business")
+    if (status == "passed" && aggregate.task["caseType"].toString("business") == "business")
       aggregate.task["businessAssertions"] =
-          aggregate.task["businessAssertions"].toInt() +
-          attemptAssertions["succeeded"].toInt();
+          aggregate.task["businessAssertions"].toInt() + attemptAssertions["succeeded"].toInt();
     aggregate.task["finalAttemptId"] = attempt["attemptId"];
     aggregate.task["finalStatus"] = status;
     aggregate.task["finalExitCode"] = exitCode;
@@ -375,8 +374,7 @@ CasePackage freezePackage(const CasePackage &package, const QString &directory,
     }
   } stagingGuard{staging};
   if (!QDir().mkpath(staging))
-    throw Error(ExitPackage, "snapshot",
-                "Cannot create snapshot staging directory: " + staging);
+    throw Error(ExitPackage, "snapshot", "Cannot create snapshot staging directory: " + staging);
   QElapsedTimer budget;
   budget.start();
   const auto checkpoint = [&] {
@@ -415,13 +413,13 @@ CasePackage freezePackage(const CasePackage &package, const QString &directory,
         relative.split('/').contains("..")) {
       const bool inside = canonical.startsWith(package.root + '/', Qt::CaseInsensitive);
       const QString suffix = QFileInfo(canonical).suffix();
-      relative = inside ? QDir(package.root).relativeFilePath(canonical)
-                        : ".dependencies/" +
-                              QString::fromLatin1(QCryptographicHash::hash(
-                                                      canonical.toUtf8(),
-                                                      QCryptographicHash::Sha256)
-                                                      .toHex()) +
-                              (suffix.isEmpty() ? QString() : "." + suffix);
+      relative = inside
+                     ? QDir(package.root).relativeFilePath(canonical)
+                     : ".dependencies/" +
+                           QString::fromLatin1(QCryptographicHash::hash(canonical.toUtf8(),
+                                                                        QCryptographicHash::Sha256)
+                                                   .toHex()) +
+                           (suffix.isEmpty() ? QString() : "." + suffix);
     }
     if (!explicitInput && excluded(relative))
       throw Error(ExitPackage, "snapshot",
@@ -455,8 +453,34 @@ CasePackage freezePackage(const CasePackage &package, const QString &directory,
   addPackageFile("manifest.json", "manifest");
   addPackageFile("case.json", "case");
   for (const auto &phase : {"entry", "setup", "teardown", "recovery"})
-    if (package.manifest.contains(phase))
+    if (package.manifest.contains(phase) &&
+        !(QString(phase) == "entry" && !package.flowFile.isEmpty()))
       addPackageFile(package.manifest[phase].toString(), phase);
+  if (!package.flowFile.isEmpty()) {
+    addPackageFile(package.flowFile, "flow");
+    for (const auto &dependency : package.flow.dependencies) addPackageFile(dependency, "import");
+    const QString entry = package.manifest["entry"].toString();
+    QFile generated(QDir(staging).filePath(entry));
+    if (!generated.open(QIODevice::WriteOnly) ||
+        generated.write(package.flow.source.toUtf8()) != package.flow.source.toUtf8().size())
+      throw Error(ExitPackage, "snapshot", "Cannot materialize visual entry");
+    generated.close();
+    origins[entry] = QDir(package.root).filePath(entry);
+    kinds[entry] = "generated-entry";
+    QJsonObject manifest;
+    QString manifestError;
+    if (!readJsonObject(package.resolve("manifest.json"), 4 * 1024 * 1024, &manifest,
+                        &manifestError))
+      throw Error(ExitPackage, "snapshot", manifestError);
+    manifest["entry"] = package.manifest["entry"];
+    manifest["requiredCapabilities"] = package.manifest["requiredCapabilities"];
+    ResultWriter::save(QDir(staging).filePath("manifest.json"), manifest);
+    ResultWriter::save(
+        QDir(staging).filePath("flow-source-map.json"),
+        {{"generatorVersion", 1}, {"flow", package.flowFile}, {"steps", package.flow.sourceMap}});
+    origins["flow-source-map.json"] = package.resolve(package.flowFile);
+    kinds["flow-source-map.json"] = "source-map";
+  }
   const auto templates = package.config["templates"].toObject();
   for (auto it = templates.begin(); it != templates.end(); ++it) {
     const auto path = it.value().toObject()["path"].toString();
@@ -469,8 +493,7 @@ CasePackage freezePackage(const CasePackage &package, const QString &directory,
     addSource(imageOverride, ".snapshot-input.image", "image-override", true);
   const auto inputs = package.manifest["inputs"];
   if (!inputs.isUndefined()) {
-    if (!inputs.isArray())
-      throw Error(ExitPackage, "snapshot", "manifest.inputs must be an array");
+    if (!inputs.isArray()) throw Error(ExitPackage, "snapshot", "manifest.inputs must be an array");
     if (inputs.toArray().size() > 1000)
       throw Error(ExitPackage, "snapshot", "manifest.inputs exceeds 1000 entries");
     for (const auto &value : inputs.toArray()) {
@@ -486,12 +509,14 @@ CasePackage freezePackage(const CasePackage &package, const QString &directory,
   const QString builtin =
       QFileInfo(packagedBuiltin).isFile()
           ? packagedBuiltin
-          : AcBuiltinLoader::findBuiltinFile(package.resolve(package.manifest["entry"].toString()));
+          : AcBuiltinLoader::findBuiltinFile(
+                package.resolve(package.flowFile.isEmpty() ? package.manifest["entry"].toString()
+                                                           : package.flowFile));
   if (!builtin.isEmpty()) addSource(builtin, "builtin.d.ac", "builtin", true);
 
   QSet<QString> visited;
   std::function<void(const QString &, int)> freezeImports = [&](const QString &relative,
-                                                               int depth) {
+                                                                int depth) {
     checkpoint();
     if (depth > 64) throw Error(ExitPackage, "snapshot", "Import depth exceeds 64");
     if (visited.contains(relative)) return;
@@ -525,11 +550,11 @@ CasePackage freezePackage(const CasePackage &package, const QString &directory,
         const bool inside = dependency.startsWith(package.root + '/', Qt::CaseInsensitive);
         const QString preferred =
             inside ? QDir(package.root).relativeFilePath(dependency)
-                  : ".dependencies/" +
-                        QString::fromLatin1(QCryptographicHash::hash(dependency.toUtf8(),
-                                                                     QCryptographicHash::Sha256)
-                                                .toHex()) +
-                        ".ac";
+                   : ".dependencies/" +
+                         QString::fromLatin1(QCryptographicHash::hash(dependency.toUtf8(),
+                                                                      QCryptographicHash::Sha256)
+                                                 .toHex()) +
+                         ".ac";
         targetRelative = addSource(dependency, preferred, "import", false);
       }
       freezeImports(targetRelative, depth + 1);
@@ -541,9 +566,8 @@ CasePackage freezePackage(const CasePackage &package, const QString &directory,
         }
         if (text[end++] == '"') break;
       }
-      const QString rewritten =
-          QDir(QFileInfo(QDir(staging).filePath(relative)).absolutePath())
-              .relativeFilePath(QDir(staging).filePath(targetRelative));
+      const QString rewritten = QDir(QFileInfo(QDir(staging).filePath(relative)).absolutePath())
+                                    .relativeFilePath(QDir(staging).filePath(targetRelative));
       replacements.append({token.loc.offset, end - token.loc.offset, '"' + rewritten + '"'});
     }
     for (auto it = replacements.crbegin(); it != replacements.crend(); ++it)
@@ -556,16 +580,12 @@ CasePackage freezePackage(const CasePackage &package, const QString &directory,
   for (auto it = kinds.cbegin(); it != kinds.cend(); ++it)
     if (it.key().endsWith(".ac", Qt::CaseInsensitive)) freezeImports(it.key(), 0);
 
-  if (!sourceOverride.isEmpty() || !imageOverride.isEmpty()) {
-    QJsonObject config;
-    QString error;
-    if (!readJsonObject(QDir(staging).filePath("case.json"), 4 * 1024 * 1024, &config, &error))
-      throw Error(ExitPackage, "snapshot", error);
-    config["source"] = imageOverride.isEmpty()
-                           ? sourceOverride
-                           : QJsonObject{{"type", "image"}, {"path", ".snapshot-input.image"}};
-    ResultWriter::save(QDir(staging).filePath("case.json"), config);
-  }
+  // 固化已选择的 profile 和有效配置，worker 重读快照时必须使用调度器预检的同一份参数。
+  auto config = package.config;
+  if (!sourceOverride.isEmpty()) config["source"] = sourceOverride;
+  if (!imageOverride.isEmpty())
+    config["source"] = QJsonObject{{"type", "image"}, {"path", ".snapshot-input.image"}};
+  ResultWriter::save(QDir(staging).filePath("case.json"), config);
   // 所有源文件在构建结束前不得变化，避免父进程与 worker 使用不同版本。
   for (auto it = versions.cbegin(); it != versions.cend(); ++it) {
     checkpoint();
@@ -698,7 +718,8 @@ QString resourceLeasePath(const QJsonObject &source) {
       .filePath("game-resource-" + hash + ".lock");
 }
 
-void pollRunControl(QByteArray &pending, std::atomic_bool &cancelled) {
+void pollRunControl(QByteArray &pending, std::atomic_bool &cancelled,
+                    const std::function<void(const QJsonObject &)> &onMessage) {
   const HANDLE input = GetStdHandle(STD_INPUT_HANDLE);
   if (GetFileType(input) != FILE_TYPE_PIPE) return;
   DWORD available = 0;
@@ -724,13 +745,14 @@ void pollRunControl(QByteArray &pending, std::atomic_bool &cancelled) {
     const auto message = QJsonDocument::fromJson(pending.left(end)).object();
     pending.remove(0, end + 1);
     if (message["type"] == "cancel") cancelled = true;
+    if (onMessage) onMessage(message);
   }
 }
 
 QJsonObject evaluateGates(const QJsonObject &policy, const QJsonArray &attempts,
                           const QStringList &plannedTasks) {
-  const QSet<QString> allowedKeys{"schemaVersion",    "minExecuted",    "maxSkipRatio",
-                                  "requiredCases",    "requiredTargets", "requiredItems",
+  const QSet<QString> allowedKeys{"schemaVersion", "minExecuted",     "maxSkipRatio",
+                                  "requiredCases", "requiredTargets", "requiredItems",
                                   "maxFlakyItems"};
   for (auto it = policy.begin(); it != policy.end(); ++it)
     if (!allowedKeys.contains(it.key()))
@@ -745,10 +767,8 @@ QJsonObject evaluateGates(const QJsonObject &policy, const QJsonArray &attempts,
       (!maximum.isUndefined() &&
        (!maximum.isDouble() || maximum.toDouble(-1) < 0 || maximum.toDouble() > 1)) ||
       (!maxFlaky.isUndefined() &&
-       (!maxFlaky.isDouble() || maxFlaky.toDouble() != maxFlaky.toInt(-1) ||
-        maxFlaky.toInt() < 0)))
-    throw Error(ExitPackage, "package",
-                "Invalid minExecuted/maxSkipRatio/maxFlakyItems gate");
+       (!maxFlaky.isDouble() || maxFlaky.toDouble() != maxFlaky.toInt(-1) || maxFlaky.toInt() < 0)))
+    throw Error(ExitPackage, "package", "Invalid minExecuted/maxSkipRatio/maxFlakyItems gate");
 
   const auto tasks = buildTaskResults(attempts);
   QHash<QString, QJsonObject> byTask;
@@ -791,8 +811,10 @@ QJsonObject evaluateGates(const QJsonObject &policy, const QJsonArray &attempts,
     const QString finalStatus = task["finalStatus"].toString();
     if (finalStatus == "skipped") ++skipped;
     if (finalStatus.isEmpty()) missing.append(task["taskId"]);
-    if (task["executed"].toBool()) ++executed;
-    else ++unexecuted;
+    if (task["executed"].toBool())
+      ++executed;
+    else
+      ++unexecuted;
     if (task["strictStatus"].toString() == "passed") {
       passedCases.insert(task["caseId"].toString());
       passedTargets.insert(task["targetId"].toString());
@@ -838,13 +860,11 @@ QJsonObject evaluateGates(const QJsonObject &policy, const QJsonArray &attempts,
         throw Error(ExitPackage, "package",
                     "Unknown requiredItems field: /requiredItems/" + it.key());
     const QString caseId = item["caseId"].toString();
-    if (caseId.isEmpty())
-      throw Error(ExitPackage, "package", "requiredItems.caseId is required");
+    if (caseId.isEmpty()) throw Error(ExitPackage, "package", "requiredItems.caseId is required");
     const QString targetId = item["targetId"].toString();
     const QString profile = item["profile"].toString();
     const int requiredRounds = item.value("requiredRounds").toInt(1);
-    const int minimumAssertions =
-        item.value("minSuccessfulBusinessAssertions").toInt(0);
+    const int minimumAssertions = item.value("minSuccessfulBusinessAssertions").toInt(0);
     if (requiredRounds < 1 || minimumAssertions < 0)
       throw Error(ExitPackage, "package", "Invalid requiredItems rounds/assertions");
     QSet<int> passedRounds;
@@ -861,8 +881,8 @@ QJsonObject evaluateGates(const QJsonObject &policy, const QJsonArray &attempts,
         successfulAssertions += task["businessAssertions"].toInt();
       }
     }
-    const QString identity = caseId + "@" + targetId +
-                             (profile.isEmpty() ? QString() : "#" + profile);
+    const QString identity =
+        caseId + "@" + targetId + (profile.isEmpty() ? QString() : "#" + profile);
     if (matching == 0) {
       failures.append("requiredItems:" + identity + ":missing");
       continue;
@@ -1010,8 +1030,7 @@ QJsonObject compareRuns(const QJsonObject &baseline, const QJsonArray &attempts,
   QHash<QString, int> oldCounts;
   QHash<QString, int> currentCounts;
   const auto collect = [](const QJsonArray &values, QHash<QString, int> *counts,
-                          QSet<QString> *models, QSet<QString> *devices,
-                          QSet<QString> *profiles) {
+                          QSet<QString> *models, QSet<QString> *devices, QSet<QString> *profiles) {
     for (const auto &value : values) {
       const auto attempt = value.toObject();
       const QString taskId = attempt["taskId"].toString();
@@ -1035,8 +1054,7 @@ QJsonObject compareRuns(const QJsonObject &baseline, const QJsonArray &attempts,
   else {
     if (baselineOptions["engineMode"].toString() != currentOptions["engineMode"].toString())
       reasons.append("engine_mode");
-    if (baselineOptions["runnerVersion"].toString() !=
-        currentOptions["runnerVersion"].toString())
+    if (baselineOptions["runnerVersion"].toString() != currentOptions["runnerVersion"].toString())
       reasons.append("runner_version");
   }
   if (oldModels != newModels) reasons.append("model");
@@ -1045,20 +1063,20 @@ QJsonObject compareRuns(const QJsonObject &baseline, const QJsonArray &attempts,
   QJsonArray changes;
   for (auto it = current.begin(); it != current.end(); ++it) {
     const auto before = old.value(it.key());
-    const bool sameSnapshot = !before["snapshotId"].toString().isEmpty() &&
-                              before["snapshotId"].toString() ==
-                                  it.value()["snapshotId"].toString();
+    const bool sameSnapshot =
+        !before["snapshotId"].toString().isEmpty() &&
+        before["snapshotId"].toString() == it.value()["snapshotId"].toString();
     const bool performanceComparable =
         oldCounts.value(it.key()) >= 2 && currentCounts.value(it.key()) >= 2;
-    QJsonObject change{{"item", it.key()},
-                       {"before", before["status"]},
-                       {"after", it.value()["status"]},
-                       {"sameSnapshot", sameSnapshot},
-                       {"durationDeltaMs", performanceComparable
-                                               ? QJsonValue(it.value()["durationMs"].toDouble() -
-                                                            before["durationMs"].toDouble())
-                                               : QJsonValue(QJsonValue::Null)},
-                       {"performanceComparable", performanceComparable}};
+    QJsonObject change{
+        {"item", it.key()},
+        {"before", before["status"]},
+        {"after", it.value()["status"]},
+        {"sameSnapshot", sameSnapshot},
+        {"durationDeltaMs", performanceComparable ? QJsonValue(it.value()["durationMs"].toDouble() -
+                                                               before["durationMs"].toDouble())
+                                                  : QJsonValue(QJsonValue::Null)},
+        {"performanceComparable", performanceComparable}};
     changes.append(change);
   }
   QJsonArray missing;

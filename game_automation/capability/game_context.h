@@ -21,6 +21,8 @@
 
 namespace GameTest {
 class DetectorOnnx;
+class DetectorPool;
+class FlowDebugger;
 
 /// @brief 每次尝试的独立能力状态；游戏差异全部从包配置获取。
 class GameContext {
@@ -60,9 +62,12 @@ public:
   std::unique_ptr<CaptureBackend> screen;
   Frame frame;
   bool live = false;
+  bool entryStarted = false;
   bool allowInput = false;
   /// @brief 进程内 lane 由本线程立即确认输入账本，不等待父进程回执。
   bool autoAcknowledgeInput = false;
+  std::shared_ptr<DetectorPool> detectorPool;
+  std::shared_ptr<FlowDebugger> flowDebugger;
   std::atomic_bool cancelled{false};
   std::atomic_bool timedOut{false};
   std::atomic<qint64> phaseDeadline{0};
@@ -71,6 +76,9 @@ public:
   QJsonObject latestAssertion;
   QJsonObject latestObservation;
   QString activePhase;
+  QString activeFlowStep;
+  QStringList flowStack;
+  int flowSequence = 0;
   quint64 assertionCount = 0;
   quint64 assertionTotal = 0;
   quint64 assertionSucceeded = 0;

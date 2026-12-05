@@ -2,12 +2,16 @@
 
 #include <QString>
 #include <atomic>
+#include <memory>
 
 #include "case_package.h"
 
 namespace GameTest {
+class DetectorPool;
 /// @brief 内部 worker 参数，由父进程创建且独立于用户的批量 CLI。
 struct WorkerOptions {
+  bool debugFlow = false;
+  QString debugUntil;
   QString directory;
   QString output;
   QString runId;
@@ -23,6 +27,8 @@ struct WorkerOptions {
   bool controlStdin = false;
   /// @brief 进程内 lane：跳过父进程握手，输入账本本地确认。
   bool inProcess = false;
+  bool groupManaged = false;
+  std::shared_ptr<DetectorPool> detectorPool;
   std::atomic_bool *cancelled = nullptr;
   int attemptTimeoutMs = 0;
   bool cleanupFunctions = true;

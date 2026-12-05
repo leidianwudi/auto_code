@@ -11,11 +11,14 @@
 
 #include "case_executor.h"
 #include "console_output.h"
+#include "device_session.h"
 #include "game_automation/capability/api_contract.h"
 #include "game_automation/capability/game_api.h"
 #include "game_automation/capability/screen/dxgi_capture.h"
 #include "game_automation/common/json_io.h"
+#include "game_automation/devices/ldplayer_provider.h"
 #include "game_types.h"
+#include "group_supervisor.h"
 #include "multi_runner.h"
 #include "probe_session.h"
 #include "protocol_keys.h"
@@ -51,15 +54,46 @@ int main(int argc, char **argv) {
   try {
     QMap<QString, QString> values;
     QSet<QString> flags;
-    const QSet<QString> valueOptions{
-        "--run",           "--worker",  "--probe",      "--output",   "--models-root",
-        "--image",         "--run-id",  "--attempt-id", "--task-id",  "--attempt",
-        "--repeat",        "--probe-session", "--targets", "--gates",  "--baseline",
-        "--rerun-failed",  "--rerun-policy", "--check-package"};
-    const QSet<QString> flagOptions{"--list-adapters", "--version", "--list-capabilities",
-                                    "--json",          "--vm",      "--allow-input",
-                                    "--recovery-only", "--help",    "--multi",
-                                    "--control-stdin"};
+    const QSet<QString> valueOptions{"--run",
+                                     "--worker",
+                                     "--probe",
+                                     "--output",
+                                     "--models-root",
+                                     "--image",
+                                     "--run-id",
+                                     "--attempt-id",
+                                     "--task-id",
+                                     "--attempt",
+                                     "--repeat",
+                                     "--probe-session",
+                                     "--targets",
+                                     "--gates",
+                                     "--baseline",
+                                     "--rerun-failed",
+                                     "--rerun-policy",
+                                     "--check-package",
+                                     "--group-root",
+                                     "--group-generation",
+                                     "--group-denied",
+                                     "--devices",
+                                     "--device-session",
+                                     "--debug-until",
+                                     "--start-instance",
+                                     "--instance",
+                                     "--params",
+                                     "--source"};
+    const QSet<QString> flagOptions{"--list-adapters",
+                                    "--version",
+                                    "--list-capabilities",
+                                    "--json",
+                                    "--vm",
+                                    "--allow-input",
+                                    "--recovery-only",
+                                    "--help",
+                                    "--multi",
+                                    "--control-stdin",
+                                    "--lane-group-worker",
+                                    "--debug-flow"};
     for (int index = 0; index < args.size(); ++index) {
       const QString arg = args[index];
       if (valueOptions.contains(arg)) {
@@ -71,6 +105,37 @@ int main(int argc, char **argv) {
         flags.insert(arg);
       else
         throw GameTest::Error(GameTest::ExitPackage, "package", "Unknown CLI argument: " + arg);
+    }
+    if (flags.contains("--debug-flow") && !flags.contains("--control-stdin"))
+      throw GameTest::Error(4, "package", "Step debugging requires explicit stdin control");
+    if (flags.contains("--debug-flow") && flags.contains("--multi"))
+      throw GameTest::Error(4, "package", "Step debugging requires a single current device");
+    if (values.contains("--debug-until") && !flags.contains("--debug-flow"))
+      throw GameTest::Error(4, "package", "--debug-until requires --debug-flow");
+    if (values.contains("--start-instance")) {
+      bool valid = false;
+      const int index = values["--instance"].toInt(&valid);
+      if (!valid) throw GameTest::Error(4, "package", "Choose an instance index");
+      GameTest::LdPlayerProvider::launch(values["--start-instance"], index);
+      writer.event("instanceStarted", {{"index", index}});
+      return 0;
+    }
+    if (values.contains("--devices")) {
+      QJsonObject result;
+      if (values["--devices"] == "auto")
+        result["installations"] =
+            QJsonArray::fromStringList(GameTest::LdPlayerProvider::installations());
+      else
+        result = GameTest::LdPlayerProvider::inspect(values["--devices"]);
+      writer.event("devices", {{"result", result}});
+      return 0;
+    }
+    if (values.contains("--device-session")) {
+      if (!flags.contains("--control-stdin") || !values.contains("--output"))
+        throw GameTest::Error(4, "package",
+                              "Device session requires output and explicit stdin control");
+      return GameTest::runDeviceSession(values["--device-session"], values["--output"],
+                                        flags.contains("--allow-input"));
     }
     if (flags.contains("--list-adapters")) {
       const QByteArray bytes =
@@ -84,6 +149,8 @@ int main(int argc, char **argv) {
       QJsonObject info{
           {"name", "game_runner"},
           {"version", GameTest::kRunnerVersion},
+          {"features", QJsonArray{"deviceSession.v1", "ldplayerDiscovery.v1", "flow.v1",
+                                  "flowDebug.v1", "framePinnedMatch.v1", "actionOutcome.v1"}},
           {GameTest::Protocol::kEngineApiVersion, AcApi::kVersion},
           {GameTest::Protocol::kCapabilityVersion, GameTest::kCapabilityVersion},
           {"protocolVersion", GameTest::kProtocolVersion},
@@ -120,6 +187,12 @@ int main(int argc, char **argv) {
           "game_runner --probe-session <case> [--models-root <dir>]\n"
           "game_runner --check-package <case-or-suite> [--models-root <dir>]\n"
           "            [--gates <json>]\n"
+          "game_runner --devices auto|<LDPlayer-root>\n"
+          "game_runner --start-instance <LDPlayer-root> --instance N\n"
+          "game_runner --device-session <config.json> --output <dir> --control-stdin "
+          "[--allow-input]\n"
+          "game_runner --run <case> --debug-flow [--debug-until <stepId>] --control-stdin\n"
+          "            [--params <json>] [--source <json>] [--allow-input]\n"
           "game_runner --version --json | --list-capabilities --json");
       return 0;
     }
@@ -132,8 +205,8 @@ int main(int argc, char **argv) {
       if (modes != 0)
         throw GameTest::Error(GameTest::ExitPackage, "package",
                               "--check-package cannot be combined with a run mode");
-      QJsonObject report = GameTest::diagnosePackages(values["--check-package"],
-                                                      values["--models-root"]);
+      QJsonObject report =
+          GameTest::diagnosePackages(values["--check-package"], values["--models-root"]);
       if (values.contains("--gates")) {
         QJsonObject gates;
         QString gateError;
@@ -145,9 +218,8 @@ int main(int argc, char **argv) {
             GameTest::evaluateGates(gates, {}, {});
             gateReport = QJsonObject{{"ok", true}};
           } catch (const GameTest::Error &error) {
-            gateReport = QJsonObject{{"ok", false},
-                                     {"kind", error.kind},
-                                     {"message", error.message}};
+            gateReport =
+                QJsonObject{{"ok", false}, {"kind", error.kind}, {"message", error.message}};
           }
         }
         report["gates"] = gateReport;
@@ -182,10 +254,25 @@ int main(int argc, char **argv) {
       worker.useVm = flags.contains("--vm");
       worker.recoveryOnly = flags.contains("--recovery-only");
       worker.controlStdin = flags.contains("--control-stdin");
+      worker.debugFlow = flags.contains("--debug-flow");
+      worker.debugUntil = values["--debug-until"];
       return GameTest::executeWorker(worker);
     }
-    GameTest::startConsoleOutput();
+    const bool groupWorker = flags.contains("--lane-group-worker");
+    if (groupWorker) {
+      if (!flags.contains("--control-stdin") || !values.contains("--run-id") ||
+          !values.contains("--group-root") || !flags.contains("--multi"))
+        throw GameTest::Error(GameTest::ExitPackage, "package",
+                              "Lane group requires parent identifiers and control channel");
+      GameTest::waitForGroupStart();
+    } else if (values.contains("--group-root") || values.contains("--group-generation") ||
+               values.contains("--group-denied"))
+      throw GameTest::Error(GameTest::ExitPackage, "package", "Group options are internal");
+    // 内部组通道由父进程持续排空，生命周期和输入账本不能经过可丢弃的输出队列。
+    if (!groupWorker) GameTest::startConsoleOutput();
     GameTest::RunOptions options;
+    options.debugFlow = flags.contains("--debug-flow");
+    options.debugUntil = values["--debug-until"];
     options.probe = values.contains("--probe");
     options.directory = values.value(options.probe ? "--probe" : "--run");
     options.output = values.value("--output", QDir::current().filePath("game-results"));
@@ -196,6 +283,12 @@ int main(int argc, char **argv) {
     options.multi = flags.contains("--multi");
     options.targets = values["--targets"];
     options.readControl = flags.contains("--control-stdin");
+    options.groupWorker = groupWorker;
+    options.groupRoot = values["--group-root"];
+    options.groupRunId = values["--run-id"];
+    options.groupGeneration = values.value("--group-generation", "0").toInt();
+    for (const auto &id : values["--group-denied"].split(',', Qt::SkipEmptyParts))
+      options.groupDeniedTargets.insert(id);
     QString readError;
     if (values.contains("--baseline") && values.contains("--rerun-failed"))
       throw GameTest::Error(GameTest::ExitPackage, "package",
@@ -203,10 +296,17 @@ int main(int argc, char **argv) {
     if (values.contains("--gates") &&
         !GameTest::readJsonObject(values["--gates"], 1024 * 1024, &options.gates, &readError))
       throw GameTest::Error(GameTest::ExitPackage, "package", readError);
+    if (values.contains("--params") &&
+        !GameTest::readJsonObject(values["--params"], 1024 * 1024, &options.parameterOverrides,
+                                  &readError))
+      throw GameTest::Error(GameTest::ExitPackage, "package", readError);
+    if (values.contains("--source") &&
+        !GameTest::readJsonObject(values["--source"], 1024 * 1024, &options.sourceOverride,
+                                  &readError))
+      throw GameTest::Error(GameTest::ExitPackage, "package", readError);
     const QString baselinePath = values.value("--rerun-failed", values.value("--baseline"));
     if (!baselinePath.isEmpty()) {
-      if (!GameTest::readJsonObject(baselinePath, 16 * 1024 * 1024, &options.baseline,
-                                    &readError))
+      if (!GameTest::readJsonObject(baselinePath, 16 * 1024 * 1024, &options.baseline, &readError))
         throw GameTest::Error(GameTest::ExitPackage, "package",
                               "Invalid baseline summary: " + readError);
       GameTest::validateSummaryV2(options.baseline);
@@ -220,6 +320,9 @@ int main(int argc, char **argv) {
         throw GameTest::Error(GameTest::ExitPackage, "package",
                               "--rerun-policy must be strict or final");
     }
+    if (options.multi && values.contains("--source"))
+      throw GameTest::Error(GameTest::ExitPackage, "package",
+                            "Use targets for multi source overrides");
     if (options.multi) {
       if (options.targets.isEmpty())
         throw GameTest::Error(GameTest::ExitPackage, "package", "--multi requires --targets");

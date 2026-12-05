@@ -306,6 +306,16 @@ QIcon AuiIcon::createIcon(const QString &name) {
         p.drawLine(QPointF(12, 12), QPointF(18, 18));
         p.drawLine(QPointF(5, 7.5), QPointF(10, 7.5));
         if (name == "zoom-in") p.drawLine(QPointF(7.5, 5), QPointF(7.5, 10));
+      } else if (name == "play") {
+        p.setBrush(color);
+        p.drawPolygon(QPolygonF() << QPointF(6, 4) << QPointF(16, 10) << QPointF(6, 16));
+      } else if (name == "stop") {
+        p.setBrush(color);
+        p.drawRoundedRect(QRectF(5, 5, 10, 10), 1.5, 1.5);
+      } else if (name == "step") {
+        p.setBrush(color);
+        p.drawPolygon(QPolygonF() << QPointF(4, 4) << QPointF(13, 10) << QPointF(4, 16));
+        p.drawLine(QPointF(16, 4), QPointF(16, 16));
       } else if (name == "close") {
         p.drawLine(QPointF(5, 5), QPointF(15, 15));
         p.drawLine(QPointF(15, 5), QPointF(5, 15));

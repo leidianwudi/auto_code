@@ -22,14 +22,24 @@ public:
   }
   /// @brief 使用独立像素数据展示图像，清空旧框和缩放。
   void setImage(const QImage &image) {
+    m_observations.clear();
     m_scene.clear();
     m_rect = nullptr;
+    m_dragging = false;
     m_selection = {};
     auto pixmap = QPixmap::fromImage(image);
     pixmap.setDevicePixelRatio(1);
     m_scene.addPixmap(pixmap);
     m_scene.setSceneRect(QRectF(QPointF(0, 0), image.size()));
     fitInView(m_scene.sceneRect(), Qt::KeepAspectRatio);
+  }
+  /// @brief 仅替换识别叠加，保留底图、缩放和人工框选。
+  void clearObservations() {
+    for (auto *item : m_observations) {
+      m_scene.removeItem(item);
+      delete item;
+    }
+    m_observations.clear();
   }
   /// @brief 当前归一化的原图物理像素矩形。
   QRect selection() const { return m_selection; }
@@ -38,9 +48,10 @@ public:
   /// @brief 叠加识别结果：框 + 名称/置信度标签；标签越界时回落到框内。
   void box(const QRectF &rect, const QString &label, const QColor &color = QColor()) {
     const QColor stroke = color.isValid() ? color : AuiStyle::successTextColor();
-    m_scene.addRect(rect, QPen(stroke, 2));
+    m_observations.append(m_scene.addRect(rect, QPen(stroke, 2)));
     if (label.isEmpty()) return;
     auto *text = m_scene.addSimpleText(label, font());
+    m_observations.append(text);
     text->setBrush(Qt::white);
     const QRectF bounds = text->boundingRect();
     QPointF position(rect.left(), rect.top() - bounds.height() - 4);
@@ -53,6 +64,7 @@ public:
     auto *background = m_scene.addRect(QRectF(position, bounds.size()).adjusted(-3, -1, 3, 1),
                                        Qt::NoPen, QBrush(QColor(0, 0, 0, 170)));
     background->setZValue(1);
+    m_observations.append(background);
   }
 
 protected:
@@ -67,8 +79,9 @@ protected:
   }
   void mouseMoveEvent(QMouseEvent *event) override {
     if (m_dragging)
-      m_rect->setRect(
-          QRectF(m_start, mapToScene(event->position().toPoint())).normalized().intersected(m_scene.sceneRect()));
+      m_rect->setRect(QRectF(m_start, mapToScene(event->position().toPoint()))
+                          .normalized()
+                          .intersected(m_scene.sceneRect()));
     else
       QGraphicsView::mouseMoveEvent(event);
   }
@@ -88,6 +101,7 @@ protected:
 
 private:
   QGraphicsScene m_scene;
+  QList<QGraphicsItem *> m_observations;
   QGraphicsRectItem *m_rect = nullptr;
   QPointF m_start;
   QRect m_selection;

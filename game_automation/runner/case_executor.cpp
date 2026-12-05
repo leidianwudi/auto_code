@@ -7,6 +7,8 @@
 #include <thread>
 
 #include "case_package.h"
+#include "execution_control.h"
+#include "flow_debugger.h"
 #include "game_automation/capability/game_api.h"
 #include "game_automation/capability/game_context.h"
 #include "game_automation/capability/util/command_runner.h"
@@ -71,6 +73,7 @@ PhaseOutcome runPhases(GameContext &context, AcEngine &engine, const CasePackage
     if (context.cancelled || context.timedOut) break;
     const int budget = package.timeout(phase, phase == "entry" ? 30000 : 10000);
     context.activePhase = phase;
+    if (phase == "entry") context.entryStarted = true;
     context.phaseDeadline = context.timer.elapsed() + budget;
     context.writer.event("phase", {{"name", phase}, {"state", "started"}});
     const quint64 assertionBefore = context.assertionCount;
@@ -128,6 +131,13 @@ QJsonObject buildResult(GameContext &context, ResultWriter &writer, const CasePa
   result["gameId"] = package.gameId;
   result["caseType"] = package.manifest["caseType"].toString("business");
   result["baselineRestored"] = baselineRestored;
+  result["executed"] = context.entryStarted;
+  if (!failure.isEmpty()) {
+    auto detail = failure;
+    if (detail.value("flowStepId").toString().isEmpty())
+      detail["flowStepId"] = context.activeFlowStep;
+    result["failure"] = detail;
+  }
   result["assertions"] = QJsonObject{{"total", double(context.assertionTotal)},
                                      {"succeeded", double(context.assertionSucceeded)},
                                      {"failed", double(context.assertionFailed)}};
@@ -175,7 +185,11 @@ int executeWorker(const WorkerOptions &options) {
     caseId = package.gameId + "." + package.id;
     GameContext context(package, options.output, writer);
     context.allowInput = options.allowInput;
-    context.autoAcknowledgeInput = options.inProcess;
+    if (options.debugFlow)
+      context.flowDebugger = std::make_shared<FlowDebugger>(context, options.debugUntil);
+    context.autoAcknowledgeInput = options.inProcess && !options.groupManaged;
+    context.detectorPool = options.detectorPool;
+    LaneRegistration registration(options.runId, options.attemptId, context);
     // adb/vm 外部命令使用游戏上下文的取消标志协作停止，Job 仍保留强杀兜底。
     setCommandCancellation(&context.cancelled);
     struct CommandScope {
@@ -195,54 +209,58 @@ int executeWorker(const WorkerOptions &options) {
     std::atomic_bool stopping{false};
     std::atomic_bool started{options.inProcess};
     std::thread control;
-    if (!options.inProcess) control = std::thread([&] {
-      QByteArray pending;
-      char buffer[4096];
-      while (!stopping) {
-        DWORD received = 0;
-        DWORD available = 0;
-        if (!PeekNamedPipe(GetStdHandle(STD_INPUT_HANDLE), nullptr, 0, nullptr, &available,
-                           nullptr)) {
-          if (!stopping) {
+    if (!options.inProcess)
+      control = std::thread([&] {
+        QByteArray pending;
+        char buffer[4096];
+        while (!stopping) {
+          DWORD received = 0;
+          DWORD available = 0;
+          if (!PeekNamedPipe(GetStdHandle(STD_INPUT_HANDLE), nullptr, 0, nullptr, &available,
+                             nullptr)) {
+            if (!stopping) {
+              context.cancelled = true;
+              engine.requestCancel();
+            }
+            break;
+          }
+          if (available == 0) {
+            QThread::msleep(5);
+            continue;
+          }
+          if (!ReadFile(GetStdHandle(STD_INPUT_HANDLE), buffer,
+                        std::min<DWORD>(sizeof(buffer), available), &received, nullptr) ||
+              received == 0) {
+            if (!stopping) {
+              context.cancelled = true;
+              engine.requestCancel();
+            }
+            break;
+          }
+          pending.append(buffer, int(received));
+          if (pending.size() > 65536) {
             context.cancelled = true;
             engine.requestCancel();
+            break;
           }
-          break;
-        }
-        if (available == 0) {
-          QThread::msleep(5);
-          continue;
-        }
-        if (!ReadFile(GetStdHandle(STD_INPUT_HANDLE), buffer,
-                      std::min<DWORD>(sizeof(buffer), available), &received, nullptr) ||
-            received == 0) {
-          if (!stopping) {
-            context.cancelled = true;
-            engine.requestCancel();
-          }
-          break;
-        }
-        pending.append(buffer, int(received));
-        if (pending.size() > 65536) {
-          context.cancelled = true;
-          engine.requestCancel();
-          break;
-        }
-        qsizetype newline = 0;
-        while ((newline = pending.indexOf('\n')) >= 0) {
-          const auto message = QJsonDocument::fromJson(pending.left(newline)).object();
-          pending.remove(0, newline + 1);
-          if (message["type"] == "start")
-            started = true;
-          else if (message["type"] == "inputAck")
-            context.acknowledge(qint64(message["ticket"].toDouble()));
-          else if (message["type"] == Protocol::kCancel) {
-            context.cancelled = true;
-            engine.requestCancel();
+          qsizetype newline = 0;
+          while ((newline = pending.indexOf('\n')) >= 0) {
+            const auto message = QJsonDocument::fromJson(pending.left(newline)).object();
+            pending.remove(0, newline + 1);
+            if (message["type"] == "start")
+              started = true;
+            else if (message["type"] == "inputAck")
+              context.acknowledge(qint64(message["ticket"].toDouble()));
+            else if (message["type"] == "flowDebug") {
+              if (context.flowDebugger)
+                context.flowDebugger->command(message["command"].toString());
+            } else if (message["type"] == Protocol::kCancel) {
+              context.cancelled = true;
+              engine.requestCancel();
+            }
           }
         }
-      }
-    });
+      });
     std::thread watchdog([&] {
       while (!stopping) {
         if (context.cancelled) engine.requestCancel();
@@ -250,8 +268,16 @@ int executeWorker(const WorkerOptions &options) {
           context.cancelled = true;
           engine.requestCancel();
         }
-        if (options.attemptTimeoutMs > 0 && total.elapsed() >= options.attemptTimeoutMs) {
+        if (context.cancelled && context.flowDebugger) context.flowDebugger->command("stop");
+        if (context.flowDebugger && context.flowDebugger->waiting()) {
+          QThread::msleep(5);
+          continue;
+        }
+        const qint64 pausedMs = context.flowDebugger ? context.flowDebugger->pausedMs() : 0;
+        if (options.attemptTimeoutMs > 0 &&
+            total.elapsed() - pausedMs >= options.attemptTimeoutMs) {
           context.timedOut = true;
+          context.cancelled = true;
           engine.requestCancel();
         }
         const qint64 deadline = context.phaseDeadline.load();

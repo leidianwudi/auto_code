@@ -4,7 +4,7 @@
 
 评审基线：当前工作区的 0.3.0 实现及其分发验证记录
 
-状态：已评审并确定实施方向。2026-12-04 追加决策见 1.1；本轮不保留旧数据兼容。
+状态：本文件保留 0.3.0 评审基线与后续目标；0.4.0 已修复执行模式一致性、共享模型、控制取消、目标恢复、组进程看护和 profile 快照问题，验收见 VALIDATION.md 首节。其余性能/调度/真实游戏目标不因本轮修复自动视为完成。本轮不保留旧数据兼容。
 
 ## 1. 结论与实施原则
 
@@ -23,10 +23,10 @@
 ### 1.1 已确定的关键决策（2026-12-04）
 
 - **不兼容旧数据**：result/summary/report/gates 升级为 v2；旧 summary 不再读取，`--rerun-failed` 只接受 v2；旧门槛和旧结果目录不做迁移。仓库内示例、测试和文档同步更新。脚本语义（如 `absent/minCount`）如发生变化，按新契约直接修改，不保留 v1 兼容分支或迁移工具。
-- **多目标执行**：`isolated_workers` 仍是默认可恢复模式；针对“16 路同时 + 每路检测”，增加可选 `executionMode: in_process_lanes`（仅 ADB/VM/none，不走 SendInput），所有 lane 共享一个检测器会话和有界推理队列。独立 worker 保留用于窗口/单目标和故障兜底。
+- **多目标执行**：`isolated_workers` 仍是默认可恢复模式；针对“16 路同时 + 每路检测”，增加可选 `executionMode: in_process_lanes`（仅 ADB/VM/none，不走 SendInput），同一模型及执行设备的 lane 共享一个检测器会话和有界推理队列，运行在受父进程看护的组 worker 中。独立 worker 保留用于窗口/单目标和故障兜底。
 - **控制通道**：`--control-stdin` 是唯一显式控制通道。顶层 `--run`/`--multi` 默认不读 stdin；GUI、ProbeClient、CI、测试以及 supervisor 启动 worker 时都必须在同一次改动中显式传入。没有隐式“stdin 是管道就接管”的兼容路径；漏传的调用方 stdin 被忽略，不再触发取消。
 - **被测游戏崩溃**：游戏崩溃是可预期失败，不是 runner 崩溃；自动检测、重启，并从用例入口重跑，不做断点恢复。脚本必须幂等，入口先恢复基线；进度不依赖共享内存或 checkpoint。见 O16。
-- **本轮不实施**：旧数据迁移工具、隐式 stdin 控制兼容、跨进程推理服务、OCR/手柄/多机服务。进程内共享检测器属于本轮 O15，由单进程 lane 承载，不先做跨进程推理服务。
+- **本轮不实施**：旧数据迁移工具、隐式 stdin 控制兼容、跨进程推理服务、OCR/手柄/多机服务。进程内共享检测器属于本轮 O15，由受看护的组 worker 内多个 lane 承载，不先做跨进程推理服务。
 
 ## 2. 评审依据与已确认现象
 
@@ -77,7 +77,7 @@ P1 表示下一轮优先修正；P2 表示在正确性边界稳定后实施。�
 
 ### O01 统一任务身份和失败重跑
 
-**现状与影响**
+**0.3.0 评审时的现状与影响**
 
 `run_support.cpp` 中 `finalItems()` 每个 case/target/round 只保留最后一次尝试，`wasFailed()` 又直接使用该结果。严格重试保留首次失败并让整次运行返回非零，但失败重跑却忽略重试通过的波动用例。
 
@@ -283,24 +283,24 @@ R5 表明当前仅凭 stdin 是管道就启用失联取消。在被其他脚本�
 
 **现状与影响**
 
-当前 `multi_runner.cpp` 固定 `executionMode: isolated_workers`，每个活动 lane 启动独立 worker；16 路同时且每路检测时会产生 16 份引擎/Qt 运行时和 16 份模型会话，内存/显存不可接受。多目标本身已具备 targets、基础快照、独立结果目录和汇总，缺的是单进程内多 lane 的执行与共享检测器。
+当前 `multi_runner.cpp` 固定 `executionMode: isolated_workers`，每个活动 lane 启动独立 worker；16 路同时且每路检测时会产生 16 份引擎/Qt 运行时和 16 份模型会话，可能超过内存/显存预算，需用实际权重测量。多目标本身已具备 targets、基础快照、独立结果目录和汇总，缺的是单进程内多 lane 的执行与共享检测器。
 
 **实施方案**
 
-1. 新增 `executionMode: in_process_lanes`，仅允许 ADB/VM/none 目标；window 目标仍走 `isolated_workers`，因为 SendInput 需要单前台。
-2. 进程内启动 N 个 lane，每个 lane 持有自己的 CaptureBackend/InputBackend/Frame/ResultWriter 和局部状态；超时、取消、证据均按 lane 隔离。
-3. game API 使用线程本地 `GameContext`；输入账本在多 lane 模式本地确认，不等待父进程 inputAck。
-4. 所有 lane 共享一个 `DetectorOnnx` 会话，通过互斥或有界队列串行推理；每 lane 有独立缓存键、结果和 frameId，禁止跨 lane 复用检测缓存。
-5. 推理队列满时按 lane 的 maxAge/优先级丢弃旧帧，记录 droppedInference，不允许无限堆积或把旧结果当新结果。
-6. 采用单 multi-lane worker + 轻量 supervisor：supervisor 看护进程、取消和重启；单 lane 异常被捕获并只终止该 lane；进程级崩溃时整组重启并标记中断。
+1. `executionMode: in_process_lanes` 仅允许 ADB/VM/none；window 使用普通串行执行，不能通过 --multi 同时注入多个窗口。
+2. 组 worker 内启动 N 个 lane，各自持有后端、帧、结果与缓存；可协作的脚本错误、取消和超时按 lane 结束。原生阻塞或进程崩溃的隔离边界是整组。
+3. game API 使用线程本地 `GameContext`；组父进程持有设备租约和输入账本，按 runId/attemptId/ticket 确认 inputAck 后才允许发送持续输入，组死亡后由父进程补发松键。
+4. 同一权重和执行设备共用一个 `DetectorOnnx` 会话，阈值/类别/ROI 按请求切换；每 lane 独立缓存、结果和 frameId。不同模型或设备分别创建会话。
+5. 当前队列容量等于 concurrency，等待期间检查取消和 maxAgeMs；过期帧拒绝检测，容量超限明确报 inference_queue。queueWaitMs 和 summary.detectorPool 可审计。按优先级丢帧属于后续性能策略，当前不输出未实现的 droppedInference。
+6. 父进程看护阶段/尝试预算，取消宽限 500ms 后终止无法响应的整组 Job；保留已完成记录，补齐中断任务，最多重启一次未完成且非超时责任方任务。原始组失败保留为严格非零；输入释放失败时不重启。
 7. 并发/帧率预算按目标数、内存、显存和推理吞吐设定；16 路同时是验收目标，但必须逐级测量 1/4/8/16 后确认。
 8. 结果 schema、证据路径、snapshotId、gates 和 HTML 报告与 `isolated_workers` 保持一致，报告标记 executionMode。
 
 **验收标准**
 
 - 16 路 ADB/VM 同时运行，所有 lane 使用同一模型会话；进程工作集/私有内存/显存显著低于 16 个 isolated worker。
-- 单 lane 断言失败、脚本错误、取消、超时不会破坏其他 lane；进程级崩溃由 supervisor 标记 interrupted 并重启。
-- 推理队列满时能看到 droppedInference/ageMs，不出现把旧帧结果当新帧成功。
+- 可协作的 lane 错误由各路独立结束；原生卡死/进程崩溃由 supervisor 终止整组、保留结果并有界重启。16 路真实负载和长稳仍需另验。
+- 能核对会话创建数、queueWaitMs、ageMs 与队列峰值，过期帧被拒绝，不将旧观测当作新结果。
 - 同一 targets/用例在 isolated_workers 与 in_process_lanes 下产生一致的业务结果和证据结构；两者都保留。
 
 **主要修改位置**：`runner/multi_runner.cpp`、`runner/case_executor.cpp`、`capability/game_api.cpp`、`capability/game_context.cpp`、`capability/detect/detector_onnx.cpp`、`runner/worker_supervisor.cpp`。

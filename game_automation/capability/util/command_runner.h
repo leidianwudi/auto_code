@@ -7,7 +7,9 @@
 
 namespace GameTest {
 /// @brief 外部命令的线程级取消标志；worker 绑定游戏上下文后可协作停止。
-void setCommandCancellation(const std::atomic_bool *cancelled);
+void setCommandCancellation(const std::atomic_bool *cancelled,
+                            const std::atomic_bool *secondary = nullptr);
+const std::atomic_bool *commandCancellationSecondary();
 const std::atomic_bool *commandCancellation();
 
 /// @brief 同步运行外部命令并按块执行配额；超时、取消和输出超限分别归类。

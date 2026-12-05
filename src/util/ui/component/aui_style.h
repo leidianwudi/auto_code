@@ -455,6 +455,13 @@ public:
   /// @brief 标题栏菜单按钮（QToolButton）专用样式表，直接设到按钮上
   static QString menuButtonStyleSheet();
 
+  /// @brief 分段按钮容器样式：透明无边框，仅悬停时高亮。
+  /// 容器设置动态属性 auiSegmentGroup=true 后整体应用本样式。
+  static QString segmentButtonStyleSheet();
+
+  /// @brief 分段按钮图标边长（标题栏页面切换等紧凑入口）
+  static constexpr int kSegmentButtonIconSize = 14;
+
   /// @brief 弹出菜单（QMenu）专用样式表，直接设到菜单上
   static QString menuStyleSheet();
 

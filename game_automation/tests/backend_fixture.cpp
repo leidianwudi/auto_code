@@ -25,14 +25,29 @@ int main(int argc, char **argv) {
       log.write(QJsonDocument(QJsonArray::fromStringList(args)).toJson(QJsonDocument::Compact) +
                 '\n');
   }
+  const QString captureFailureFlag = qEnvironmentVariable("GAME_BACKEND_FIXTURE_FAIL_AFTER_INPUT");
+  if (!captureFailureFlag.isEmpty() && args.contains("input")) {
+    QFile flag(captureFailureFlag);
+    if (flag.open(QIODevice::WriteOnly)) flag.write("applied");
+  }
   QByteArray output;
-  if (args.contains("get-state"))
+  if (args.contains("list2"))
+    output = QStringLiteral("0,测试,游戏,0,0,1,123,456\n1,同名实例,0,0,0,-1,-1\n").toUtf8();
+  else if (args.contains("devices"))
+    output =
+        "List of devices attached\ntest-device device product:fixture\noffline-device offline\n";
+  else if (args.contains("get-serialno"))
+    output = "test-device\n";
+  else if (args.contains("packages"))
+    output = "package:com.example.game\n";
+  else if (args.contains("get-state"))
     output = "device\n";
   else if (args.contains("size"))
     output = "Physical size: 64x48\n";
   else if (args.contains("showvminfo"))
     output = "VMState=\"running\"\n";
   else if (args.contains("screencap") || args.contains("screenshotpng")) {
+    if (!captureFailureFlag.isEmpty() && QFileInfo::exists(captureFailureFlag)) return 2;
     if (args.contains("blocked")) QThread::sleep(60);
     GameTest::Frame frame;
     frame.width = 64;

@@ -151,6 +151,35 @@ void AuiButton::applyDialogButtonStyle(QPushButton *btn) {
   btn->setStyleSheet(dialogButtonStyleSheet());
 }
 
+QString AuiButton::compactDialogButtonStyleSheet() {
+  // 与标准对话框按钮同色系，仅收紧内边距和字号，适合游戏工作区等密集界面。
+  return QStringLiteral(
+             "QPushButton {"
+             "  background: %1; border: 1px solid %2; border-radius: 3px;"
+             "  padding: 3px 14px; font-size: 12px; color: %3;"
+             "}"
+             "QPushButton:hover {"
+             "  background: %4; border: 1px solid %2; color: %3;"
+             "}"
+             "QPushButton:pressed {"
+             "  background: %5; color: %3;"
+             "}"
+             "QPushButton:disabled {"
+             "  color: %6;"
+             "}")
+      .arg(AuiStyle::background().name(), AuiStyle::borderColor().name(),
+           AuiStyle::textColor().name(), AuiStyle::hoverBackground().name(),
+           AuiStyle::iconButtonPressedBg().name(QColor::HexArgb),
+           AuiStyle::mutedTextColor().name());
+}
+
+void AuiButton::applyCompactDialogButtonStyle(QPushButton *btn) {
+  // 标记为「紧凑对话框按钮」，主题切换时按当前色重建，避免文字固化旧主题色。
+  btn->setProperty("auiDialogBtn", false);
+  btn->setProperty("auiCompactDialogBtn", true);
+  btn->setStyleSheet(compactDialogButtonStyleSheet());
+}
+
 // ════════════════════════════════════════════════════════════
 //  工厂方法
 // ════════════════════════════════════════════════════════════
@@ -631,7 +660,9 @@ void AuiButton::refreshThemedButtons(QWidget *root) {
   if (!root) return;
   const auto btns = root->findChildren<QPushButton *>();
   for (QPushButton *b : btns) {
-    if (b->property("auiDialogBtn").toBool()) {
+    if (b->property("auiCompactDialogBtn").toBool()) {
+      applyCompactDialogButtonStyle(b);
+    } else if (b->property("auiDialogBtn").toBool()) {
       applyDialogButtonStyle(b);
     } else if (b->property("auiDebugStepBtn").isValid()) {
       // 调试单步按钮：样式表和图标颜色在创建时固化，用当前主题色重建

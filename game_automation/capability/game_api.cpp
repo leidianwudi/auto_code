@@ -1,19 +1,22 @@
 #include "game_api.h"
 
-#include <QJsonDocument>
 #include <QHash>
+#include <QJsonDocument>
+#include <QRegularExpression>
 #include <QSet>
 #include <cmath>
 #include <mutex>
 
 #include "api_contract.h"
+#include "game_automation/runner/flow_debugger.h"
 #include "game_automation/runner/game_types.h"
 #include "game_automation/runner/protocol_keys.h"
 #include "game_context.h"
-#include "wait_predicate.h"
 #include "src/engine/function/fun_args.h"
 #include "src/engine/function/fun_mgr.h"
+#include "util/command_runner.h"
 #include "util/process_metrics.h"
+#include "wait_predicate.h"
 
 namespace GameTest {
 using Value = accore::AcJsonValue;
@@ -24,11 +27,12 @@ thread_local GameContext *g_context = nullptr;
 }  // namespace
 
 QStringList gameFunctions() {
-  return {"metrics",      "echo",         "now",     "params",           "step",
-          "capture",      "findTemplate", "findAll", "detect",           "detectCached",
-          "click",        "clickOn",      "key",     "keyDown",          "keyUp",
-          "mouseMoveRel", "sleep",        "waitFor", "waitForDetection", "windowInfo",
-          "log",          "saveEvidence", "assert",  "assertFound"};
+  return {"metrics",      "echo",         "now",       "params",           "step",
+          "capture",      "findTemplate", "findAll",   "detect",           "detectCached",
+          "click",        "clickOn",      "key",       "keyDown",          "keyUp",
+          "mouseMoveRel", "sleep",        "waitFor",   "waitForDetection", "windowInfo",
+          "log",          "saveEvidence", "assert",    "assertFound",      "swipe",
+          "longPress",    "text",         "launchApp", "flowStep"};
 }
 
 /// @brief 验证需要精确整数的输入，避免缺参被默认转换成屏幕原点。
@@ -55,6 +59,7 @@ static void assertCondition(GameContext &context, bool condition, const QString 
   const auto site = FunMgr::callSite();
   context.latestAssertion = {
       {"kind", "assertion"},
+      {"flowStepId", context.activeFlowStep},
       {"message", message},
       {"frameId", context.frame.id},
       {"file", site.file.isEmpty() ? QJsonValue(QJsonValue::Null) : QJsonValue(site.file)},
@@ -71,7 +76,7 @@ static void assertCondition(GameContext &context, bool condition, const QString 
 }
 
 /// @brief 分派一个已校验对象参数的调用，返回小型 JSON 观测结果。
-static QJsonObject dispatch(GameContext &context, const QString &name, QJsonObject args) {
+QJsonObject executeGameAction(GameContext &context, const QString &name, QJsonObject args) {
   context.checkpoint();
   // 补全描述与运行时允许字段共用同一张表；拼写错误在触碰设备前失败。
   static const QHash<QString, QSet<QString>> allowed = [] {
@@ -91,6 +96,29 @@ static QJsonObject dispatch(GameContext &context, const QString &name, QJsonObje
     for (auto it = args.begin(); it != args.end(); ++it)
       if (!known->contains(it.key()))
         throw Error(ExitScript, "script", name + ": unknown parameter " + it.key());
+  if (name == "flowStep") {
+    const QString id = args["id"].toString(), state = args["state"].toString();
+    if (id.isEmpty() || id.size() > 96 || (state != "started" && state != "finished"))
+      throw Error(ExitScript, "flow", "Invalid flow step event");
+    const int position = context.flowStack.indexOf(id);
+    if (state == "started") {
+      if (position >= 0) context.flowStack = context.flowStack.mid(0, position);
+      context.flowStack << id;
+      context.activeFlowStep = id;
+    }
+    if (state == "started" && context.flowDebugger)
+      context.flowDebugger->beforeStep(id, args["variables"].toObject());
+    context.writer.event("flowStep", {{"stepId", id},
+                                      {"state", state},
+                                      {"name", args["name"]},
+                                      {"invocation", ++context.flowSequence},
+                                      {"path", QJsonArray::fromStringList(context.flowStack)}});
+    if (state == "finished") {
+      if (position >= 0) context.flowStack = context.flowStack.mid(0, position);
+      context.activeFlowStep = context.flowStack.isEmpty() ? QString() : context.flowStack.last();
+    }
+    return {{"ok", true}};
+  }
   if (name == "step") {
     const QString label = args["name"].toString();
     if (label.isEmpty() || label.size() > 128)
@@ -172,8 +200,8 @@ static QJsonObject dispatch(GameContext &context, const QString &name, QJsonObje
       context.capture();
       if (context.frame.updated) sawNewFrame = true;
       auto result = name == "waitFor" ? context.findTemplate(args) : context.detect(args, false);
-      const int count = name == "waitFor" ? (result["found"].toBool() ? 1 : 0)
-                                          : result["items"].toArray().size();
+      const int count =
+          name == "waitFor" ? (result["found"].toBool() ? 1 : 0) : result["items"].toArray().size();
       const bool satisfied = sawNewFrame && waitConditionMatches(condition, count);
       streak = satisfied ? streak + 1 : 0;
       newFrameStreak = satisfied && context.frame.updated ? newFrameStreak + 1 : 0;
@@ -204,22 +232,22 @@ static QJsonObject dispatch(GameContext &context, const QString &name, QJsonObje
       result["sawNewFrame"] = sawNewFrame;
       if (matched || elapsed >= timeout) {
         result["termination"] = matched ? "matched" : "timeout";
-        context.latestObservation["wait"] = QJsonObject{
-            {"expected", result["expected"]},
-            {"observedCount", count},
-            {"matched", matched},
-            {"timedOut", !matched},
-            {"stableFrames", streak},
-            {"requiredStableFrames", stable},
-            {"stableNewFrames", newFrameStreak},
-            {"requiredStableNewFrames", stableNewFrames},
-            {"stableDurationMs", held},
-            {"requiredStableMs", stableMs},
-            {"frameId", context.frame.id},
-            {"requireNewFrame", requireNewFrame},
-            {"sawNewFrame", sawNewFrame},
-            {"elapsedMs", elapsed},
-            {"termination", result["termination"]}};
+        context.latestObservation["wait"] =
+            QJsonObject{{"expected", result["expected"]},
+                        {"observedCount", count},
+                        {"matched", matched},
+                        {"timedOut", !matched},
+                        {"stableFrames", streak},
+                        {"requiredStableFrames", stable},
+                        {"stableNewFrames", newFrameStreak},
+                        {"requiredStableNewFrames", stableNewFrames},
+                        {"stableDurationMs", held},
+                        {"requiredStableMs", stableMs},
+                        {"frameId", context.frame.id},
+                        {"requireNewFrame", requireNewFrame},
+                        {"sawNewFrame", sawNewFrame},
+                        {"elapsedMs", elapsed},
+                        {"termination", result["termination"]}};
         return result;
       }
       context.pause(int(std::min<qint64>(interval, timeout - elapsed)));
@@ -230,6 +258,41 @@ static QJsonObject dispatch(GameContext &context, const QString &name, QJsonObje
     if (!context.live || !capabilities.contains(capability))
       throw Error(ExitScript, "capability", "Backend does not support " + capability);
   };
+  if (name == "swipe" || name == "longPress") {
+    require(name == "swipe" ? "touch.swipe" : "touch.longPress");
+    const auto info = context.screen->windowInfo();
+    const int width = info["w"].toInt(), height = info["h"].toInt();
+    QJsonObject command{
+        {"device", "gesture"},
+        {"x1", integer(args, name == "swipe" ? "x1" : "x", 0, width - 1, 0, true)},
+        {"y1", integer(args, name == "swipe" ? "y1" : "y", 0, height - 1, 0, true)},
+        {"durationMs", integer(args, "durationMs", 100, 2000, name == "swipe" ? 300 : 800)}};
+    command["x2"] =
+        name == "swipe" ? integer(args, "x2", 0, width - 1, 0, true) : command["x1"].toInt();
+    command["y2"] =
+        name == "swipe" ? integer(args, "y2", 0, height - 1, 0, true) : command["y1"].toInt();
+    context.input(command);
+    return {{"ok", true}};
+  }
+  if (name == "text") {
+    require("text.ascii");
+    context.input({{"device", "text"}, {"text", args["text"]}});
+    return {{"ok", true}};
+  }
+  if (name == "launchApp") {
+    require("app.launch");
+    const QString package = args["package"].toString();
+    if (!QRegularExpression("^[A-Za-z][A-Za-z0-9_]*([.][A-Za-z0-9_]+)+$").match(package).hasMatch())
+      throw Error(ExitScript, "script", "Invalid Android package name");
+    if (!context.allowInput)
+      throw Error(ExitEnvironment, "input_disabled", "App launch requires --allow-input");
+    const auto adb = context.package.config["source"].toObject()["adb"].toObject();
+    runCommand(adb["path"].toString("adb"),
+               {"-s", adb["serial"].toString(), "shell", "monkey", "-p", package, "-c",
+                "android.intent.category.LAUNCHER", "1"},
+               10000, "launch application");
+    return {{"ok", true}};
+  }
   if (name == "key" || name == "keyDown" || name == "keyUp") {
     if (args["code"].toString().isEmpty())
       throw Error(ExitScript, "script", "key.code is required");
@@ -300,7 +363,7 @@ void registerGameApi(GameContext &context) {
         return {};
       }
       try {
-        const auto result = dispatch(*context, name, parameter.toQJsonValue().toObject());
+        const auto result = executeGameAction(*context, name, parameter.toQJsonValue().toObject());
         if (name == "findTemplate" || name == "findAll" || name == "detect" ||
             name == "detectCached" || name == "waitFor" || name == "waitForDetection")
           context->writer.event(Protocol::kObservation, {{"function", name}, {"result", result}});

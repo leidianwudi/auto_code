@@ -19,9 +19,10 @@ public:
   /// @param title  对话框标题
   /// @param label  输入框上方的提示文字
   /// @param init   输入框初始文本
+  /// @param compact 是否使用紧凑按钮（游戏工作区等密集界面）
   /// @return 用户点击确定且输入非空时返回输入文本；否则返回空字符串
   static QString getText(QWidget *parent, const QString &title, const QString &label,
-                         const QString &init = QString());
+                         const QString &init = QString(), bool compact = false);
 
   /// 弹出自绘样式的下拉选择对话框（语义对齐 QInputDialog::getItem，样式统一走项目封装）
   /// @param parent  父窗口
@@ -30,9 +31,11 @@ public:
   /// @param items   候选项
   /// @param current 初始选中索引（越界取 0）
   /// @param ok      非空时回写用户是否点击了确定
+  /// @param compact 是否使用紧凑按钮（游戏工作区等密集界面）
   /// @return 用户点击确定时返回当前选中项文本；取消返回空字符串
   static QString getItem(QWidget *parent, const QString &title, const QString &label,
-                         const QStringList &items, int current = 0, bool *ok = nullptr);
+                         const QStringList &items, int current = 0, bool *ok = nullptr,
+                         bool compact = false);
 
 private:
   AuiInputDialog() = delete;
