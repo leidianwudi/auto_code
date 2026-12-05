@@ -15,6 +15,17 @@
         "isAutoInc": true
       },
       {
+        "name": "ledger_no",
+        "mysqlType": "varchar(32)",
+        "comment": "唯一流水号",
+        "title": "流水号",
+        "nullable": false,
+        "unsigned": false,
+        "isPrimary": false,
+        "isAutoInc": false,
+        "default": ""
+      },
+      {
         "name": "user_id",
         "mysqlType": "bigint",
         "comment": "关联user.id",
@@ -46,6 +57,17 @@
         "isPrimary": false,
         "isAutoInc": false,
         "default": "0"
+      },
+      {
+        "name": "source_no",
+        "mysqlType": "varchar(64)",
+        "comment": "来源业务单号，便于按订单/充值/提现单核对",
+        "title": "业务单号",
+        "nullable": false,
+        "unsigned": false,
+        "isPrimary": false,
+        "isAutoInc": false,
+        "default": ""
       },
       {
         "name": "request_key",
@@ -212,6 +234,13 @@
     ],
     "indexes": [
       {
+        "name": "uk_ledger_no",
+        "cols": [
+          "ledger_no"
+        ],
+        "unique": true
+      },
+      {
         "name": "uk_request_key",
         "cols": [
           "request_key"
@@ -227,10 +256,33 @@
         "unique": false
       },
       {
+        "name": "idx_user_created",
+        "cols": [
+          "user_id",
+          "created_at"
+        ],
+        "unique": false
+      },
+      {
         "name": "idx_business_type_business_id",
         "cols": [
           "business_type",
           "business_id"
+        ],
+        "unique": false
+      },
+      {
+        "name": "idx_business_source",
+        "cols": [
+          "business_type",
+          "source_no"
+        ],
+        "unique": false
+      },
+      {
+        "name": "idx_created_at",
+        "cols": [
+          "created_at"
         ],
         "unique": false
       }
@@ -244,6 +296,9 @@
         "ref": "id"
       },
       {
+        "ref": "ledger_no"
+      },
+      {
         "ref": "user_id"
       },
       {
@@ -251,6 +306,9 @@
       },
       {
         "ref": "business_id"
+      },
+      {
+        "ref": "source_no"
       },
       {
         "ref": "request_key"
@@ -270,10 +328,16 @@
     ],
     "selColsEq": [
       {
+        "ref": "ledger_no"
+      },
+      {
         "ref": "user_id"
       },
       {
         "ref": "business_id"
+      },
+      {
+        "ref": "source_no"
       },
       {
         "ref": "actor_id"
@@ -293,6 +357,12 @@
         "editEditable": false
       },
       {
+        "ref": "ledger_no",
+        "label": "流水号",
+        "writable": false,
+        "editEditable": false
+      },
+      {
         "ref": "user_id",
         "label": "用户ID",
         "writable": false,
@@ -307,6 +377,12 @@
       {
         "ref": "business_id",
         "label": "业务ID",
+        "writable": false,
+        "editEditable": false
+      },
+      {
+        "ref": "source_no",
+        "label": "业务单号",
         "writable": false,
         "editEditable": false
       },
