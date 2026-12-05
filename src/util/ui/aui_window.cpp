@@ -14,21 +14,24 @@
 #include <QIcon>
 #include <QLabel>
 #include <QMainWindow>
+#include <QMenu>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPainterPath>
 #include <QPixmap>
+#include <QPointer>
 #include <QPushButton>
 #include <QSet>
-#include <QMenu>
 #include <QSizeGrip>
 #include <QStyle>
+#include <QTimer>
 #include <QToolButton>
 #include <QVBoxLayout>
 #include <QWindow>
 
 #include "component/aui_button.h"
 #include "component/aui_style.h"
+#include "component/aui_window_resize.h"
 
 #ifdef Q_OS_WIN
 #include <dwmapi.h>
@@ -57,26 +60,27 @@ static QSet<QWidget *> &maskedTargetWindows() {
 class ModalOverlayHelper : public QObject {
 public:
   explicit ModalOverlayHelper(QDialog *dialog) : QObject(dialog), m_dialog(dialog) {}
+  ~ModalOverlayHelper() override { release(); }
 
 protected:
   bool eventFilter(QObject *watched, QEvent *event) override {
     Q_UNUSED(watched)
-    if (event->type() == QEvent::Show) {
+    if (event->type() == QEvent::Show && m_dialog->isModal() && !m_overlay) {
       m_overlay = AuiWindow::installModalOverlay(m_dialog);
     } else if (event->type() == QEvent::Hide) {
-      // 用 deleteLater 延迟销毁遮罩：Hide 处理期间调用方栈上可能还持有
-      // QApplication::topLevelWidgets() 的快照（如测试应答点击弹窗按钮），
-      // 立即 delete 会让快照中的遮罩/对话框指针悬空，随后遍历即访问已释放内存。
-      // 遮罩此时已随对话框 hide 不再可见，真正析构推迟到本轮事件循环结束，视觉无差异。
-      if (m_overlay) m_overlay->deleteLater();
-      m_overlay = nullptr;
+      release();
     }
     return false;
   }
 
 private:
+  /// @brief 显示资格立即撤销；对象延迟销毁，兼顾输入恢复和顶层窗口快照安全。
+  void release() {
+    if (m_overlay) AuiWindow::removeModalOverlay(m_overlay);
+    m_overlay.clear();
+  }
   QDialog *m_dialog;
-  QWidget *m_overlay = nullptr;
+  QPointer<QWidget> m_overlay;
 };
 
 }  // namespace
@@ -87,17 +91,46 @@ private:
 
 namespace {
 
+/// @brief 命中计算只使用同一坐标系；固定宽/高分别禁止对应边，避免非法对角缩放。
+Qt::Edges edgesAtPosition(QWidget *window, const QPoint &position, const QSize &size, int border) {
+  if (!window || window->isMaximized() || window->isFullScreen() || window->isMinimized() ||
+      window->windowFlags().testFlag(Qt::MSWindowsFixedSizeDialogHint) ||
+      !QRect(QPoint(), size).contains(position))
+    return {};
+  Qt::Edges edges;
+  if (window->minimumWidth() < window->maximumWidth()) {
+    if (position.x() < border)
+      edges |= Qt::LeftEdge;
+    else if (position.x() >= size.width() - border)
+      edges |= Qt::RightEdge;
+  }
+  if (window->minimumHeight() < window->maximumHeight()) {
+    if (position.y() < border)
+      edges |= Qt::TopEdge;
+    else if (position.y() >= size.height() - border)
+      edges |= Qt::BottomEdge;
+  }
+  return edges;
+}
+
 #if defined(Q_OS_WIN)
-/// 无边框窗口的边框命中测试 — 装在 qApp 的原生事件过滤器上。
-///
-/// 历史做法是每个无边框窗口各重写一次 nativeEvent 再委托 handleNativeEvent，
-/// 新增窗口只要漏写就出现"左右/上下边框无法拖拽"（游戏工作区就是这样漏掉的）。
-/// 这里在 setupFramelessWindow / setupFramelessDialog 时自动安装，窗口无需再关心；
-/// 每个过滤器只认自己的 HWND，其余消息原样放行。随窗口析构自动注销。
+/// @brief 模态解除和句柄重建后恢复原生样式；等待 Qt 完成本轮窗口状态更新再检查。
+void scheduleNativeResize(QWidget *window) {
+  if (window->property("auiResizeRestoreQueued").toBool()) return;
+  window->setProperty("auiResizeRestoreQueued", true);
+  QTimer::singleShot(0, window, [window] {
+    window->setProperty("auiResizeRestoreQueued", false);
+    if (window->internalWinId()) AuiWindow::enableWin32Resize(window);
+  });
+}
+
+/// @brief 全应用共享窗口交互入口，不把主窗口的原生过滤器生命周期绑定到临时对话框。
 class NativeResizeFilter : public QObject, public QAbstractNativeEventFilter {
 public:
-  explicit NativeResizeFilter(QWidget *window) : QObject(window), m_window(window) {
-    if (auto *app = QCoreApplication::instance()) app->installNativeEventFilter(this);
+  explicit NativeResizeFilter(QApplication *app) : QObject(app) {
+    setObjectName("auiWindowInteractions");
+    app->installNativeEventFilter(this);
+    app->installEventFilter(this);
   }
 
   ~NativeResizeFilter() override {
@@ -109,24 +142,56 @@ public:
     if (eventType != QByteArrayLiteral("windows_generic_MSG")) return false;
     auto *msg = static_cast<MSG *>(message);
     if (!msg) return false;
-    // internalWinId() 只读取已存在的原生句柄、不会创建窗口；未创建时为空直接放行
-    const HWND hwnd = reinterpret_cast<HWND>(m_window->internalWinId());
-    if (!hwnd || msg->hwnd != hwnd) return false;
+    auto *window = QWidget::find(reinterpret_cast<WId>(msg->hwnd));
+    if (!window || !window->isWindow() || !window->property("auiNativeResize").toBool())
+      return false;
+    if (msg->message == WM_STYLECHANGED || msg->message == WM_DPICHANGED)
+      scheduleNativeResize(window);
+    // 管理窗口使用 Qt 边条，样式同步只消除可能截获按下事件的原生缩放边框。
+    if (msg->message == WM_NCHITTEST && !m_restoring) {
+      m_restoring = true;
+      AuiWindow::enableWin32Resize(window);
+      m_restoring = false;
+    }
     // 标题栏拖拽由 TitleBarDragFilter（Qt 事件）负责，这里只做边框与绘制抑制
-    return AuiWindow::handleNativeEvent(m_window, nullptr, eventType, message, result);
+    return AuiWindow::handleNativeEvent(window, nullptr, eventType, message, result);
+  }
+
+protected:
+  /// @brief Qt 生命周期恢复边框；客户区收到边缘按下时复用系统缩放作为备用入口。
+  bool eventFilter(QObject *watched, QEvent *event) override {
+    const auto type = event->type();
+    if (type != QEvent::Show && type != QEvent::WinIdChange && type != QEvent::WindowActivate &&
+        type != QEvent::WindowUnblocked)
+      return false;
+    auto *widget = qobject_cast<QWidget *>(watched);
+    QWidget *window = widget ? widget->window() : nullptr;
+    if (!window) {
+      if (auto *handle = qobject_cast<QWindow *>(watched))
+        for (auto *candidate : QApplication::topLevelWidgets())
+          if (candidate->windowHandle() == handle) {
+            window = candidate;
+            break;
+          }
+    }
+    if (!window || !window->property("auiNativeResize").toBool()) return false;
+    scheduleNativeResize(window);
+    return false;
   }
 
 private:
-  QWidget *m_window;
+  bool m_restoring = false;
 };
 #endif
 
 /// 为窗口安装一次命中测试（幂等：用属性标记防止重复安装）
 void installNativeResize(QWidget *window) {
+  AuiWindowResize::install(window);
 #if defined(Q_OS_WIN)
   if (window->property("auiNativeResize").toBool()) return;
   window->setProperty("auiNativeResize", true);
-  new NativeResizeFilter(window);
+  static QPointer<NativeResizeFilter> filter;
+  if (!filter) filter = new NativeResizeFilter(qApp);
 #else
   Q_UNUSED(window)
 #endif
@@ -141,9 +206,9 @@ void AuiWindow::setupFramelessWindow(QWidget *window) {
   window->setProperty("auiFramelessWindow", true);
   window->setStyleSheet(AuiStyle::mainStyleSheet());
   window->setWindowIcon(QIcon(appIconPixmap(256)));
-  // 边框拖拽：WS_THICKFRAME 让系统执行拉伸，命中测试由过滤器统一安装
-  enableWin32Resize(window);
+  // 先装 Qt 边条，再关闭 Windows 原生边缘缩放，确保按下进入统一控件。
   installNativeResize(window);
+  enableWin32Resize(window);
 }
 
 // ════════════════════════════════════════════════════════════
@@ -159,12 +224,12 @@ void AuiWindow::setupFramelessDialog(QDialog *dialog, bool modal) {
   dialog->setWindowFlags(dialog->windowFlags() | Qt::FramelessWindowHint);
   dialog->setStyleSheet(AuiStyle::mainStyleSheet() + AuiStyle::dialogStyleSheet());
   dialog->setWindowIcon(QIcon(appIconPixmap(256)));
-  // 边框拖拽：与主窗口一致（WS_THICKFRAME + 命中测试），对话框也可拖拽边缘调整大小
-  enableWin32Resize(dialog);
   installNativeResize(dialog);
+  enableWin32Resize(dialog);
 
   // 模态对话框自动安装遮罩（显示时安装，隐藏时移除）
-  if (modal) {
+  if (modal && !dialog->property("auiModalOverlayInstalled").toBool()) {
+    dialog->setProperty("auiModalOverlayInstalled", true);
     dialog->installEventFilter(new ModalOverlayHelper(dialog));
   }
 }
@@ -266,8 +331,7 @@ void AuiWindow::refreshWindowTheme(QWidget *window, bool dialogStyle) {
   // （表现为切到浅色后整个标题栏/边框仍是深色）。
   window->setStyleSheet(dialogStyle ? AuiStyle::mainStyleSheet() + AuiStyle::dialogStyleSheet()
                                     : AuiStyle::mainStyleSheet());
-  for (QWidget *titleBar :
-       window->findChildren<QWidget *>(CodeConstants::ObjectNames::kTitleBar))
+  for (QWidget *titleBar : window->findChildren<QWidget *>(CodeConstants::ObjectNames::kTitleBar))
     refreshTitleBar(titleBar);
   // 对话框内的标准按钮/调试按钮样式同样在创建时固化，按当前主题重建
   if (dialogStyle) AuiButton::refreshThemedButtons(window);
@@ -299,7 +363,7 @@ private:
 class TitleBarDragFilter : public QObject {
 public:
   TitleBarDragFilter(QWidget *window, bool allowMaximize, QObject *parent = nullptr)
-      : QObject(parent), m_window(window), m_allowMaximize(allowMaximize) {}
+      : QObject(parent ? parent : window), m_window(window), m_allowMaximize(allowMaximize) {}
 
 protected:
   bool eventFilter(QObject *watched, QEvent *event) override {
@@ -474,7 +538,7 @@ void AuiWindow::applyWindowFrame(QWidget *window, QWidget *titleBar, QWidget *co
     winLayout->addWidget(frame);
   }
 
-  // 启用标题栏拖拽（使用 startSystemMove 替代 HTCAPTION，避免模态对话框关闭后拖拽失效）
+  // 标题栏交给 Qt 系统拖动；原生过滤器只负责缩放边缘和必要的绘制处理。
   enableTitleBarDrag(window, titleBar);
 }
 
@@ -502,15 +566,31 @@ void AuiWindow::toggleMaximize(QWidget *window) {
 
 void AuiWindow::enableWin32Resize(QWidget *window) {
 #if defined(Q_OS_WIN)
+  if (!window || window->isFullScreen() ||
+      window->windowFlags().testFlag(Qt::MSWindowsFixedSizeDialogHint) ||
+      (window->minimumWidth() == window->maximumWidth() &&
+       window->minimumHeight() == window->maximumHeight()))
+    return;
   HWND hwnd = reinterpret_cast<HWND>(window->winId());
   LONG_PTR style = GetWindowLongPtr(hwnd, GWL_STYLE);
-  style |= WS_THICKFRAME;
+  if (window->property("auiWidgetResize").toBool()) {
+    if (!(style & WS_THICKFRAME)) return;
+    style &= ~WS_THICKFRAME;
+  } else {
+    if (style & WS_THICKFRAME) return;
+    style |= WS_THICKFRAME;
+  }
   SetWindowLongPtr(hwnd, GWL_STYLE, style);
   SetWindowPos(hwnd, nullptr, 0, 0, 0, 0,
-               SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED);
+               SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
 #else
   Q_UNUSED(window)
 #endif
+}
+
+Qt::Edges AuiWindow::resizeEdges(QWidget *window, const QPoint &globalPosition) {
+  if (!window) return {};
+  return edgesAtPosition(window, window->mapFromGlobal(globalPosition), window->size(), 5);
 }
 
 // ════════════════════════════════════════════════════════════
@@ -527,6 +607,8 @@ class WindowOverlay : public QWidget {
 public:
   WindowOverlay(QDialog *dialog, QWidget *targetWindow, const QRect &windowGeometry)
       : QWidget(nullptr, Qt::FramelessWindowHint), m_dialog(dialog), m_targetWindow(targetWindow) {
+    setObjectName("auiModalOverlay");
+    setAttribute(Qt::WA_ShowWithoutActivating);
     setStyleSheet(QStringLiteral("background: black;"));
     setWindowOpacity(AuiStyle::modalOverlayColor().alphaF());
     setCursor(Qt::ForbiddenCursor);
@@ -550,12 +632,14 @@ public:
 protected:
   void mousePressEvent(QMouseEvent *event) override {
     QWidget::mousePressEvent(event);
-    m_dialog->raise();
-    m_dialog->activateWindow();
+    if (m_dialog) {
+      m_dialog->raise();
+      m_dialog->activateWindow();
+    }
   }
 
 private:
-  QDialog *m_dialog;
+  QPointer<QDialog> m_dialog;
   QWidget *m_targetWindow;
 };
 
@@ -568,9 +652,19 @@ public:
   OverlayGroup(QDialog *dialog, QObject *parent = nullptr) : QObject(parent), m_dialog(dialog) {}
 
   ~OverlayGroup() {
+    release();
+    for (auto *overlay : m_overlays) {
+      delete overlay;
+    }
+  }
+
+  /// @brief 遮罩是独立顶层窗口，隐藏对话框不会隐藏它；先释放输入，后延迟销毁。
+  void release() {
+    if (m_released) return;
+    m_released = true;
     for (auto *overlay : m_overlays) {
       maskedTargetWindows().remove(overlay->targetWindow());
-      delete overlay;
+      overlay->hide();
     }
   }
 
@@ -584,6 +678,7 @@ public:
 private:
   QDialog *m_dialog;
   QList<WindowOverlay *> m_overlays;
+  bool m_released = false;
 };
 
 }  // namespace
@@ -604,6 +699,8 @@ QWidget *AuiWindow::installModalOverlay(QDialog *dialog) {
     if (maskedTargetWindows().contains(widget)) continue;
     group->addWindowOverlay(widget, widget->frameGeometry());
     maskedTargetWindows().insert(widget);
+    QObject::connect(widget, &QObject::destroyed, group,
+                     [widget] { maskedTargetWindows().remove(widget); });
   }
 
 #ifdef Q_OS_WIN
@@ -628,14 +725,17 @@ QWidget *AuiWindow::installModalOverlay(QDialog *dialog) {
 
   // 返回一个不可见的 QWidget 作为句柄，OverlayGroup 作为其子对象自动管理生命周期
   auto *handle = new QWidget;
+  handle->setObjectName("auiModalOverlayHandle");
   group->setParent(handle);
   return handle;
 }
 
 void AuiWindow::removeModalOverlay(QWidget *overlay) {
-  if (overlay) {
-    delete overlay;
-  }
+  if (!overlay) return;
+  for (auto *child : overlay->children())
+    if (auto *group = dynamic_cast<OverlayGroup *>(child)) group->release();
+  overlay->hide();
+  overlay->deleteLater();
 }
 
 // ════════════════════════════════════════════════════════════
@@ -646,6 +746,7 @@ void AuiWindow::removeModalOverlay(QWidget *overlay) {
 bool AuiWindow::handleNativeEvent(QWidget *window, QWidget *titleBar, const QByteArray &eventType,
                                   void *message, qintptr *result) {
   Q_UNUSED(eventType)
+  if (!window || !message || !result) return false;
   const auto *msg = static_cast<MSG *>(message);
 
   // ── 抑制非客户区绘制，消除拉伸时黑色方块 ──
@@ -659,16 +760,24 @@ bool AuiWindow::handleNativeEvent(QWidget *window, QWidget *titleBar, const QByt
   }
 
   if (msg->message == WM_NCHITTEST) {
+    // 受管窗口的边条必须收到客户区鼠标事件；不能再返回 HTLEFT 等进入旧系统循环。
+    if (window->property("auiWidgetResize").toBool()) {
+      *result = HTCLIENT;
+      return true;
+    }
+    const auto *modal = QApplication::activeModalWidget();
+    if (!window->isEnabled() || (modal && modal->window() != window)) return false;
     const int x = GET_X_LPARAM(msg->lParam);
     const int y = GET_Y_LPARAM(msg->lParam);
-    const QPoint pt = window->mapFromGlobal(QPoint(x, y));
-    const int bw = 5;  // 边框拉伸宽度
-
-    // ── 四角 ──
-    bool left = pt.x() < bw;
-    bool right = pt.x() > window->width() - bw;
-    bool top = pt.y() < bw;
-    bool bottom = pt.y() > window->height() - bw;
+    // WM_NCHITTEST 给的是物理屏幕坐标，不能直接交给接收逻辑坐标的 mapFromGlobal。
+    RECT rectangle{};
+    if (!GetWindowRect(msg->hwnd, &rectangle)) return false;
+    const auto edges =
+        edgesAtPosition(window, QPoint(x - rectangle.left, y - rectangle.top),
+                        QSize(rectangle.right - rectangle.left, rectangle.bottom - rectangle.top),
+                        qMax(1, qRound(5 * window->devicePixelRatioF())));
+    const bool left = edges.testFlag(Qt::LeftEdge), right = edges.testFlag(Qt::RightEdge),
+               top = edges.testFlag(Qt::TopEdge), bottom = edges.testFlag(Qt::BottomEdge);
 
     if (top && left) {
       *result = HTTOPLEFT;
@@ -703,10 +812,9 @@ bool AuiWindow::handleNativeEvent(QWidget *window, QWidget *titleBar, const QByt
       return true;
     }
 
-    // ── 标题栏区域 → HTCLIENT（由 TitleBarDragFilter 通过 startSystemMove 实现拖拽）──
-    // 不使用 HTCAPTION：模态对话框关闭后 Windows 原生 HTCAPTION 拖拽机制会失效。
-    // 返回 HTCLIENT 让 Qt 接收鼠标事件，由事件过滤器调用 startSystemMove() 启动拖拽。
-    if (titleBar && pt.y() < titleBar->height()) {
+    // 标题栏统一走 Qt 系统拖动，命中测试不接管按钮或返回另一套 HTCAPTION 路径。
+    const qreal logicalY = (y - rectangle.top) / window->devicePixelRatioF();
+    if (titleBar && logicalY >= 0 && logicalY < titleBar->height()) {
       *result = HTCLIENT;
       return true;
     }

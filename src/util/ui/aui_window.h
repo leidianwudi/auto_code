@@ -50,7 +50,7 @@ public:
   static void setupFramelessDialog(QDialog *dialog, bool modal = true);
 
   /// 模态对话框样式设置：应用统一样式表 + 设置 DWM 标题栏颜色
-  /// @note QDialog 使用 exec() 必须保留原生标题栏，不能使用 FramelessWindowHint
+  /// @note 保留原生标题栏的兼容入口；新对话框优先使用统一无边框框架。
   static void setupDialogStyle(QDialog *dialog);
 
   /// 创建标准标题栏（AC 图标 + 标题 + 窗口控制按钮）
@@ -100,7 +100,7 @@ public:
   /// @param content  内容控件（如 QSplitter、QWidget）
   static void applyWindowFrame(QWidget *window, QWidget *titleBar, QWidget *content);
 
-  /// 启用标题栏拖拽（使用 Qt startSystemMove 替代 HTCAPTION，避免模态对话框关闭后拖拽失效）
+  /// @brief 标题栏使用 Qt 系统拖动，与边缘缩放共用窗口生命周期管理。
   /// @param window   窗口
   /// @param titleBar 标题栏（可为 nullptr）
   static void enableTitleBarDrag(QWidget *window, QWidget *titleBar);
@@ -112,21 +112,23 @@ public:
   /// 添加 Win32 拉伸边框支持（WS_THICKFRAME）
   static void enableWin32Resize(QWidget *window);
 
+  /// @brief 根据 Qt 逻辑屏幕坐标返回可缩放边；最大化、全屏和固定尺寸轴不参与。
+  static Qt::Edges resizeEdges(QWidget *window, const QPoint &globalPosition);
+
   /// 为模态对话框安装父窗口遮罩层
   /// 在对话框显示前调用，父窗口会被半透明遮罩覆盖，形成"变暗"效果
   /// @param dialog 模态对话框（必须有 parentWidget）
   /// @return 遮罩 QWidget 指针，对话框关闭后传给 removeModalOverlay 移除
   static QWidget *installModalOverlay(QDialog *dialog);
 
-  /// 移除父窗口遮罩层
-  /// 在对话框关闭时调用
+  /// @brief 立即隐藏遮罩并释放遮罩登记，对象延迟销毁以保护本轮顶层窗口快照。
   /// @param overlay installModalOverlay 返回的遮罩指针
   static void removeModalOverlay(QWidget *overlay);
 
 #if defined(Q_OS_WIN)
-  /// Win32 原生事件处理（WM_NCHITTEST 边框拉伸 + 标题栏拖拽）
+  /// Win32 原生事件处理（物理像素命中测试与非客户区绘制抑制）
   /// @param window    窗口实例
-  /// @param titleBar  标题栏（用于 HTCAPTION 区域判断）
+  /// @param titleBar  可选标题栏；该区域交给 Qt 客户区拖动处理
   /// @param eventType 事件类型
   /// @param message   事件消息
   /// @param result    处理结果

@@ -39,6 +39,8 @@ add_subdirectory(game_automation)
 if(AC_BUILD_IDE)
 add_library(ac_ui STATIC
     src/util/ui/component/aui_number_edit.h
+    src/util/ui/component/aui_window_resize.cpp
+    src/util/ui/component/aui_window_resize.h
     # ── UI 工具层（src/util/ui + util/design）──
     src/util/ui/code/tree_dir.h
     src/util/ui/code/tree_dir.cpp
@@ -313,15 +315,20 @@ qt_add_resources(auto_code_ui_tests "icon_resources"
     FILES res/icons/iconify_sets.json
 )
 add_dependencies(auto_code_ui_tests auto_code)
+add_executable(auto_code_window_tests EXCLUDE_FROM_ALL tests/test_window_frame.cpp)
+target_link_libraries(auto_code_window_tests PRIVATE ac_ui)
+add_dependencies(auto_code_window_tests auto_code)
 # windeployqt 默认仅部署 Windows 平台插件；无窗口回归测试需要 offscreen 插件。
 # Debug 构建部署的是 Qt debug 库，必须配套 qoffscreend.dll（release 插件依赖
 # 不存在的 release Qt6Core.dll，会加载失败并报「no Qt platform plugin」）。
-add_custom_command(TARGET auto_code_ui_tests POST_BUILD
-    COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:auto_code_ui_tests>/platforms"
+foreach(ui_test_target IN ITEMS auto_code_ui_tests auto_code_window_tests)
+add_custom_command(TARGET ${ui_test_target} POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:${ui_test_target}>/platforms"
     COMMAND ${CMAKE_COMMAND} -E copy_if_different
         "$<IF:$<CONFIG:Debug>,${Qt6_DIR}/../../../plugins/platforms/qoffscreend.dll,${Qt6_DIR}/../../../plugins/platforms/qoffscreen.dll>"
-        "$<TARGET_FILE_DIR:auto_code_ui_tests>/platforms"
+        "$<TARGET_FILE_DIR:${ui_test_target}>/platforms"
 )
+endforeach()
 
 # ── MySQL 运行时依赖自动部署（libmysql.dll + OpenSSL） ──
 # DLL 文件存放在 third_party/mysql-connector-c/ 下，不依赖本机 MySQL 安装
@@ -433,11 +440,13 @@ target_link_libraries(auto_code_tests PRIVATE
     Qt::Core
 )
 
-# ── CTest 一键回归（需先构建 auto_code_tests / auto_code_ui_tests）──
+# ── CTest 一键回归（需先构建引擎、编辑器 UI 与窗口交互测试目标）──
 add_test(NAME auto_code_tests COMMAND auto_code_tests)
 if(TARGET auto_code_ui_tests)
   add_test(NAME auto_code_ui_tests COMMAND auto_code_ui_tests)
   set_tests_properties(auto_code_ui_tests PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+  add_test(NAME auto_code_window_tests COMMAND auto_code_window_tests)
+  set_tests_properties(auto_code_window_tests PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 endif()
 
 # ════════════════════════════════════════════════════════════
