@@ -81,6 +81,16 @@
         "default": ""
       },
       {
+        "name": "image_urls",
+        "mysqlType": "json",
+        "comment": "公开评价图片URL列表",
+        "title": "评价图片",
+        "nullable": true,
+        "unsigned": false,
+        "isPrimary": false,
+        "isAutoInc": false
+      },
+      {
         "name": "visible",
         "mysqlType": "bigint",
         "comment": "公开标志",

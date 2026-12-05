@@ -102,6 +102,17 @@
         "default": "0.00"
       },
       {
+        "name": "discount_amount",
+        "mysqlType": "decimal(20,2)",
+        "comment": "优惠金额",
+        "title": "优惠金额",
+        "nullable": false,
+        "unsigned": false,
+        "isPrimary": false,
+        "isAutoInc": false,
+        "default": "0.00"
+      },
+      {
         "name": "lang",
         "mysqlType": "varchar(64)",
         "comment": "下单语言码",
@@ -254,6 +265,28 @@
         "unsigned": false,
         "isPrimary": false,
         "isAutoInc": false
+      },
+      {
+        "name": "buyer_note",
+        "mysqlType": "varchar(500)",
+        "comment": "买家下单备注",
+        "title": "买家备注",
+        "nullable": false,
+        "unsigned": false,
+        "isPrimary": false,
+        "isAutoInc": false,
+        "default": ""
+      },
+      {
+        "name": "coupon_id",
+        "mysqlType": "bigint",
+        "comment": "使用的优惠券ID，0表示未使用",
+        "title": "优惠券ID",
+        "nullable": false,
+        "unsigned": false,
+        "isPrimary": false,
+        "isAutoInc": false,
+        "default": "0"
       },
       {
         "name": "close_reason",
