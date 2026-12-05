@@ -65,6 +65,7 @@ static QJsonObject completeAttempt(QJsonObject final, const RunOptions &options,
               .compare(file, Qt::CaseInsensitive) == 0) {
         detail["snapshotFile"] = file;
         detail["file"] = dependency["source"];
+        detail["sourceSha256"] = dependency["sourceSha256"];
         final[key] = detail;
         break;
       }
@@ -448,7 +449,7 @@ int runSuite(const RunOptions &options, std::atomic_bool &cancelled, QJsonObject
   QJsonArray results;
   int totalCode = 0;
   QSet<QString> unhealthyResources;
-  std::unique_ptr<QLockFile> lease;
+  std::unique_ptr<ResourceLease> lease;
   QString currentLease;
   QSet<QString> identities;
   QSet<QString> mappedTaskIds;
@@ -467,7 +468,7 @@ int runSuite(const RunOptions &options, std::atomic_bool &cancelled, QJsonObject
     QString failureMessage;
     int failureCode = ExitPackage;
     try {
-      loaded = CasePackage::load(path);
+      loaded = CasePackage::load(path, false);
       const QString identity = loaded->gameId + "." + loaded->id;
       if (identities.contains(identity.toCaseFolded()))
         throw Error(ExitPackage, "package", "Duplicate case identity: " + identity);
@@ -493,9 +494,9 @@ int runSuite(const RunOptions &options, std::atomic_bool &cancelled, QJsonObject
       item.directoryKey = item.caseId;
       {
         try {
+          // 先解析目标方案和参数，再编译流程，避免用默认方案提前拒绝合法的目标覆盖。
           if (!options.profileOverride.isEmpty()) loaded->applyProfile(options.profileOverride);
-          if (!options.parameterOverrides.isEmpty())
-            loaded->applyParameters(options.parameterOverrides);
+          loaded->applyParameters(options.parameterOverrides);
           if (!options.debugUntil.isEmpty()) {
             bool found = false;
             for (const auto &entry : loaded->flow.sourceMap)
@@ -646,13 +647,15 @@ int runSuite(const RunOptions &options, std::atomic_bool &cancelled, QJsonObject
     const QString lockPath = options.image.isEmpty()
                                  ? resourceLeasePath(package.config["source"].toObject())
                                  : QString();
+    // 健康状态按传输目标共享，实际持锁身份还包括额外物理别名锁。
+    const QString leaseKey = resourceLeasePaths(package.config["source"].toObject()).join('|');
     bool leaseAvailable = !options.groupDeniedTargets.contains(options.targetId);
     bool healthy = !unhealthyResources.contains(lockPath);
     if (!options.groupWorker && !cancelled && !package.manifest["skip"].toBool() &&
-        !lockPath.isEmpty() && (!lease || currentLease != lockPath)) {
+        !lockPath.isEmpty() && (!lease || currentLease != leaseKey)) {
       lease.reset();
-      currentLease = lockPath;
-      lease = std::make_unique<QLockFile>(lockPath);
+      currentLease = leaseKey;
+      lease = std::make_unique<ResourceLease>(package.config["source"].toObject());
       lease->setStaleLockTime(0);
       if (!lease->tryLock()) {
         leaseAvailable = false;

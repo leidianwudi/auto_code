@@ -55,6 +55,7 @@ DeviceClient::~DeviceClient() {
     m_process.waitForFinished(1000);
   }
 }
+/// @brief 会话配置写入专属临时目录，收到协议就绪消息后才允许连接设备。
 void DeviceClient::connectDevice(const QString &runner, const QJsonObject &source) {
   if (m_process.state() != QProcess::NotRunning) {
     emit failed(QStringLiteral("请先断开当前设备会话"));
@@ -96,6 +97,7 @@ void DeviceClient::connectDevice(const QString &runner, const QJsonObject &sourc
   m_deadline.start(DeviceSessionPolicy::ReadyMs);
   emit stateChanged();
 }
+/// @brief 每台设备只允许一个在途请求，关联帧身份并按动作设置有界预算。
 bool DeviceClient::request(const QString &action, const QJsonObject &args,
                            const QString &displayedFrame) {
   if (m_stopping || m_process.state() != QProcess::Running || busy() ||
@@ -117,6 +119,7 @@ bool DeviceClient::request(const QString &action, const QJsonObject &args,
   emit stateChanged();
   return true;
 }
+/// @brief 消费完整 JSONL 回执：匹配请求身份后更新帧，再通知界面动作结果。
 void DeviceClient::consume() {
   if (!m_decoder.append(m_process.readAllStandardOutput(), 1024 * 1024)) {
     abort(QStringLiteral("设备消息超过容量限制"));
@@ -128,7 +131,8 @@ void DeviceClient::consume() {
       if (m_stopping) continue;
       if (event["deviceSessionVersion"].toInt() != 1 ||
           (!event["features"].toArray().contains("framePinnedMatch.v1") ||
-           !event["features"].toArray().contains("actionOutcome.v1"))) {
+           !event["features"].toArray().contains("actionOutcome.v1") ||
+           !event["features"].toArray().contains("safeAdbLease.v1"))) {
         abort(QStringLiteral("runner 不支持当前设备会话协议"));
         return;
       }
@@ -147,6 +151,7 @@ void DeviceClient::consume() {
                                    ? QStringLiteral("动作结果未知，请核对画面，不要直接重复操作：")
                                    : QString()) +
                               message["message"].toString();
+      // 动作结果未知、帧失效和设备离线分开通知，不能因同一退出码误断连接。
       if (exitCode != 0) {
         const QString category =
             message.value("errorCategory")
@@ -196,6 +201,7 @@ void DeviceClient::consume() {
     }
   }
 }
+/// @brief 无会话可直接交接；有会话排队退出，宽限覆盖当前操作剩余预算。
 void DeviceClient::stop() {
   if (m_stopping && m_process.state() != QProcess::NotRunning) return;
   m_stopping = true;

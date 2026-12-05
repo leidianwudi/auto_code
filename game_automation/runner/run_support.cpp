@@ -16,8 +16,10 @@
 #include <QUuid>
 #include <functional>
 
+#include "game_automation/authoring/package_inputs.h"
 #include "game_automation/capability/api_contract.h"
 #include "game_automation/common/json_io.h"
+#include "game_automation/common/path_safety.h"
 #include "game_types.h"
 #include "protocol_keys.h"
 #include "result_writer.h"
@@ -180,6 +182,32 @@ QJsonObject diagnosePackages(const QString &directory, const QString &modelsRoot
             QJsonObject{{"w", guards["w"]}, {"h", guards["h"]}, {"dpiScale", guards["dpiScale"]}};
     } catch (const Error &error) {
       errors.append(QJsonObject{{"kind", error.kind}, {"message", error.message}});
+      // 严格加载失败时补充可定位诊断；定位元数据不代替原始完整校验结论。
+      if (error.kind.startsWith("flow")) {
+        try {
+          const auto package = CasePackage::load(path, false);
+          if (!package.flowFile.isEmpty()) {
+            QJsonObject document;
+            QString reason;
+            if (readJsonObject(package.resolve(package.flowFile), 4 * 1024 * 1024, &document,
+                               &reason)) {
+              const auto issues = FlowCompiler::diagnose(
+                  document, package.config, gameApiDescriptors(), package.root, package.flowFile);
+              for (const auto &value : issues) {
+                const auto issue = value.toObject();
+                if (issue["id"].toString().isEmpty()) continue;
+                errors.append(QJsonObject{{"kind", issue["code"]},
+                                          {"message", issue["message"]},
+                                          {"details", QJsonObject{{"flow", package.flowFile},
+                                                                  {"stepId", issue["id"]},
+                                                                  {"field", issue["field"]}}}});
+              }
+            }
+          }
+        } catch (const Error &) {
+          // 入口结构本身损坏时只能显示包错误，不虚构可跳转步骤。
+        }
+      }
     }
     entry["errors"] = errors;
     entry["ok"] = errors.isEmpty();
@@ -355,15 +383,33 @@ CasePackage freezePackage(const CasePackage &package, const QString &directory,
   if (!effectiveSource["vm"].toObject()["password"].toString().isEmpty())
     throw Error(ExitPackage, "snapshot",
                 "Move vm.password to vm.passwordEnv before creating a run snapshot");
+  if (QFileInfo::exists(QDir(package.root).filePath(".game-inputs.json")))
+    PackageInputs::verify(package.root, cancelled);
   QMap<QString, QString> originalSources;
+  QString originalRoot = package.root;
+  QMap<QString, QString> sourceHashes;
+  QJsonObject preparedInputs;
+  QString preparedError;
+  if (readJsonObject(QDir(package.root).filePath(".game-inputs.json"), 16 * 1024 * 1024,
+                     &preparedInputs, &preparedError)) {
+    originalRoot = preparedInputs["sourceRoot"].toString(package.root);
+    for (const auto &value : preparedInputs["files"].toArray()) {
+      const auto item = value.toObject();
+      originalSources[item["path"].toString()] = item["source"].toString();
+      sourceHashes[item["path"].toString()] = item["sourceSha256"].toString();
+    }
+  }
   QJsonObject previous;
   QString previousError;
   if (readJsonObject(QDir(package.root).filePath("run-snapshot.json"), 4 * 1024 * 1024, &previous,
-                     &previousError))
+                     &previousError)) {
+    originalRoot = previous["sourceRoot"].toString(originalRoot);
     for (const auto &value : previous["files"].toArray()) {
       const auto item = value.toObject();
       originalSources[item["path"].toString()] = item["source"].toString();
+      sourceHashes[item["path"].toString()] = item["sourceSha256"].toString();
     }
+  }
 
   const QString staging = root + ".staging";
   struct StagingGuard {
@@ -389,20 +435,12 @@ CasePackage freezePackage(const CasePackage &package, const QString &directory,
   QMap<QString, QString> kinds;
   qint64 bytes = 0;
   // 默认排除凭据、VCS、输出、草稿与缓存；显式 inputs 才能收录这些文件。
-  const auto excluded = [](const QString &relative) {
-    const QStringList parts = relative.split('/', Qt::SkipEmptyParts);
-    for (const auto &part : parts)
-      if (part == ".git" || part == ".svn" || part == ".hg" || part == ".ac_cache" ||
-          part == "cache" || part == "drafts" || part == "evidence" || part == "results")
-        return true;
-    return !parts.isEmpty() && parts.last() == ".env";
-  };
   std::function<QString(const QString &, const QString &, const QString &, bool)> addSource;
   addSource = [&](const QString &source, const QString &preferredRelative, const QString &kind,
                   bool explicitInput) -> QString {
     checkpoint();
     const QFileInfo info(source);
-    if (info.isSymLink() || info.isJunction())
+    if (containsLinkedComponent(source))
       throw Error(ExitPackage, "snapshot", "Snapshot does not accept linked assets: " + source);
     const QString canonical = info.canonicalFilePath();
     if (!info.isFile() || canonical.isEmpty())
@@ -421,12 +459,13 @@ CasePackage freezePackage(const CasePackage &package, const QString &directory,
                                                    .toHex()) +
                            (suffix.isEmpty() ? QString() : "." + suffix);
     }
-    if (!explicitInput && excluded(relative))
+    if (!explicitInput && PackageInputs::excluded(relative))
       throw Error(ExitPackage, "snapshot",
                   "File requires an explicit manifest.inputs entry: " + relative);
     if (origins.contains(relative) && origins.value(relative) != canonical)
       throw Error(ExitPackage, "snapshot", "Snapshot path collision: " + relative);
-    if (origins.size() >= 10000 || (bytes += info.size()) > 512LL * 1024 * 1024)
+    if (origins.size() >= PackageInputs::MaxFiles ||
+        (bytes += info.size()) > PackageInputs::MaxBytes)
       throw Error(ExitPackage, "snapshot", "Snapshot exceeds 10000 files or 512 MiB");
     const QString target = QDir(staging).filePath(relative);
     QDir().mkpath(QFileInfo(target).absolutePath());
@@ -437,12 +476,15 @@ CasePackage freezePackage(const CasePackage &package, const QString &directory,
     const QFileInfo after(canonical);
     if (after.size() != size || after.lastModified() != modified)
       throw Error(ExitPackage, "snapshot", "Source changed while snapshotting: " + canonical);
-    if (digest(canonical) != digest(target))
+    const QString copiedHash = digest(canonical);
+    if (copiedHash != digest(target))
       throw Error(ExitPackage, "snapshot", "Copied bytes differ from source: " + canonical);
     versions.insert(canonical, {modified, size});
     copies.insert(canonical, relative);
     origins.insert(relative, canonical);
     kinds.insert(relative, kind);
+    // 普通 CLI 没有 UI 输入元数据，也需保留改写前的源码摘要供诊断核对。
+    if (!sourceHashes.contains(relative)) sourceHashes[relative] = copiedHash;
     return relative;
   };
   const auto addPackageFile = [&](const QString &relative, const QString &kind) {
@@ -540,8 +582,10 @@ CasePackage freezePackage(const CasePackage &package, const QString &directory,
       if (tokens[index - 1].type != TokenType::kFrom || tokens[index].type != TokenType::kString)
         continue;
       const auto &token = tokens[index];
-      const QString dependency =
-          QFileInfo(PathResolver::resolveImportPath(token.text, source)).canonicalFilePath();
+      const QString original = PathResolver::resolveImportPath(token.text, source);
+      if (containsLinkedComponent(original))
+        throw Error(ExitPackage, "snapshot", "Linked import is not allowed: " + token.text);
+      const QString dependency = QFileInfo(original).canonicalFilePath();
       if (dependency.isEmpty()) continue;
       QString targetRelative;
       if (copies.contains(dependency))
@@ -580,6 +624,25 @@ CasePackage freezePackage(const CasePackage &package, const QString &directory,
   for (auto it = kinds.cbegin(); it != kinds.cend(); ++it)
     if (it.key().endsWith(".ac", Qt::CaseInsensitive)) freezeImports(it.key(), 0);
 
+  if (!builtin.isEmpty()) {
+    // 报告快照保留声明的就近位置，深层脚本不能再从安装目录选择另一版本。
+    for (const auto &relative : PackageInputs::builtinLocations(origins.keys())) {
+      if (origins.contains(relative)) continue;
+      checkpoint();
+      const qint64 size = QFileInfo(builtin).size();
+      if (origins.size() >= PackageInputs::MaxFiles || (bytes += size) > PackageInputs::MaxBytes)
+        throw Error(ExitPackage, "snapshot", QStringLiteral("内置声明副本超过输入预算"));
+      const QString target = QDir(staging).filePath(relative);
+      QDir().mkpath(QFileInfo(target).absolutePath());
+      if (!QFile::copy(builtin, target))
+        throw Error(ExitPackage, "snapshot",
+                    QStringLiteral("无法冻结脚本目录内置声明：") + relative);
+      origins[relative] = QFileInfo(builtin).canonicalFilePath();
+      kinds[relative] = "builtin";
+      sourceHashes[relative] = sourceHashes.value("builtin.d.ac");
+      freezeImports(relative, 0);
+    }
+  }
   // 固化已选择的 profile 和有效配置，worker 重读快照时必须使用调度器预检的同一份参数。
   auto config = package.config;
   if (!sourceOverride.isEmpty()) config["source"] = sourceOverride;
@@ -599,7 +662,8 @@ CasePackage freezePackage(const CasePackage &package, const QString &directory,
     inventory.append(QJsonObject{{"path", it.key()},
                                  {"sha256", digest(QDir(staging).filePath(it.key()))},
                                  {"source", originalSources.value(it.key(), it.value())},
-                                 {"kind", kinds.value(it.key())}});
+                                 {"kind", kinds.value(it.key())},
+                                 {"sourceSha256", sourceHashes.value(it.key())}});
   QJsonArray models;
   const QString modelsRoot = QString::fromUtf8(qgetenv("GAME_TEST_MODELS_ROOT"));
   const auto references = package.manifest["models"].toObject();
@@ -635,7 +699,7 @@ CasePackage freezePackage(const CasePackage &package, const QString &directory,
   auto snapshot = identity;
   snapshot["files"] = inventory;
   snapshot["id"] = id;
-  snapshot["sourceRoot"] = package.root;
+  snapshot["sourceRoot"] = originalRoot;
   ResultWriter::save(QDir(staging).filePath("run-snapshot.json"), snapshot);
   // 先在 staging 内完成全部校验，再原子发布；失败目录不会被调度使用。
   CasePackage::load(staging);
@@ -689,33 +753,79 @@ void verifySnapshot(const QString &directory) {
   }
 }
 
-QString resourceLeasePath(const QJsonObject &source) {
+namespace {
+QString leaseFile(const QString &identity) {
+  const QString hash = QString::fromLatin1(
+      QCryptographicHash::hash(identity.toUtf8(), QCryptographicHash::Sha256).toHex());
+  return QDir(QStandardPaths::writableLocation(QStandardPaths::TempLocation))
+      .filePath("game-resource-" + hash + ".lock");
+}
+}  // namespace
+/// @brief 执行层统一设备身份；ADB 必需锁不能被 UI 或 CLI 的 resourceId 覆盖。
+QStringList resourceLeasePaths(const QJsonObject &source) {
   const QString type = source["type"].toString();
   QString identity;
   if (type == "window") {
     DWORD session = 0;
     ProcessIdToSessionId(GetCurrentProcessId(), &session);
     identity = "desktop:" + QString::number(session);
-  } else if (type == "adb")
-    identity = "adb:" + source["adb"].toObject()["serial"].toString().trimmed();
-  else if (type == "vm") {
+  } else if (type == "adb") {
+    const auto adb = source["adb"].toObject();
+    const QString socket = qEnvironmentVariable("ADB_SERVER_SOCKET").trimmed().toLower();
+    const QString serverPort = qEnvironmentVariable("ANDROID_ADB_SERVER_PORT").trimmed();
+    if ((!socket.isEmpty() && socket != "tcp:localhost:5037" && socket != "tcp:127.0.0.1:5037") ||
+        (!serverPort.isEmpty() && serverPort != "5037"))
+      throw Error(ExitPackage, "package", "Only the default local ADB server is supported");
+    const QString serial = adb["serial"].toString().trimmed();
+    if (serial.isEmpty()) throw Error(ExitPackage, "package", "ADB lease requires serial");
+    // 当前能力后端只使用本机默认 server；拒绝未实现的显式服务配置，不能锁一处、连接另一处。
+    if (adb.contains("server") || adb.contains("host") || adb.contains("port"))
+      throw Error(ExitPackage, "package", "Explicit ADB server is not supported");
+    identity = "adb:" + serial.toCaseFolded();
+  } else if (type == "vm") {
     const auto vm = source["vm"].toObject();
     QString name = vm["name"].toString().trimmed();
     if (vm["provider"] == "vmware") name = QFileInfo(name).canonicalFilePath();
-    identity = "vm:" + vm["provider"].toString().toLower() + ':' + name;
+    identity = "vm:" + vm["provider"].toString().toLower() + ':' + name.toCaseFolded();
   } else
     return {};
+  QStringList paths{leaseFile(identity)};
   if (type != "window" && source.contains("resourceId")) {
-    if (!source["resourceId"].isString() || source["resourceId"].toString().trimmed().isEmpty())
-      throw Error(ExitPackage, "package",
-                  "resourceId must be a nonempty stable physical target identity");
-    identity = "resource:" + source["resourceId"].toString().trimmed();
+    const QString value = source["resourceId"].toString().trimmed();
+    if (value.isEmpty()) throw Error(ExitPackage, "package", "resourceId must be nonempty");
+    paths << leaseFile("resource:" + value.toCaseFolded());
   }
-  const QString hash = QString::fromLatin1(
-      QCryptographicHash::hash(identity.toCaseFolded().toUtf8(), QCryptographicHash::Sha256)
-          .toHex());
-  return QDir(QStandardPaths::writableLocation(QStandardPaths::TempLocation))
-      .filePath("game-resource-" + hash + ".lock");
+  paths.removeDuplicates();
+  paths.sort();
+  return paths;
+}
+QString resourceLeasePath(const QJsonObject &source) {
+  resourceLeasePaths(source);  // 先校验完整来源，不能因只取主锁而漏掉非法附加身份。
+  auto transport = source;
+  transport.remove("resourceId");
+  const auto paths = resourceLeasePaths(transport);
+  return paths.isEmpty() ? QString() : paths.first();
+}
+ResourceLease::ResourceLease(const QJsonObject &source) {
+  for (const auto &path : resourceLeasePaths(source)) {
+    auto lock = std::make_unique<QLockFile>(path);
+    lock->setStaleLockTime(0);
+    m_locks.push_back(std::move(lock));
+  }
+}
+void ResourceLease::setStaleLockTime(int value) {
+  for (const auto &lock : m_locks) lock->setStaleLockTime(value);
+}
+bool ResourceLease::tryLock() {
+  // 逐个尝试并在失败时回滚，不等待其他设备释放，避免多个物理别名形成互锁。
+
+  for (const auto &lock : m_locks) {
+    if (lock->isLocked() || lock->tryLock()) continue;
+    for (const auto &held : m_locks)
+      if (held->isLocked()) held->unlock();
+    return false;
+  }
+  return true;
 }
 
 void pollRunControl(QByteArray &pending, std::atomic_bool &cancelled,

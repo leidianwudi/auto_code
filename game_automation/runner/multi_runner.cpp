@@ -254,9 +254,13 @@ int runMulti(const RunOptions &options, std::atomic_bool &cancelled) {
          {"healthIntervalMs", target.healthIntervalMs}});
     target.identity = target.source["type"] == "none" ? targetIdentity(target.source, target.id)
                                                       : resourceLeasePath(target.source);
-    if (identities.contains(target.identity.toCaseFolded()))
-      throw Error(ExitPackage, "package", "Duplicate multi target: " + target.id);
-    identities.insert(target.identity.toCaseFolded());
+    auto locks = resourceLeasePaths(target.source);
+    if (locks.isEmpty()) locks << target.identity;
+    for (const auto &lock : locks) {
+      if (identities.contains(lock))
+        throw Error(ExitPackage, "package", "Duplicate multi target: " + target.id);
+      identities.insert(lock);
+    }
     targets.push_back(std::move(target));
   }
   if (qint64(targets.size()) * options.repeat > 10000)
@@ -265,7 +269,7 @@ int runMulti(const RunOptions &options, std::atomic_bool &cancelled) {
   const QStringList discovered = CasePackage::discover(options.directory);
   if (discovered.size() != 1)
     throw Error(ExitPackage, "package", "--multi requires exactly one .gcase package");
-  auto package = CasePackage::load(discovered.first());
+  auto package = CasePackage::load(discovered.first(), false);
   const QString caseId = package.gameId + "." + package.id;
   const auto profiles = package.config["profiles"].toObject();
   for (const auto &target : targets)

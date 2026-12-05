@@ -1,3 +1,7 @@
+/**
+ * @file annotation_draft.cpp
+ * @brief 持久化未导出的图像标注草稿，按文件锁保护多个工作区的恢复状态。
+ */
 #include "annotation_draft.h"
 
 #include <QDateTime>
@@ -35,6 +39,7 @@ QString AnnotationDraft::directory() {
              : QDir(override).absolutePath();
 }
 
+/// @brief 独立草稿持锁后原子提交；容量限制防止异常标注无限占用磁盘。
 bool AnnotationDraft::save(QJsonObject snapshot, QString *error) {
   if (!QDir().mkpath(directory())) return fail(error, "Cannot create annotation draft directory");
   if (m_path.isEmpty()) {
@@ -57,6 +62,7 @@ bool AnnotationDraft::save(QJsonObject snapshot, QString *error) {
   return true;
 }
 
+/// @brief 只恢复草稿目录内的正常文件，并在接管前确认没有其他窗口持锁。
 bool AnnotationDraft::load(const QString &path, QJsonObject *snapshot, QString *error) {
   const QString resolved = QFileInfo(path).canonicalFilePath();
   const QString root = QFileInfo(directory()).canonicalFilePath();

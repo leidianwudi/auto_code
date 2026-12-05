@@ -1,6 +1,14 @@
 # 开发计划逐项交付状态
 
-本表对应 docs/game_test_tool_plan.md。正式代码位于 game_automation/；tests/、tools/ 为验证与开发工具。工程实现、自动验证和外部验收分别记录。
+本表对应 docs/game_test_tool_plan.md。
+
+0.5.7 已实施本轮 [1–8 项改进](../docs/game_visual_workspace_review_057.md)，包含准备协调、证据加载、映射确认、模式重载、自检定位及流式目录扫描。O01–O08 和既有 N01–N22 尚未执行；编译/静态检查单独记录，旧 ZIP 未更新。
+
+0.5.6 已实施 [F01–F12 方案](../docs/game_visual_workspace_review_056.md)，代码、测试源和文档已更新；N01–N22 尚未运行，旧 ZIP 未更新。编译与静态证据见 VALIDATION.md。
+
+0.5.5 已实施 [R01–R08 改造](../docs/game_visual_workspace_review_055.md)，包含租约、运行配置、输入闭包、重载、尝试投影及业务注释补齐。三组构建与静态检查记录见 VALIDATION.md；T01–T24 及真实设备未执行，旧 ZIP 未更新。
+
+正式代码位于 game_automation/；tests/、tools/ 为验证与开发工具。工程实现、自动验证和外部验收分别记录。
 
 | 计划项 | 已交付 | 剩余验收 |
 |---|---|---|

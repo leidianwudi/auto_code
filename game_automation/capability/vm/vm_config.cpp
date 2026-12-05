@@ -1,3 +1,7 @@
+/**
+ * @file vm_config.cpp
+ * @brief 解析虚拟机凭据来源和命令配置，校验超时及输入代理参数。
+ */
 #include "vm_config.h"
 
 #include <QJsonArray>
@@ -19,6 +23,7 @@ QString placeholder(const QJsonObject &command, const QString &name) {
 }
 }  // namespace
 
+/// @brief 先解析连接配置，再从指定环境变量取凭据；配置错误不交给外部命令猜测。
 VmConfig VmConfig::parse(const QJsonObject &config) {
   VmConfig vm;
   vm.provider = config["provider"].toString().trimmed().toLower();
@@ -59,11 +64,13 @@ VmConfig VmConfig::parse(const QJsonObject &config) {
   return vm;
 }
 
+/// @brief 各虚拟化产品使用独立参数列表，不将凭据拼成可执行 shell 文本。
 QStringList VmConfig::captureArguments(const QString &outputPath) const {
   if (provider == "virtualbox") return {"controlvm", name, "screenshotpng", outputPath};
   return {"-T", "ws", "-gu", user, "-gp", password, "captureScreen", name, outputPath};
 }
 
+/// @brief 仅替换约定的设备字段，保留命令参数边界供命令执行器调用。
 QStringList VmConfig::expandInput(const QJsonObject &command) const {
   QStringList result;
   for (const auto &value : inputCommand) {

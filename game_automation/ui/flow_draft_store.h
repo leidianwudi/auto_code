@@ -12,10 +12,10 @@ public:
   ~FlowDraftStore();
   /// @brief 原子写入独立草稿并持锁；业务参数未完善不会阻止落盘。
   bool save(const QString &source, const QByteArray &digest, const QJsonObject &flow,
-            QString *error);
+            QString *error, const QJsonObject &pendingInputs = {});
   /// @brief 源摘要一致时认领可编辑草稿；外部更新或活跃窗口的草稿不会被覆盖。
   bool restore(const QString &source, const QByteArray &digest, QJsonObject *flow, QString *error,
-               const QString &selected = {});
+               const QString &selected = {}, QJsonObject *pendingInputs = nullptr);
   /// @brief 枚举当前源文件的所有草稿，分别报告匹配状态与锁占用状态。
   QJsonArray candidates(const QString &source, const QByteArray &digest) const;
   bool read(const QString &path, QJsonObject *flow, QString *error) const;

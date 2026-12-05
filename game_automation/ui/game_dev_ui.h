@@ -8,6 +8,7 @@
 #include <QMainWindow>
 #include <QProcess>
 #include <QStringList>
+#include <atomic>
 #include <functional>
 #include <memory>
 
@@ -16,6 +17,7 @@
 
 class CodeEditor;
 class QTreeWidget;
+class QTreeWidgetItem;
 class QPlainTextEdit;
 class QCheckBox;
 class QComboBox;
@@ -34,6 +36,9 @@ class ImageAnnotator;
 class AnnotationDraft;
 struct RunRequest;
 class VisualWorkspace;
+class EvidenceLoader;
+struct EvidenceRequest;
+struct EvidenceResult;
 /// @brief 多游戏开发工作区；观测与执行委托独立 runner，图像标注保留原始像素坐标。
 class GameDevUi : public QMainWindow {
 public:
@@ -109,6 +114,8 @@ private:
   /// @brief 文件监控只提示变化；未修改缓冲自动重载，已修改缓冲等待显式冲突处理。
   void onWatchedFileChanged();
   void watchCurrentFile();
+  void acceptCaseContext(const QString &directory);
+  void notifyFileWritten();
   /// @brief 带版本的配置读写；外部修改未确认时拒绝覆盖。
   bool readVersionedJson(const QString &path, QJsonObject *object, QString *error);
   bool saveVersionedJson(const QString &path, const QJsonObject &object, QString *error);
@@ -143,6 +150,11 @@ private:
   QString registerAttempt(const QJsonObject &event, const QJsonObject &detail);
   /// @brief 显示指定尝试的证据图和最后观测；不影响标注样本归属。
   void displayAttempt(const QString &key);
+  EvidenceRequest evidenceRequest(const QString &key) const;
+  void evidenceLoaded(const EvidenceRequest &request, const EvidenceResult &result);
+  void applyAttemptImage(const QString &key, const QImage &image);
+  void loadTreeDirectory(QTreeWidgetItem *item);
+  void checkPackage();
   /// @brief 在当前预览图上绘制一次观测。
   void drawObservation(const QJsonObject &result);
   /// @brief 使用稳定复合键，避免不同目标同名 attemptId 或 frameId 互串。
@@ -209,14 +221,18 @@ private:
     QString attemptId;
     QString resultDirectory;
     QString imagePath;
-    QImage image;
     QJsonObject observation;
     int round = 1;
     int imageFrameId = -1;
     int observationFrameId = -1;
   };
   QHash<QString, AttemptView> m_attempts;
+  EvidenceLoader *m_evidenceLoader = nullptr;
+  quint64 m_treeGeneration = 0, m_treeRequest = 0;
+  std::shared_ptr<std::atomic_bool> m_treeCancelled, m_checkCancelled;
+  bool m_checking = false;
   QString m_currentAttempt;
+  QStringList m_attemptOrder;
   QComboBox *m_attemptFilter = nullptr;
   QImage m_annotationImage;  ///< 标注样本原图，与运行截图预览分离
   bool m_showingRunPreview = false;
@@ -238,6 +254,8 @@ private:
   bool m_datasetScanning = false;
   bool m_draftRestoring = false;
   bool m_stopRequested = false;
+  bool m_offlineRun = false;
+  QString m_probeContext;
 };
 
 /// @brief --game-dev/--open 转发到已有工作区；普通代码生成启动保持既有行为。

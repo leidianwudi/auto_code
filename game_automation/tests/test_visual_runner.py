@@ -48,6 +48,24 @@ class VisualRunnerTests(unittest.TestCase):
             self.assertTrue((snapshot/"flow-source-map.json").exists())
         self.assertEqual(before,{file.name:file.read_bytes() for file in path.iterdir()})
 
+    def test_check_package_returns_selected_step_locations_without_writing(self):
+        """O07: the read-only report retains independent flow/step/field locations."""
+        path = self.visual([
+            dict(id="one", type="assertTemplate", target="missingOne"),
+            dict(id="two", type="assertTemplate", target="missingTwo")])
+        before = {file.name: file.read_bytes() for file in path.iterdir()}
+        process = subprocess.run([base.RUNNER, "--check-package", str(path)],
+                                 capture_output=True, text=True, encoding="utf-8", timeout=30)
+        self.assertEqual(process.returncode, 4, process.stdout + process.stderr)
+        report = json.loads(process.stdout)
+        self.assertFalse(report["ok"])
+        locations = [error.get("details", {}) for error in report["packages"][0]["errors"]]
+        self.assertTrue({"one", "two"}.issubset({item.get("stepId") for item in locations}))
+        second = next(item for item in locations if item.get("stepId") == "two")
+        self.assertEqual(second["flow"], "flow.json")
+        self.assertEqual(second["field"], "target")
+        self.assertEqual(before, {file.name: file.read_bytes() for file in path.iterdir()})
+
     def test_flow_snapshot_script_dependency_and_failure_step(self):
         path = self.visual([dict(id="helper",type="script",args=dict(file="helpers.ac",function="value"),saveAs="result"),
             dict(id="verify",type="assertVariable",condition=dict(variable="result",op="eq",value=7))],dict(result=0))

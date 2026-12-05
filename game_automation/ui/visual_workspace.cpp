@@ -1,3 +1,7 @@
+/**
+ * @file visual_workspace.cpp
+ * @brief 连接与编辑的界面协调层：固定本次请求，再交接会话并投影执行证据。
+ */
 #include "visual_workspace.h"
 
 #include <QBuffer>
@@ -9,6 +13,7 @@
 #include <QDir>
 #include <QDirIterator>
 #include <QDoubleSpinBox>
+#include <QEventLoop>
 #include <QFile>
 #include <QFileDialog>
 #include <QFileInfo>
@@ -21,6 +26,7 @@
 #include <QLineEdit>
 #include <QPlainTextEdit>
 #include <QPushButton>
+#include <QRegularExpression>
 #include <QSaveFile>
 #include <QSet>
 #include <QSettings>
@@ -32,15 +38,19 @@
 #include <QTreeWidget>
 #include <QUuid>
 #include <QVBoxLayout>
+#include <QWidgetAction>
 #include <QtConcurrent/QtConcurrentRun>
 #include <utility>
 
+#include "background_task.h"
 #include "device_canvas.h"
 #include "device_workspace_settings.h"
 #include "flow_editor.h"
 #include "game_automation/authoring/visual_assets.h"
 #include "game_automation/common/json_io.h"
+#include "game_automation/runner/game_types.h"
 #include "parameter_dialog.h"
+#include "runner_query.h"
 #include "src/util/ui/component/aui_button.h"
 #include "src/util/ui/component/aui_combo_box.h"
 #include "src/util/ui/component/aui_config_dialog.h"
@@ -116,12 +126,16 @@ VisualWorkspace::VisualWorkspace(QWidget *parent) : QWidget(parent), m_client(th
     if (row < 0) return;
     auto item = m_instances->itemData(row).toJsonObject();
     item["serial"] = m_serial->currentData().toString();
+    item["mapping"] = "manual";
     m_instances->setItemData(row, item);
     auto *device = m_devices->topLevelItem(row);
     if (device) {
       device->setData(0, Qt::UserRole, item);
       device->setText(2, item["serial"].toString());
     }
+    if (device) device->setData(0, Qt::UserRole + 3, QString());
+    rememberDevices();
+    updateDeviceDetails();
     refreshState();
   });
   auto *split = new AuiSplitter(Qt::Horizontal, this);
@@ -137,7 +151,8 @@ VisualWorkspace::VisualWorkspace(QWidget *parent) : QWidget(parent), m_client(th
                               QStringLiteral("执行状态"), QStringLiteral("当前步骤")});
   deviceLayout->addWidget(m_devices);
   auto *parameters = makeCompactButton(QStringLiteral("运行参数"), devices);
-  auto *deviceParameters = makeCompactButton(QStringLiteral("设备参数"), devices);
+  auto *deviceParameters = m_deviceParameters =
+      makeCompactButton(QStringLiteral("设备参数"), devices);
   parameters->setToolTip(QStringLiteral("当前运行参数"));
   deviceParameters->setToolTip(QStringLiteral("选中设备参数"));
   deviceLayout->addWidget(parameters);
@@ -148,11 +163,16 @@ VisualWorkspace::VisualWorkspace(QWidget *parent) : QWidget(parent), m_client(th
   });
   connect(deviceParameters, &QPushButton::clicked, this, [this] {
     auto *row = m_devices->currentItem();
-    if (!row || locked()) return;
+    if (locked()) return;
+    if (!row) {
+      emit message(QStringLiteral("请先在设备列表选择一行"));
+      return;
+    }
     auto values = row->data(0, Qt::UserRole + 1).toJsonObject();
     if (editRunParameters(this, m_flow->runVariables(), &values)) {
       row->setData(0, Qt::UserRole + 1, values);
-      row->setToolTip(0, QStringLiteral("此设备覆盖 %1 个运行参数").arg(values.size()));
+      updateDeviceDetails();
+      rememberDevices();
     }
   });
   connect(m_devices, &QTreeWidget::itemDoubleClicked, this, [this](QTreeWidgetItem *item, int) {
@@ -162,12 +182,51 @@ VisualWorkspace::VisualWorkspace(QWidget *parent) : QWidget(parent), m_client(th
     }
     const int index = m_devices->indexOfTopLevelItem(item);
     if (locked()) {
-      emit targetSelected(
-          "ld-" + QString::number(item->data(0, Qt::UserRole).toJsonObject()["index"].toInt()));
+      const QString serial = item->data(0, Qt::UserRole).toJsonObject()["serial"].toString();
+      for (const auto &value : m_executionTargets) {
+        const auto target = value.toObject();
+        if (target["adb"].toObject()["serial"] == serial) {
+          emit targetSelected(target["id"].toString());
+          return;
+        }
+      }
+      emit message(QStringLiteral("该设备未参与本轮运行"));
+
       return;
     }
     m_instances->setCurrentIndex(index);
     selectInstance();
+  });
+  m_deviceDetails = new QLabel(devices);
+  m_deviceDetails->setWordWrap(true);
+  deviceLayout->addWidget(m_deviceDetails);
+  connect(m_devices, &QTreeWidget::currentItemChanged, this, [this](QTreeWidgetItem *row) {
+    if (!row || locked() || m_syncingSelection) return;
+    if (m_client.active()) {
+      updateDeviceDetails();
+      return;
+    }
+    const QSignalBlocker blocker(m_instances);
+    m_instances->setCurrentIndex(m_devices->indexOfTopLevelItem(row));
+    if (!m_client.active()) selectInstance();
+    updateDeviceDetails();
+  });
+  m_scope = AuiComboBox::create(devices);
+  m_scope->setObjectName("visualRunScope");
+  m_scope->addItem(QStringLiteral("运行当前设备"), "current");
+  m_scope->addItem(QStringLiteral("运行勾选设备"), "checked");
+  deviceLayout->addWidget(m_scope);
+  auto *columns = makeCompactButton(QStringLiteral("显示串号与步骤列"), devices);
+  deviceLayout->addWidget(columns);
+  connect(columns, &QPushButton::clicked, this, [this, columns] {
+    const bool show = m_devices->isColumnHidden(2);
+    m_devices->setColumnHidden(2, !show);
+    m_devices->setColumnHidden(5, !show);
+    columns->setText(show ? QStringLiteral("隐藏串号与步骤列")
+                          : QStringLiteral("显示串号与步骤列"));
+  });
+  connect(m_devices, &QTreeWidget::itemChanged, this, [this](QTreeWidgetItem *, int column) {
+    if (column == 0 || column == 2) updateDeviceDetails();
   });
   m_concurrency = AuiSpinBox::create(devices);
   m_concurrency->setRange(1, 64);
@@ -192,13 +251,16 @@ VisualWorkspace::VisualWorkspace(QWidget *parent) : QWidget(parent), m_client(th
   tools->addWidget(m_mode);
   connect(m_mode, &QComboBox::activated, this, [this](int mode) {
     if (locked() || ((mode == 2 || mode == 3) && !canEditFrame())) {
-      m_mode->setCurrentIndex(0);
-      m_canvas->setMode(DeviceCanvas::Mode::kView);
+      setViewMode();
       emit message(QStringLiteral("请获取当前用例的新画面，或明确使用当前证据取图"));
       return;
     }
     m_canvas->setMode(static_cast<DeviceCanvas::Mode>(mode));
-    m_frozen = mode == 3;
+    m_frozen = mode == 2 || mode == 3;
+    if (m_frozen && m_frameOrigin == FrameOrigin::Live)
+      m_frameDetails->setText(QStringLiteral("冻结画面 · %1 · %2")
+                                  .arg(QFileInfo(m_case).fileName(),
+                                       m_frameSource["adb"].toObject()["serial"].toString()));
     updateRefreshInterval();
     if (mode == 1) m_client.request("capture");
     refreshState();
@@ -210,8 +272,7 @@ VisualWorkspace::VisualWorkspace(QWidget *parent) : QWidget(parent), m_client(th
     if (locked() || m_canvas->interacting()) return;
     m_frozen = false;
     m_convertingTarget = false;
-    m_mode->setCurrentIndex(0);
-    m_canvas->setMode(DeviceCanvas::Mode::kView);
+    setViewMode();
     updateRefreshInterval();
     m_client.request("capture");
   });
@@ -338,12 +399,39 @@ VisualWorkspace::VisualWorkspace(QWidget *parent) : QWidget(parent), m_client(th
           }
           operate("key", {{"code", key}});
         });
+  m_editActions << AuiToolBar::addTextAction(
+      deviceTools, this, QStringLiteral("核对设备画面"),
+      QStringLiteral("确认当前画面与所选实例对应"), [this] {
+        if (!m_client.connected() || m_frameOrigin != FrameOrigin::Live || locked()) {
+          emit message(QStringLiteral("先连接并取得当前设备画面"));
+          return;
+        }
+        const QString serial = m_client.source()["adb"].toObject()["serial"].toString();
+        if (!AuiMessageBox::confirm(this, QStringLiteral("核对设备映射"),
+                                    QStringLiteral("请确认当前画面来自实例 %1，实际串号 %2")
+                                        .arg(m_instances->currentText(), serial)))
+          return;
+        for (int i = 0; i < m_devices->topLevelItemCount(); ++i) {
+          auto *row = m_devices->topLevelItem(i);
+          if (row->data(0, Qt::UserRole).toJsonObject()["serial"] == serial) {
+            row->setData(0, Qt::UserRole + 3, serial);
+            row->setData(0, Qt::UserRole + 6, mappingIdentity(row));
+          }
+        }
+        updateDeviceDetails();
+        rememberDevices();
+      });
   m_apps = AuiComboBox::create(deviceTools);
   m_apps->setMinimumContentsLength(16);
+  connect(m_apps, &QComboBox::activated, this, [this] {
+    m_selectedApp = m_apps->currentData().toString();
+    savePreferences();
+    updateDeviceDetails();
+  });
   deviceTools->addWidget(m_apps);
   m_editActions << AuiToolBar::addTextAction(deviceTools, this, QStringLiteral("应用"),
                                              QStringLiteral("读取已安装应用列表"), [this] {
-                                               if (!locked()) m_client.request("apps");
+                                               if (!locked()) loadApplications();
                                              });
   AuiToolBar::addTextAction(
       deviceTools, this, QStringLiteral("启动游戏"), QStringLiteral("启动所选游戏"), [this] {
@@ -352,6 +440,43 @@ VisualWorkspace::VisualWorkspace(QWidget *parent) : QWidget(parent), m_client(th
         else
           emit message(QStringLiteral("选择操作设备模式并选择游戏包名"));
       });
+  auto editPackage = [this](bool perDevice) {
+    if (locked()) return;
+    auto *row = m_devices->currentItem();
+    if (perDevice && !row) {
+      emit message(QStringLiteral("请先选择设备行"));
+      return;
+    }
+    const QString current =
+        perDevice ? row->data(0, Qt::UserRole + 5).toString() : m_defaultPackage;
+    bool accepted = false;
+    const QString value =
+        AuiInputDialog::getText(
+            this, perDevice ? QStringLiteral("设备应用覆盖") : QStringLiteral("批量默认应用"),
+            QStringLiteral("填写 Android 包名；留空表示继承或不指定，例如 com.example.game"),
+            current, true, &accepted)
+            .trimmed();
+    if (!accepted) return;
+    static const QRegularExpression packageName(
+        "^[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z][A-Za-z0-9_]*)+$");
+    if (!value.isEmpty() && !packageName.match(value).hasMatch()) {
+      emit message(QStringLiteral("包名格式无效，请按应用实际包名填写"));
+      return;
+    }
+    if (perDevice)
+      row->setData(0, Qt::UserRole + 5, value);
+    else
+      m_defaultPackage = value;
+    rememberDevices();
+    savePreferences();
+    updateDeviceDetails();
+  };
+  m_editActions << AuiToolBar::addTextAction(deviceTools, this, QStringLiteral("批量默认应用"),
+                                             QStringLiteral("不连接预览也可设置批量自动重启的应用"),
+                                             [editPackage] { editPackage(false); });
+  m_editActions << AuiToolBar::addTextAction(deviceTools, this, QStringLiteral("设备应用"),
+                                             QStringLiteral("设置所选设备的应用包名覆盖"),
+                                             [editPackage] { editPackage(true); });
   m_editActions << AuiToolBar::addTextAction(
       deviceTools, this, QStringLiteral("加启动"), QStringLiteral("添加启动游戏步骤"), [this] {
         if (!m_apps->currentData().toString().isEmpty())
@@ -374,6 +499,8 @@ VisualWorkspace::VisualWorkspace(QWidget *parent) : QWidget(parent), m_client(th
       });
   m_canvas = new DeviceCanvas(screen);
   m_canvas->setObjectName("visualDeviceCanvas");
+  m_frameDetails = new QLabel(QStringLiteral("暂无画面"), screen);
+  screenLayout->addWidget(m_frameDetails);
   screenLayout->addWidget(m_canvas, 1);
   m_canvas->onAction = [this](const QString &type, const QJsonObject &args) {
     operate(type, args);
@@ -384,6 +511,12 @@ VisualWorkspace::VisualWorkspace(QWidget *parent) : QWidget(parent), m_client(th
   };
   m_flow = new FlowEditor(center);
   connect(m_flow, &FlowEditor::message, this, &VisualWorkspace::message);
+  connect(m_flow, &FlowEditor::caseReloaded, this, [this](const QString &directory) {
+    if (directory == m_case) {
+      configurationWritten(QString());
+      emit caseContextAccepted(directory);
+    }
+  });
   connect(m_flow, &FlowEditor::recordedTargetRequested, this, [this](const QString &path) {
     if (locked() || m_client.busy()) {
       emit message(QStringLiteral("请等待设备命令完成"));
@@ -402,6 +535,7 @@ VisualWorkspace::VisualWorkspace(QWidget *parent) : QWidget(parent), m_client(th
     m_frozen = true;
     m_convertingTarget = true;
     m_displayedFrame.clear();
+    m_frameDetails->setText(QStringLiteral("录制截图 · ") + m_case);
     m_frameOrigin = FrameOrigin::Recorded;
     m_frameCase = m_case;
     m_image = image;
@@ -450,7 +584,15 @@ VisualWorkspace::VisualWorkspace(QWidget *parent) : QWidget(parent), m_client(th
   m_profile = AuiComboBox::create(runTools);
   runTools->addWidget(m_profile);
   connect(m_profile, &QComboBox::activated, this, [this] {
-    if (selectProfile && selectProfile(m_profile->currentText())) m_flow->refreshAssets();
+    if (selectProfile && selectProfile(m_profile->currentText()))
+      m_flow->refreshAssets();
+    else {
+      QJsonObject config;
+      QString error;
+      readJsonObject(QDir(m_case).filePath("case.json"), 4 * 1024 * 1024, &config, &error);
+      const QSignalBlocker blocker(m_profile);
+      m_profile->setCurrentText(config["profile"].toString());
+    }
   });
   m_rate = AuiComboBox::create(runTools);
   m_rate->addItem(QStringLiteral("1 FPS"), 1000);
@@ -460,8 +602,10 @@ VisualWorkspace::VisualWorkspace(QWidget *parent) : QWidget(parent), m_client(th
   runTools->addWidget(m_rate);
   connect(m_rate, &QComboBox::activated, this, [this] { updateRefreshInterval(); });
   AuiToolBar::addTextAction(runTools, this, QStringLiteral("恢复预览"),
-                            QStringLiteral("连接刚才的设备，仅恢复查看模式"),
-                            [this] { restorePreview(); });
+                            QStringLiteral("连接刚才的设备，仅恢复查看模式"), [this] {
+                              m_preparationReason.clear();
+                              restorePreview();
+                            });
   m_restorePreview = new QCheckBox(QStringLiteral("结束后恢复预览"), runTools);
   m_restorePreview->setChecked(
       QSettings("AutoCode", "GameTest").value("gamedev/restorePreview", true).toBool());
@@ -495,6 +639,32 @@ VisualWorkspace::VisualWorkspace(QWidget *parent) : QWidget(parent), m_client(th
   runTools->addWidget(m_attempts);
   connect(m_attempts, &QComboBox::activated, this,
           [this](int index) { emit attemptSelected(m_attempts->itemData(index).toString()); });
+  m_followAttempts = new QCheckBox(QStringLiteral("跟随该设备最新尝试"), runTools);
+  m_followAttempts->setChecked(true);
+  runTools->addWidget(m_followAttempts);
+  connect(m_followAttempts, &QCheckBox::toggled, this, [this](bool value) {
+    if (value && !m_runTarget.isEmpty()) emit targetSelected(m_runTarget);
+  });
+  auto *followStep = new QCheckBox(QStringLiteral("跟随执行步骤"), runTools);
+  followStep->setChecked(true);
+  runTools->addWidget(followStep);
+  connect(followStep, &QCheckBox::toggled, this,
+          [this](bool value) { m_flow->setFollowExecution(value); });
+  auto *advanced = new QCheckBox(QStringLiteral("高级设置"), runTools);
+  runTools->addWidget(advanced);
+  const QList<QWidget *> advancedWidgets{m_execution, m_autoRestart, m_restartAttempts,
+                                         m_healthTimeout};
+  QList<QAction *> advancedActions;
+  for (auto *bar : findChildren<QToolBar *>())
+    for (auto *action : bar->actions())
+      if (auto *widgetAction = qobject_cast<QWidgetAction *>(action))
+        if (advancedWidgets.contains(widgetAction->defaultWidget())) advancedActions << action;
+  for (auto *action : advancedActions) action->setVisible(false);
+  m_execution->hide();
+  connect(advanced, &QCheckBox::toggled, this, [this, advancedActions](bool value) {
+    m_execution->setVisible(value);
+    for (auto *action : advancedActions) action->setVisible(value);
+  });
   m_variablesView = AuiTree::createListTree();
   m_variablesView->setHeaderLabels({QStringLiteral("调试变量"), QStringLiteral("实际值")});
   m_variablesView->setMaximumHeight(130);
@@ -505,6 +675,28 @@ VisualWorkspace::VisualWorkspace(QWidget *parent) : QWidget(parent), m_client(th
   m_status->setTextFormat(Qt::RichText);
   m_statusText = QStringLiteral("首次使用：发现雷电 → 选择实例与实际串号 → 连接 → 新建可视化用例");
   layout->addWidget(m_status);
+  m_preparationTimer.setInterval(100);
+  connect(&m_preparationTimer, &QTimer::timeout, this, [this] {
+    if (!preparing() || !m_progress) {
+      m_preparationTimer.stop();
+      return;
+    }
+    const int phase = m_progress->stage.load();
+    const QString stage = phase == 0 ? QStringLiteral("目标预检与流程校验")
+                                     : (phase == 1 ? QStringLiteral("发现并校验输入")
+                                                   : (phase == 3 ? QStringLiteral("复核已确认输入")
+                                                                 : QStringLiteral("复制运行包")));
+    if (m_progress->stage.load() == 0) {
+      setStatusText(QStringLiteral("准备中：%1 · 已等待 %2 秒")
+                        .arg(stage)
+                        .arg(m_preparationClock.elapsed() / 1000));
+      return;
+    }
+    setStatusText(QStringLiteral("准备中：%1 · %2 文件 · %3 MiB")
+                      .arg(stage)
+                      .arg(m_progress->files.load())
+                      .arg(m_progress->bytes.load() / 1048576.0, 0, 'f', 1));
+  });
   m_metricsTimer.setInterval(500);
   connect(&m_metricsTimer, &QTimer::timeout, this, &VisualWorkspace::updateMetricsText);
   m_metricsTimer.start();
@@ -551,6 +743,11 @@ VisualWorkspace::VisualWorkspace(QWidget *parent) : QWidget(parent), m_client(th
     }
     m_lastSampledAt = frame["sampledAt"].toInteger();
     m_lastFrameAgeMs = m_lastSampledAt > 0 ? now - m_lastSampledAt : -1;
+    m_frameDetails->setText(QStringLiteral("实时画面 · %1 · %2 · %3")
+                                .arg(QFileInfo(m_case).fileName(),
+                                     m_client.source()["adb"].toObject()["serial"].toString(),
+                                     QDateTime::fromMSecsSinceEpoch(frame["sampledAt"].toInteger())
+                                         .toString("HH:mm:ss")));
     m_frameOrigin = FrameOrigin::Live;
     m_convertingTarget = false;
     m_frameCase = m_case;
@@ -589,6 +786,10 @@ VisualWorkspace::VisualWorkspace(QWidget *parent) : QWidget(parent), m_client(th
           emit message(QStringLiteral("试匹配完成，候选数 %1；切换查看模式恢复刷新")
                            .arg(observation["items"].toArray().size()));
         } else if (action == "apps") {
+          const QString previous =
+              m_appSerial == m_client.source()["adb"].toObject()["serial"].toString()
+                  ? m_selectedApp
+                  : QString();
           m_apps->clear();
           for (const auto &name : result["apps"].toArray()) {
             const QString package = name.toString();
@@ -596,20 +797,37 @@ VisualWorkspace::VisualWorkspace(QWidget *parent) : QWidget(parent), m_client(th
                 QSettings("AutoCode", "GameTest").value("gamedev/appNames/" + package).toString();
             m_apps->addItem(label.isEmpty() ? package : label + " (" + package + ")", package);
           }
+          m_apps->setCurrentIndex(m_apps->findData(previous));
+          updateDeviceDetails();
         } else if (action == "connect" && m_client.connected()) {
+          m_selectedApp =
+              QSettings("AutoCode", "GameTest")
+                  .value("gamedev/application/" +
+                         QString::fromLatin1(
+                             QCryptographicHash::hash(
+                                 (m_case + "|" +
+                                  m_client.source()["adb"].toObject()["serial"].toString())
+                                     .toUtf8(),
+                                 QCryptographicHash::Sha256)
+                                 .toHex()))
+                  .toString();
+          m_appSerial = m_client.source()["adb"].toObject()["serial"].toString();
+          m_apps->clear();
           m_deviceOffline = false;
           m_offlineNotice = false;
           m_refresh.start();
-          m_statusText = QStringLiteral("设备已连接");
+          m_statusText =
+              (m_preparationReason.isEmpty() ? QString()
+                                             : m_preparationReason + QStringLiteral("；")) +
+              QStringLiteral("设备已连接");
           m_flow->refreshAssets();
           m_client.request("apps");
         } else if (!m_recordAction.isEmpty() && m_recordAction == action)
           recordCompleted(action, args);
         if (result.contains("previewError")) {
           m_displayedFrame.clear();
+          setViewMode();
           m_frozen = true;
-          m_mode->setCurrentIndex(0);
-          m_canvas->setMode(DeviceCanvas::Mode::kView);
           setStatusText(QStringLiteral("动作已执行，截图更新失败；请刷新画面，勿重复操作"));
           emit message(result["previewError"].toString());
         }
@@ -638,9 +856,8 @@ VisualWorkspace::VisualWorkspace(QWidget *parent) : QWidget(parent), m_client(th
     if (failure["category"] == "frame" || failure["actionState"] == "unknown") {
       m_structuredFailurePending = true;
       m_displayedFrame.clear();
+      setViewMode();
       m_frozen = true;
-      m_mode->setCurrentIndex(0);
-      m_canvas->setMode(DeviceCanvas::Mode::kView);
       setStatusText(failure["actionState"] == "unknown"
                         ? QStringLiteral("动作结果未知，请核对并刷新")
                         : QStringLiteral("画面已失效，请刷新截图"));
@@ -668,8 +885,7 @@ VisualWorkspace::VisualWorkspace(QWidget *parent) : QWidget(parent), m_client(th
     const bool offline = m_deviceOffline;
     m_deviceOffline = false;
     m_refresh.stop();
-    m_mode->setCurrentIndex(0);
-    m_canvas->setMode(DeviceCanvas::Mode::kView);
+    setViewMode();
     m_record->setChecked(false);
     m_frameStamps.clear();
     m_lastSampledAt = 0;
@@ -755,10 +971,13 @@ VisualWorkspace::VisualWorkspace(QWidget *parent) : QWidget(parent), m_client(th
     } else
       applyDiscovery(result);
   });
+  loadPreferences();
   refreshState();
 }
 VisualWorkspace::~VisualWorkspace() {
-  if (m_copyCancelled) m_copyCancelled->store(true);
+  if (m_appQueryCancelled) m_appQueryCancelled->store(true);
+  m_preparation.cancel();
+  savePreferences();
   rememberDevices();
   m_afterStop = {};
   m_refresh.stop();
@@ -769,14 +988,21 @@ VisualWorkspace::~VisualWorkspace() {
     m_discovery.waitForFinished(1000);
   }
 }
+/// @brief 录制动作必须先完成；只有本次会话正常释放后，才允许宿主取得设备。
 void VisualWorkspace::handoff(std::function<void()> callback) {
-  if (!preparing()) beginPreparation();
+  if (!m_recordAction.isEmpty()) {
+    emit message(QStringLiteral("请等待当前录制动作完成后再运行"));
+    return;
+  }
+  const auto ticket = preparing() ? m_preparation.ticket() : beginPreparation();
   if (!m_client.active()) {
-    callback();
+    if (preparationCurrent(ticket)) callback();
     return;
   }
   m_refresh.stop();
-  m_afterStop = std::move(callback);
+  m_afterStop = [this, ticket, callback = std::move(callback)] {
+    if (preparationCurrent(ticket)) callback();
+  };
   m_client.stop();
 }
 void VisualWorkspace::scan() {
@@ -794,12 +1020,16 @@ void VisualWorkspace::scan() {
       {"--devices", m_install->currentText().isEmpty() ? "auto" : m_install->currentText()});
   m_scanDeadline.start(20000);
 }
+/// @brief 发现结果替换列表前保存选择，回填后按稳定实例身份恢复。
 void VisualWorkspace::applyDiscovery(const QJsonObject &result) {
   if (locked() || m_client.active()) return;
+  const auto previous = m_instances->currentData().toJsonObject();
+  const QString previousInstallation = m_discovered["installation"].toString();
   rememberDevices();
   m_discovered = result;
   m_instances->clear();
   m_serial->clear();
+  m_serial->addItem(QStringLiteral("未绑定串号"), "");
   m_devices->clear();
   QSettings().setValue("gamedev/ldplayerRoot", result["installation"].toString());
   for (const auto &value : result["devices"].toArray()) {
@@ -822,8 +1052,15 @@ void VisualWorkspace::applyDiscovery(const QJsonObject &result) {
     row->setFlags(row->flags() | Qt::ItemIsUserCheckable);
     row->setCheckState(0, Qt::Unchecked);
   }
+  if (!previous.isEmpty() && previousInstallation == result["installation"].toString()) {
+    int restored = -1;
+    for (int i = 0; i < m_instances->count(); ++i)
+      if (m_instances->itemData(i).toJsonObject()["index"] == previous["index"]) restored = i;
+    m_instances->setCurrentIndex(restored);
+  }
   selectInstance();
   openCase(m_case);
+  updateDeviceDetails();
   m_statusText = (m_offlineNotice ? QStringLiteral("设备已离线，请重新连接。") : QString()) +
                  QStringLiteral("已发现 %1 个实例；关联串号为空时，请选择实际设备并核对首帧")
                      .arg(m_instances->count());
@@ -832,26 +1069,174 @@ void VisualWorkspace::applyDiscovery(const QJsonObject &result) {
 void VisualWorkspace::selectInstance() {
   const QString serial = m_instances->currentData().toJsonObject()["serial"].toString();
   m_serial->setCurrentIndex(m_serial->findData(serial));
+  if (m_instances->currentIndex() >= 0) {
+    m_syncingSelection = true;
+    m_devices->setCurrentItem(m_devices->topLevelItem(m_instances->currentIndex()));
+    m_syncingSelection = false;
+  }
+  updateDeviceDetails();
   refreshState();
 }
 QJsonObject VisualWorkspace::selectedSource() const {
   const auto item = m_instances->currentData().toJsonObject();
   if (m_serial->currentData().toString().isEmpty() || !item["running"].toBool()) return {};
-  const QString identity = m_discovered["installation"].toString().toLower() + ':' +
-                           QString::number(item["index"].toInt());
-  return {
-      {"type", "adb"},
-      {"resourceId",
-       "ld-" +
-           QString::fromLatin1(
-               QCryptographicHash::hash(identity.toUtf8(), QCryptographicHash::Sha256).toHex())},
-      {"adb",
-       QJsonObject{{"path", m_discovered["adb"]}, {"serial", m_serial->currentData().toString()}}}};
+  return {{"type", "adb"},
+          {"adb", QJsonObject{{"path", m_discovered["adb"]},
+                              {"serial", m_serial->currentData().toString()}}}};
+}
+bool VisualWorkspace::validateDeviceMap(QString *error) const {
+  QMap<QString, QString> serials;
+  for (int i = 0; i < m_devices->topLevelItemCount(); ++i) {
+    auto *row = m_devices->topLevelItem(i);
+    const QString serial = row->data(0, Qt::UserRole).toJsonObject()["serial"].toString().trimmed();
+    if (serial.isEmpty()) continue;
+    if (serials.contains(serial)) {
+      if (error)
+        *error = QStringLiteral("串号 %1 同时绑定 %2 和 %3，请先修正映射")
+                     .arg(serial, serials[serial], row->text(0));
+      return false;
+    }
+    serials[serial] = row->text(0);
+  }
+  return true;
+}
+QJsonObject VisualWorkspace::currentTarget() const {
+  auto target = m_client.source();
+  target["id"] = "current";
+  const QString serial = target["adb"].toObject()["serial"].toString();
+  for (int i = 0; i < m_devices->topLevelItemCount(); ++i) {
+    auto *row = m_devices->topLevelItem(i);
+    if (row->data(0, Qt::UserRole).toJsonObject()["serial"] != serial) continue;
+    target["params"] = row->data(0, Qt::UserRole + 1).toJsonObject();
+    target["androidPackage"] = row->data(0, Qt::UserRole + 5).toString();
+    if (auto *combo = qobject_cast<QComboBox *>(m_devices->itemWidget(row, 3)))
+      if (!combo->currentData().toString().isEmpty())
+        target["profile"] = combo->currentData().toString();
+    break;
+  }
+  return target;
+}
+/// @brief 核对标记绑定安装、实例进程和串号，实例重启后重新确认人工映射。
+QString VisualWorkspace::mappingIdentity(QTreeWidgetItem *row) const {
+  const auto instance = row->data(0, Qt::UserRole).toJsonObject();
+  const QJsonObject identity{{"installation", m_discovered["installation"]},
+                             {"index", instance["index"]},
+                             {"pid", instance["pid"]},
+                             {"serial", instance["serial"]}};
+  return QString::fromLatin1(
+      QCryptographicHash::hash(QJsonDocument(identity).toJson(QJsonDocument::Compact),
+                               QCryptographicHash::Sha256)
+          .toHex());
+}
+/// @brief 统一生成行提示与覆盖摘要，避免把其他预览设备的应用当成本行设置。
+void VisualWorkspace::updateDeviceDetails() {
+  if (!m_deviceDetails || m_syncingSelection) return;
+  m_syncingSelection = true;
+  const QSignalBlocker blocker(m_devices);
+  int checked = 0;
+  for (int i = 0; i < m_devices->topLevelItemCount(); ++i) {
+    auto *row = m_devices->topLevelItem(i);
+    const auto instance = row->data(0, Qt::UserRole).toJsonObject();
+    const QString serial = instance["serial"].toString();
+    checked += row->checkState(0) == Qt::Checked;
+    auto *profile = qobject_cast<QComboBox *>(m_devices->itemWidget(row, 3));
+    row->setToolTip(
+        0, QStringLiteral("%1\nADB: %2\n方案: %3\n参数覆盖: %4\n%5")
+               .arg(row->text(0), serial,
+                    profile ? profile->currentText() : QStringLiteral("用例默认"))
+               .arg(row->data(0, Qt::UserRole + 1).toJsonObject().size())
+               .arg(row->data(0, Qt::UserRole + 3).toString() == serial && !serial.isEmpty() &&
+                            row->data(0, Qt::UserRole + 6).toString() == mappingIdentity(row)
+                        ? QStringLiteral("画面已由用户核对")
+                        : (instance["mapping"] == "manual" ? QStringLiteral("手工映射待核对")
+                                                           : QStringLiteral("自动发现串号"))));
+  }
+  m_scope->setItemText(1, QStringLiteral("运行勾选设备（%1）").arg(checked));
+  auto *row = m_devices->currentItem();
+  m_deviceDetails->setText(
+      row ? row->toolTip(0) + QStringLiteral("\n设备应用覆盖: ") +
+                (row->data(0, Qt::UserRole + 5).toString().isEmpty()
+                     ? QStringLiteral("继承")
+                     : row->data(0, Qt::UserRole + 5).toString()) +
+                QStringLiteral("\n批量默认应用: ") +
+                (m_defaultPackage.isEmpty() ? QStringLiteral("未设置") : m_defaultPackage)
+          : QStringLiteral("请选择设备行查看串号、方案和参数"));
+  m_deviceParameters->setEnabled(!locked() && row);
+  m_syncingSelection = false;
+}
+void VisualWorkspace::setViewMode() {
+  m_mode->setCurrentIndex(0);
+  m_canvas->setMode(DeviceCanvas::Mode::kView);
+  m_frozen = false;
+  updateRefreshInterval();
+}
+/// @brief 全局保存预览习惯；运行配置按用例覆盖，应用按用例和实际串号隔离。
+void VisualWorkspace::savePreferences() {
+  QSettings state("AutoCode", "GameTest");
+  const QJsonObject options{{"concurrency", m_concurrency->value()},
+                            {"repeat", m_repeat->value()},
+                            {"execution", m_execution->currentData().toString()},
+                            {"restart", m_restartAttempts->value()},
+                            {"timeout", m_healthTimeout->value()},
+                            {"rate", m_rate->currentData().toInt()}};
+  state.setValue("gamedev/visualOptions", QJsonDocument(options).toJson());
+  if (m_case.isEmpty()) return;
+  const auto caseKey =
+      QString::fromLatin1(QCryptographicHash::hash(QDir::cleanPath(m_case).toCaseFolded().toUtf8(),
+                                                   QCryptographicHash::Sha256)
+                              .toHex());
+  auto localOptions = options;
+  localOptions["application"] = m_defaultPackage;
+  state.setValue("gamedev/caseOptions/" + caseKey, QJsonDocument(localOptions).toJson());
+  if (!m_client.connected() ||
+      m_appSerial != m_client.source()["adb"].toObject()["serial"].toString())
+    return;
+  state.setValue(
+      "gamedev/application/" +
+          QString::fromLatin1(
+              QCryptographicHash::hash(
+                  (m_case + "|" + m_client.source()["adb"].toObject()["serial"].toString())
+                      .toUtf8(),
+                  QCryptographicHash::Sha256)
+                  .toHex()),
+      m_apps->currentData().toString());
+}
+/// @brief 缺失项继承全局默认，并对恢复值执行控件范围校验；输入授权不持久化。
+void VisualWorkspace::loadPreferences() {
+  QSettings state("AutoCode", "GameTest");
+  auto options =
+      QJsonDocument::fromJson(state.value("gamedev/visualOptions").toByteArray()).object();
+  options.remove("application");
+  if (!m_case.isEmpty()) {
+    const auto caseKey = QString::fromLatin1(
+        QCryptographicHash::hash(QDir::cleanPath(m_case).toCaseFolded().toUtf8(),
+                                 QCryptographicHash::Sha256)
+            .toHex());
+    const auto local =
+        QJsonDocument::fromJson(state.value("gamedev/caseOptions/" + caseKey).toByteArray())
+            .object();
+    for (auto it = local.begin(); it != local.end(); ++it) options[it.key()] = it.value();
+  }
+  m_defaultPackage = options["application"].toString();
+  m_concurrency->setValue(qBound(1, options.value("concurrency").toInt(4), 64));
+  m_repeat->setValue(qBound(1, options.value("repeat").toInt(1), 1000));
+  m_restartAttempts->setValue(qBound(0, options.value("restart").toInt(1), 5));
+  m_healthTimeout->setValue(qBound(1000, options.value("timeout").toInt(15000), 60000));
+  const int execution = m_execution->findData(options["execution"].toString());
+  if (execution >= 0) m_execution->setCurrentIndex(execution);
+  const int rate = m_rate->findData(options.value("rate").toInt(1000));
+  if (rate >= 0) m_rate->setCurrentIndex(rate);
+  updateRefreshInterval();
 }
 void VisualWorkspace::connectSelected() {
   if (locked()) return;
   if (m_client.active()) {
     emit message(QStringLiteral("请先断开当前设备会话"));
+    return;
+  }
+  QString mappingError;
+  if (!validateDeviceMap(&mappingError)) {
+    emit message(mappingError);
     return;
   }
   const auto source = selectedSource();
@@ -867,6 +1252,7 @@ void VisualWorkspace::connectSelected() {
   clearFrame();
   m_deviceOffline = false;
   m_offlineNotice = false;
+  m_preparationReason.clear();
   setStatusText(QStringLiteral("正在连接设备，冷启动预算最多 75 秒…"));
   m_client.connectDevice(m_runner, source);
 }
@@ -935,6 +1321,7 @@ void VisualWorkspace::recordCompleted(const QString &action, const QJsonObject &
 }
 void VisualWorkspace::refreshState() {
   const bool connected = m_client.connected();
+  m_scope->setEnabled(!locked());
   m_install->setEnabled(!m_client.active() && !locked());
   m_instances->setEnabled(!m_client.active() && !locked());
   m_serial->setEnabled(!m_client.active() && !locked());
@@ -952,9 +1339,11 @@ void VisualWorkspace::refreshState() {
   m_concurrency->setEnabled(!locked());
   m_execution->setEnabled(!locked());
   m_autoRestart->setEnabled(!locked());
-  m_apps->setEnabled(!locked());
+  m_apps->setEnabled(!locked() && m_client.connected() &&
+                     m_appSerial == m_client.source()["adb"].toObject()["serial"].toString());
   m_restartAttempts->setEnabled(!locked());
   m_healthTimeout->setEnabled(!locked());
+  m_attempts->setEnabled(m_recordAction.isEmpty());
   m_record->setEnabled(!locked() && connected && !m_flow->directory().isEmpty());
   for (auto *action : m_editActions) action->setEnabled(!locked());
   for (auto *action : m_frameActions) action->setEnabled(canEditFrame());
@@ -965,8 +1354,9 @@ void VisualWorkspace::refreshState() {
     row->setFlags(locked() ? flags & ~Qt::ItemIsUserCheckable : flags | Qt::ItemIsUserCheckable);
     if (auto *widget = m_devices->itemWidget(row, 3)) widget->setEnabled(!locked());
   }
+  m_deviceParameters->setEnabled(!locked() && m_devices->currentItem());
   m_connectButton->setEnabled(!locked() && !m_client.active() && !selectedSource().isEmpty());
-  m_stopAction->setEnabled(locked() && m_phase != RunPhase::Stopping);
+  m_stopAction->setEnabled(m_offlineBusy || (locked() && m_phase != RunPhase::Stopping));
   m_continueAction->setEnabled(m_phase == RunPhase::Paused);
   m_nextAction->setEnabled(m_phase == RunPhase::Paused);
   if (!connected) m_refresh.stop();
@@ -1050,6 +1440,11 @@ bool VisualWorkspace::openCase(const QString &path) {
   const bool changed = m_case != path;
   if (m_flow->loadCase(path) == FlowEditor::OpenResult::Failed) return false;
   if (changed) {
+    savePreferences();
+    for (int i = 0; i < m_devices->topLevelItemCount(); ++i) {
+      m_devices->topLevelItem(i)->setText(4, {});
+      m_devices->topLevelItem(i)->setText(5, {});
+    }
     m_parameters = {};
     clearRestoreReservation();
     m_confirmedFingerprint.clear();
@@ -1061,6 +1456,21 @@ bool VisualWorkspace::openCase(const QString &path) {
     m_minFrameSequence = m_client.requestSequence() + 1;
   }
   m_case = path;
+  if (changed) {
+    m_preparationReason.clear();
+    loadPreferences();
+  }
+  m_selectedApp =
+      QSettings("AutoCode", "GameTest")
+          .value("gamedev/application/" +
+                 QString::fromLatin1(
+                     QCryptographicHash::hash(
+                         (m_case + "|" + m_client.source()["adb"].toObject()["serial"].toString())
+                             .toUtf8(),
+                         QCryptographicHash::Sha256)
+                         .toHex()))
+          .toString();
+  m_apps->setCurrentIndex(m_apps->findData(m_selectedApp));
   if (path.isEmpty()) {
     m_profile->clear();
     for (int i = 0; i < m_devices->topLevelItemCount(); ++i) {
@@ -1097,17 +1507,28 @@ bool VisualWorkspace::openCase(const QString &path) {
         DeviceWorkspaceSettings::load(row->data(0, Qt::UserRole + 2).toString(), path);
     combo->setCurrentIndex(qMax(0, combo->findData(saved["profile"].toString())));
     row->setData(0, Qt::UserRole + 1, saved["params"].toObject());
+    row->setData(0, Qt::UserRole + 3, saved["verifiedSerial"].toString());
+    row->setData(0, Qt::UserRole + 5, saved["application"].toString());
+    row->setData(0, Qt::UserRole + 6, saved["verifiedIdentity"].toString());
     row->setCheckState(0, saved["checked"].toBool() ? Qt::Checked : Qt::Unchecked);
     const QString serial = saved["serial"].toString();
-    if (row->data(0, Qt::UserRole).toJsonObject()["serial"].toString().isEmpty() &&
-        m_serial->findData(serial) >= 0) {
+    if ((saved["manual"].toBool() ||
+         row->data(0, Qt::UserRole).toJsonObject()["serial"].toString().isEmpty()) &&
+        !serial.isEmpty() && m_serial->findData(serial) >= 0) {
       auto instance = row->data(0, Qt::UserRole).toJsonObject();
+      if (!instance["serial"].toString().isEmpty() && instance["serial"] != serial)
+        row->setData(0, Qt::UserRole + 3, QString());
       instance["serial"] = serial;
+      instance["mapping"] = "manual";
       row->setData(0, Qt::UserRole, instance);
       row->setText(2, serial);
       m_instances->setItemData(index, instance);
     }
     m_devices->setItemWidget(row, 3, combo);
+    AuiComboBox::connectValueCommitted(combo, this, [this] {
+      updateDeviceDetails();
+      rememberDevices();
+    });
   }
   selectInstance();
   if (changed) {
@@ -1129,43 +1550,78 @@ void VisualWorkspace::rememberDevices() {
     if (id.isEmpty()) continue;
     auto *combo = qobject_cast<QComboBox *>(m_devices->itemWidget(row, 3));
     if (!combo) continue;
-    DeviceWorkspaceSettings::save(id, m_case,
-                                  {{"serial", row->data(0, Qt::UserRole).toJsonObject()["serial"]},
-                                   {"params", row->data(0, Qt::UserRole + 1).toJsonObject()},
-                                   {"profile", combo->currentData().toString()},
-                                   {"checked", row->checkState(0) == Qt::Checked}});
+    DeviceWorkspaceSettings::save(
+        id, m_case,
+        {{"serial", row->data(0, Qt::UserRole).toJsonObject()["serial"]},
+         {"params", row->data(0, Qt::UserRole + 1).toJsonObject()},
+         {"profile", combo->currentData().toString()},
+         {"checked", row->checkState(0) == Qt::Checked},
+         {"verifiedSerial", row->data(0, Qt::UserRole + 3).toString()},
+         {"verifiedIdentity", row->data(0, Qt::UserRole + 6).toString()},
+         {"manual", row->data(0, Qt::UserRole).toJsonObject()["mapping"] == "manual"},
+         {"application", row->data(0, Qt::UserRole + 5).toString()}});
   }
+}
+void VisualWorkspace::configurationWritten(const QString &path) {
+  // 其他文件的本机保存不能重载或接纳当前用例的配置版本。
+  const QString root = QFileInfo(m_case).absoluteFilePath();
+  const QString written = path.isEmpty() ? QString() : QFileInfo(path).absoluteFilePath();
+  if (!path.isEmpty() && (m_case.isEmpty() || !written.startsWith(root + '/', Qt::CaseInsensitive)))
+    return;
+  m_flow->acceptLocalWrite(path);
+  if (QFileInfo(path).fileName() == "manifest.json" ||
+      (!path.isEmpty() && path == m_flow->currentFile())) {
+    m_flow->invalidateContext();
+    if (!m_flow->reloadCase())
+      emit message(QStringLiteral("源码已写入，可视化缓冲未重载；请处理未提交内容或重新载入用例"));
+  } else
+    m_flow->refreshAssets(written == QDir(root).filePath("case.json"));
+  if (m_flow->contextCurrent()) emit caseContextAccepted(m_case);
+  QJsonObject config;
+  QString error;
+  if (!m_case.isEmpty() &&
+      readJsonObject(QDir(m_case).filePath("case.json"), 4 * 1024 * 1024, &config, &error)) {
+    const QSignalBlocker blocker(m_profile);
+    m_profile->clear();
+    m_profile->addItems(config["profiles"].toObject().keys());
+    m_profile->setCurrentText(config["profile"].toString());
+    for (int i = 0; i < m_devices->topLevelItemCount(); ++i) {
+      auto *row = m_devices->topLevelItem(i);
+      if (auto *combo = qobject_cast<QComboBox *>(m_devices->itemWidget(row, 3))) {
+        const auto selected = combo->currentData();
+        const QSignalBlocker guard(combo);
+        combo->clear();
+        combo->addItem(QStringLiteral("用例默认"), "");
+        for (const auto &name : config["profiles"].toObject().keys()) combo->addItem(name, name);
+        combo->setCurrentIndex(qMax(0, combo->findData(selected)));
+      }
+    }
+  }
+  updateDeviceDetails();
 }
 bool VisualWorkspace::resolveUnsaved() {
   if (locked()) {
-    emit message(QStringLiteral("请先停止当前准备或运行，再切换用例"));
+    emit message(QStringLiteral("请先结束准备或运行"));
     return false;
   }
-  m_flow->flushProperties();
   if (!m_recordAction.isEmpty()) {
-    emit message(QStringLiteral("请等待当前录制操作完成，再切换或关闭用例"));
+    emit message(QStringLiteral("请等待当前录制动作完成"));
     return false;
   }
-  if (!m_flow->modified()) return true;
-  const auto choice =
-      AuiMessageBox::question3(this, QStringLiteral("可视化流程有修改"),
-                               QStringLiteral("保存流程后继续，或保留恢复草稿并放弃当前修改？"),
-                               QStringLiteral("保存"), QStringLiteral("保留草稿并放弃"));
-  if (choice == AuiMessageBox::Choice::kCancel) return false;
-  if (choice == AuiMessageBox::Choice::kFirst) {
-    QString error;
-    if (!m_flow->save(&error)) {
-      emit message(error);
-      return false;
-    }
-  }
-  if (choice == AuiMessageBox::Choice::kSecond) m_flow->discardChanges();
-  return true;
+  return m_flow->resolvePendingEdits();
 }
 void VisualWorkspace::runFlow(bool debug) {
-  bool checked = false;
-  for (int i = 0; i < m_devices->topLevelItemCount(); ++i)
-    checked |= m_devices->topLevelItem(i)->checkState(0) == Qt::Checked;
+  if (m_offlineBusy) {
+    emit message(QStringLiteral("请先停止或等待离线试跑结束"));
+    return;
+  }
+  // 校验设备映射和运行范围；调试始终固定当前会话，不隐式使用批量勾选。
+  const bool checked = !debug && m_scope->currentData() == "checked";
+  QString mappingError;
+  if (!validateDeviceMap(&mappingError)) {
+    emit message(mappingError);
+    return;
+  }
   if ((!m_client.connected() || m_image.isNull()) && (debug || !checked)) {
     emit message(QStringLiteral("调试/当前设备运行需要连接；批量运行可勾选已绑定设备后直接预检"));
     return;
@@ -1176,20 +1632,12 @@ void VisualWorkspace::runFlow(bool debug) {
     return;
   }
   QString runError;
-  if (!m_flow->prepareRun(&runError)) {
-    emit message(runError);
-    return;
-  }
-  if (debug && !m_flow->resolveDebugSelection(&runError)) {
-    if (!runError.isEmpty()) emit message(runError);
-    return;
-  }
   rememberDevices();
   QJsonArray targets;
   QSet<QString> serials;
   for (int index = 0; index < m_devices->topLevelItemCount(); ++index) {
     auto *row = m_devices->topLevelItem(index);
-    if (row->checkState(0) != Qt::Checked) continue;
+    if (!checked || row->checkState(0) != Qt::Checked) continue;
     const auto instance = row->data(0, Qt::UserRole).toJsonObject();
     const QString serial = instance["serial"].toString();
     if (!instance["running"].toBool() || serial.isEmpty() || serials.contains(serial)) {
@@ -1199,52 +1647,86 @@ void VisualWorkspace::runFlow(bool debug) {
     serials.insert(serial);
     QJsonObject source{{"type", "adb"},
                        {"adb", QJsonObject{{"path", m_discovered["adb"]}, {"serial", serial}}}};
-    const QString identity = m_discovered["installation"].toString().toLower() + ':' +
-                             QString::number(instance["index"].toInt());
-    source["resourceId"] =
-        "ld-" +
-        QString::fromLatin1(
-            QCryptographicHash::hash(identity.toUtf8(), QCryptographicHash::Sha256).toHex());
     source["id"] = "ld-" + QString::number(instance["index"].toInt());
     auto *profile = qobject_cast<QComboBox *>(m_devices->itemWidget(row, 3));
     if (profile && !profile->currentData().toString().isEmpty())
       source["profile"] = profile->currentData().toString();
     source["params"] = row->data(0, Qt::UserRole + 1).toJsonObject();
+    source["androidPackage"] = row->data(0, Qt::UserRole + 5).toString();
     targets.append(source);
   }
-  if (debug && !targets.isEmpty()) {
-    emit message(QStringLiteral("步骤调试只操作当前实例，请取消批量设备勾选"));
+  if (checked && targets.isEmpty()) {
+    emit message(QStringLiteral("请勾选至少一个批量设备"));
     return;
   }
   if (targets.isEmpty()) {
-    auto source = m_client.source();
-    source["id"] = "current";
-    targets.append(source);
+    targets.append(currentTarget());
   }
   if (m_autoRestart->isChecked()) {
-    if (debug || m_apps->currentData().toString().isEmpty()) {
+    if (debug) {
       emit message(QStringLiteral("自动重启需要选择游戏；步骤调试时请先关闭自动重启"));
       return;
     }
     for (int index = 0; index < targets.size(); ++index) {
       auto target = targets[index].toObject();
-      target["androidPackage"] = m_apps->currentData().toString();
+      if (target["androidPackage"].toString().isEmpty())
+        target["androidPackage"] = checked ? m_defaultPackage : m_apps->currentData().toString();
+      if (target["androidPackage"].toString().isEmpty()) {
+        emit message(QStringLiteral("请为目标设置设备应用或批量默认应用"));
+        return;
+      }
       target["restartAttempts"] = m_restartAttempts->value();
       target["healthTimeoutMs"] = m_healthTimeout->value();
       targets[index] = target;
     }
   }
-  beginPreparation();
-  if (!confirmRun(targets, debug) || !preparing()) {
-    if (preparing()) cancelPreparation(true);
+  if (!m_autoRestart->isChecked()) {
+    for (int i = 0; i < targets.size(); ++i) {
+      auto target = targets[i].toObject();
+      target.remove("androidPackage");
+      targets[i] = target;
+    }
+  }
+  const auto ticket = beginPreparation();
+  // 后续所有等待只持有本次票据；取消后即使新任务已进入 Preparing，也不能接管它。
+  const auto current = [this, ticket] { return preparationCurrent(ticket); };
+  m_progress = std::make_shared<PreparationProgress>();
+  m_progress->stage = 0;
+  m_preparationTimer.start();
+  if (!preflightTargets(targets, ticket, &runError) || !current()) {
+    if (current()) cancelPreparation(true, runError);
     return;
   }
-  if (!m_flow->commitPreparedRun(&runError)) {
+  setStatusText(QStringLiteral("准备中：按有效方案与参数校验流程…"));
+  if (!m_flow->prepareTargets(targets, m_parameters, &runError, ticket.cancelled) || !current()) {
+    if (current()) cancelPreparation(true, runError);
+    return;
+  }
+  if (debug && !m_flow->resolveDebugSelection(&runError)) {
+    if (current())
+      cancelPreparation(true, runError.isEmpty() ? QStringLiteral("调试准备已取消") : runError);
+    return;
+  }
+  if (!current()) return;
+  // 准备阶段冻结交互上下文，后台收集实际输入，再让用户确认摘要。
+  if (!prepareInputPlan(targets, ticket) || !current()) return;
+  if (!confirmRun(targets, debug) || !current()) {
+    if (current()) cancelPreparation(true);
+    return;
+  }
+  m_progress->stage = 3;
+  m_preparationTimer.start();
+  const bool committed = m_flow->commitPreparedRun(&runError);
+  if (!current()) return;
+  if (!committed) {
     m_confirmedFingerprint.clear();
     cancelPreparation(true, QStringLiteral("运行准备失败：") + runError);
     emit message(runError);
     return;
   }
+  for (auto it = m_inputPlan->files.begin(); it != m_inputPlan->files.end(); ++it)
+    if (it.value() == m_flow->m_preparedPath)
+      m_inputPlan->hashes[it.key()] = m_inputPlan->frozenHashes.value(it.key());
   if (!m_confirmedFingerprint.isEmpty())
     m_confirmedFingerprint = confirmationFingerprint(targets, debug);
   // 临时覆盖由本次运行持有，直到进程退出/准备取消；报告与录制证据不放在此目录。
@@ -1269,87 +1751,289 @@ void VisualWorkspace::runFlow(bool debug) {
           : writeConfig("targets.json", {{"targets", targets},
                                          {"concurrency", m_concurrency->value()},
                                          {"executionMode", m_execution->currentData().toString()}});
-  m_parameterFile = m_parameters.isEmpty() ? QString() : writeConfig("params.json", m_parameters);
-  if (request.targetPath.isEmpty() || (!m_parameters.isEmpty() && m_parameterFile.isEmpty())) {
+  auto requestParameters = m_parameters;
+  if (debug) {
+    const auto extra = targets.first().toObject()["params"].toObject();
+    for (auto it = extra.begin(); it != extra.end(); ++it) requestParameters[it.key()] = it.value();
+  }
+  m_parameterFile =
+      requestParameters.isEmpty() ? QString() : writeConfig("params.json", requestParameters);
+  if (request.targetPath.isEmpty() || (!requestParameters.isEmpty() && m_parameterFile.isEmpty())) {
     cancelPreparation(true, QStringLiteral("无法生成本次运行的临时配置"));
     return;
   }
   request.parameterPath = m_parameterFile;
+  request.profile = debug ? targets.first().toObject()["profile"].toString() : QString();
   request.debug = debug;
   request.until = debug ? m_flow->debugUntil() : QString();
   request.repeat = repeatCount();
   request.allowInput = allowRunInput();
+  setRunTargets(targets);
+  if (debug) {
+    auto target = targets.first().toObject();
+    target["id"] = "";
+    setRunTargets(QJsonArray{target});
+  }
   m_refresh.stop();
   if (debug) m_debugHeartbeat.start();
+  // 复制任务独立持有目录所有权；取消只撤销当前工作区的继续执行资格。
   const auto owner = m_runTemporary;
-  const auto cancelled = m_copyCancelled = std::make_shared<std::atomic_bool>(false);
-  const auto inputs = m_flow->m_preparedDigests;
-  const QString original = m_case;
-  const QString frozen = owner->filePath("package/" + QFileInfo(original).fileName());
-  setStatusText(QStringLiteral("准备中：正在后台冻结本次运行包"));
+  const auto cancelled = ticket.cancelled;
+  const auto plan = m_inputPlan;
+  const auto progress = m_progress;
+  progress->stage = 2;
+  progress->files = 0;
+  progress->bytes = 0;
+  m_preparationTimer.start();
+  const QString frozen = owner->filePath("package/" + QFileInfo(m_case).fileName());
   auto *copy = new QFutureWatcher<QString>(this);
   connect(copy, &QFutureWatcher<QString>::finished, this,
-          [this, copy, owner, request, frozen]() mutable {
+          [this, copy, owner, request, frozen, ticket]() mutable {
             const QString error = copy->result();
             copy->deleteLater();
-            if (!preparing() || m_runTemporary != owner) return;
+            if (!preparationCurrent(ticket) || m_runTemporary != owner) return;
+            m_preparationTimer.stop();
             if (!error.isEmpty()) {
               m_confirmedFingerprint.clear();
               cancelPreparation(true, error);
               return;
             }
             request.launchDirectory = frozen;
-            m_afterStop = [this, request] {
-              if (preparing()) emit runRequested(request);
+            m_afterStop = [this, request, ticket] {
+              if (preparationCurrent(ticket)) emit runRequested(request);
             };
-            setStatusText(QStringLiteral("准备中：运行包已冻结，正在释放预览会话"));
+            setStatusText(QStringLiteral("准备中：依赖包已校验并冻结，正在释放预览"));
             m_client.stop();
           });
-  copy->setFuture(QtConcurrent::run([owner, original, frozen, inputs, cancelled] {
-    if (QDir::cleanPath(frozen).startsWith(QDir::cleanPath(original) + '/', Qt::CaseInsensitive))
-      return QStringLiteral("临时目录不能位于用例目录内");
-    if (!QDir().mkpath(frozen)) return QStringLiteral("无法创建冻结用例目录");
-    QDirIterator entries(original, QDir::AllEntries | QDir::NoDotAndDotDot,
-                         QDirIterator::Subdirectories);
-    qint64 total = 0;
-    int count = 0;
-    while (entries.hasNext()) {
-      if (cancelled->load()) return QStringLiteral("准备已取消");
-      const QString source = entries.next();
-      const QFileInfo info(source);
-      if (info.isSymLink()) return QStringLiteral("冻结用例不允许符号链接：") + source;
-      const QString relative = QDir(original).relativeFilePath(source);
-      const QString destination = QDir(frozen).filePath(relative);
-      if (info.isDir()) {
-        if (!QDir().mkpath(destination)) return QStringLiteral("无法复制用例目录");
-        continue;
-      }
-      if (++count > 10000 || (total += info.size()) > 2LL * 1024 * 1024 * 1024)
-        return QStringLiteral("运行包超过 10000 文件或 2GiB，请将历史结果移出用例目录");
-      if (!QFile::copy(source, destination)) return QStringLiteral("无法冻结文件：") + relative;
-      QFile::setPermissions(destination, QFileInfo(destination).permissions() |
-                                             QFileDevice::WriteOwner | QFileDevice::WriteUser);
+  copy->setFuture(QtConcurrent::run([owner, plan, frozen, cancelled, progress] {
+    try {
+      plan->copyTo(frozen, cancelled.get(), [progress](int files, qint64 bytes) {
+        progress->files = files;
+        progress->bytes = bytes;
+      });
+      return QString();
+    } catch (const Error &error) {
+      return error.message;
+    } catch (const std::exception &error) {
+      return QString::fromUtf8(error.what());
     }
-    // 只验证副本，不重新接纳确认之后的源文件版本；runner 后续读取副本生成自己的报告快照。
-    for (auto it = inputs.begin(); it != inputs.end(); ++it) {
-      QFile file(QDir(frozen).filePath(QDir(original).relativeFilePath(it.key())));
-      if (!file.open(QIODevice::ReadOnly) ||
-          QCryptographicHash::hash(file.readAll(), QCryptographicHash::Sha256) != it.value())
-        return QStringLiteral("冻结期间依赖发生变化，请重新确认运行");
-    }
-    return QString();
   }));
 }
-bool VisualWorkspace::validatePendingRun(QString *error) const {
-  if (!m_runTemporary) return true;
-  const QString frozen = m_runTemporary->filePath("package/" + QFileInfo(m_case).fileName());
-  for (auto it = m_flow->m_preparedDigests.begin(); it != m_flow->m_preparedDigests.end(); ++it) {
-    QFile file(QDir(frozen).filePath(QDir(m_case).relativeFilePath(it.key())));
-    if (!file.open(QIODevice::ReadOnly) ||
-        QCryptographicHash::hash(file.readAll(), QCryptographicHash::Sha256) != it.value()) {
-      if (error) *error = QStringLiteral("冻结运行包已变化，启动已取消");
+void VisualWorkspace::setRunTargets(const QJsonArray &targets) { m_executionTargets = targets; }
+/// @brief 查询参数与临时文件由任务持有，取消或旧上下文不会回填设备信息。
+QJsonObject VisualWorkspace::queryTargets(const QJsonArray &targets, bool includeApps,
+                                          std::shared_ptr<std::atomic_bool> cancelled,
+                                          QString *error) {
+  const auto owner = std::make_shared<QTemporaryDir>(QDir::tempPath() + "/game-query-XXXXXX");
+  const QString path = owner->filePath("targets.json");
+  QSaveFile file(path);
+  const auto bytes =
+      QJsonDocument(QJsonObject{{"targets", targets}, {"includeApps", includeApps}}).toJson();
+  if (!owner->isValid() || !file.open(QIODevice::WriteOnly) || file.write(bytes) != bytes.size() ||
+      !file.commit()) {
+    if (error) *error = QStringLiteral("无法保存只读设备查询");
+    return {};
+  }
+  const QString runner = m_runner;
+  const auto value = backgroundTask(
+      [owner, path, runner, cancelled, targets] {
+        try {
+          const auto info = runnerQuery(runner, {"--version", "--json"}, 5000, cancelled.get());
+          if (!info["features"].toArray().contains("targetInspect.v1"))
+            throw Error(ExitEnvironment, "query.version",
+                        QStringLiteral("runner 不支持当前只读设备检查，请选择 0.5.6 或更新版本"));
+          return QJsonObject{
+              {"ok", true},
+              {"value", runnerQuery(runner, {"--inspect-targets", path},
+                                    30000 + targets.size() * 12000, cancelled.get())["result"]}};
+        } catch (const Error &failure) {
+          return QJsonObject{{"ok", false}, {"error", failure.message}};
+        }
+      },
+      cancelled);
+  if (!value || cancelled->load()) {
+    if (error) *error = QStringLiteral("设备查询已取消");
+    return {};
+  }
+  if (!(*value)["ok"].toBool()) {
+    if (error) *error = (*value)["error"].toString();
+    return {};
+  }
+  return (*value)["value"].toObject();
+}
+bool VisualWorkspace::preflightTargets(const QJsonArray &targets, const PreparationTicket &ticket,
+                                       QString *error) {
+  const auto report = queryTargets(targets, false, ticket.cancelled, error);
+  if (report.isEmpty() || !preparationCurrent(ticket)) return false;
+  const auto rows = report["targets"].toArray();
+  if (rows.size() != targets.size()) {
+    if (error) *error = QStringLiteral("设备查询结果不完整");
+    return false;
+  }
+  for (const auto &value : rows) {
+    const auto row = value.toObject();
+    const QString serial = row["serial"].toString();
+    auto locate = [&](const QString &state) {
+      for (int i = 0; i < m_devices->topLevelItemCount(); ++i) {
+        auto *item = m_devices->topLevelItem(i);
+        if (item->data(0, Qt::UserRole).toJsonObject()["serial"] == serial) {
+          m_devices->setCurrentItem(item);
+          m_devices->scrollToItem(item);
+          item->setText(4, state);
+          item->setToolTip(4, QStringLiteral("本轮准备检查失败"));
+        }
+      }
+    };
+    if (row["state"] != "device") {
+      locate(QStringLiteral("设备不可用"));
+      const QMap<QString, QString> states{{"offline", QStringLiteral("离线")},
+                                          {"unauthorized", QStringLiteral("未授权")},
+                                          {"missing", QStringLiteral("未发现")}};
+      if (error)
+        *error = QStringLiteral("设备 %1 当前%2，请检查模拟器及 ADB 授权")
+                     .arg(serial, states.value(row["state"].toString(), row["state"].toString()));
       return false;
     }
+    if (row.contains("queryError") ||
+        (row.contains("packageInstalled") && !row["packageInstalled"].toBool())) {
+      locate(QStringLiteral("恢复应用不可用"));
+      if (error)
+        *error = QStringLiteral("设备 %1 无法确认应用 %2 已安装：%3")
+                     .arg(serial, row["androidPackage"].toString(), row["queryError"].toString());
+      return false;
+    }
+  }
+  emit message(QStringLiteral("已完成 %1 个目标的只读在线检查；采样时间 %2")
+                   .arg(rows.size())
+                   .arg(QDateTime::fromMSecsSinceEpoch(report["sampledAt"].toInteger())
+                            .toString("HH:mm:ss")));
+  return true;
+}
+void VisualWorkspace::loadApplications() {
+  if (locked()) return;
+  if (m_client.connected()) {
+    m_client.request("apps");
+    return;
+  }
+  const auto source = selectedSource();
+  if (source.isEmpty()) {
+    emit message(QStringLiteral("请先选择已启动且已绑定串号的设备"));
+    return;
+  }
+  if (m_appQueryCancelled) m_appQueryCancelled->store(true);
+  const auto cancelled = m_appQueryCancelled = std::make_shared<std::atomic_bool>(false);
+  const QString directory = m_case, serial = source["adb"].toObject()["serial"].toString();
+  setStatusText(QStringLiteral("正在只读加载所选设备应用，不占用预览会话…"));
+  QString error;
+  auto target = source;
+  target["id"] = "apps";
+  const auto report = queryTargets(QJsonArray{target}, true, cancelled, &error);
+  if (cancelled->load() || directory != m_case || locked() || selectedSource() != source) return;
+  if (report["targets"].toArray().isEmpty() || !error.isEmpty()) {
+    emit message(error);
+    return;
+  }
+  const auto result = report["targets"].toArray().first().toObject();
+  if (result["state"] != "device" || result.contains("queryError")) {
+    emit message(QStringLiteral("设备不可用或应用枚举失败：") + serial);
+    return;
+  }
+  QStringList packages;
+  for (const auto &value : result["apps"].toArray()) packages << value.toString();
+  if (packages.isEmpty()) {
+    emit message(QStringLiteral("设备未返回可用应用"));
+    return;
+  }
+  bool accepted = false;
+  const QString package = AuiInputDialog::getItem(
+      this, QStringLiteral("批量应用"),
+      QStringLiteral("为当前用例设置默认包名，来源设备：") + serial, packages, 0, &accepted, true);
+  if (accepted) {
+    m_defaultPackage = package;
+    savePreferences();
+    updateDeviceDetails();
+  }
+}
+/// @brief 收集任务只读值拷贝，进度通过原子计数回传，不跨线程访问控件。
+bool VisualWorkspace::prepareInputPlan(const QJsonArray &targets, const PreparationTicket &ticket) {
+  const auto cancelled = ticket.cancelled;
+  const auto progress = m_progress;
+  progress->files = 0;
+  progress->bytes = 0;
+  progress->stage = 1;
+  m_preparationTimer.start();
+  const QString root = m_case, models = m_modelsRoot;
+  QStringList profiles;
+  for (const auto &value : targets) profiles << value.toObject()["profile"].toString();
+  // 缺省方案按用例配置解释，不能把空串误判成不存在的 profile。
+  if (profiles.contains(QString())) {
+    QJsonObject config;
+    QString error;
+    if (readJsonObject(QDir(root).filePath("case.json"), 4 * 1024 * 1024, &config, &error))
+      for (auto &profile : profiles)
+        if (profile.isEmpty()) profile = config["profile"].toString();
+  }
+  const QMap<QString, QJsonObject> overrides{{m_flow->m_preparedPath, m_flow->m_preparedDocument}};
+  const QStringList dependencies = m_flow->m_preparedDependencies;
+  struct Result {
+    std::shared_ptr<PackageInputs> plan;
+    QString error;
+    QJsonObject diagnostic;
+  };
+  QFutureWatcher<Result> watcher;
+  QEventLoop loop;
+  connect(&watcher, &QFutureWatcher<Result>::finished, &loop, &QEventLoop::quit);
+  watcher.setFuture(
+      QtConcurrent::run([root, models, profiles, overrides, cancelled, progress, dependencies] {
+        Result result;
+        try {
+          result.plan = std::make_shared<PackageInputs>(PackageInputs::collect(
+              root, profiles, overrides, models, cancelled.get(),
+              [progress](int files, qint64 bytes) {
+                progress->files = files;
+                progress->bytes = bytes;
+              },
+              dependencies));
+        } catch (const PackageInputError &error) {
+          result.error = error.message;
+          result.diagnostic = QJsonObject{
+              {"kind", error.kind}, {"message", error.message}, {"details", error.details}};
+        } catch (const Error &error) {
+          result.error = error.message;
+        } catch (const std::exception &error) {
+          result.error = QString::fromUtf8(error.what());
+        }
+        return result;
+      }));
+  QTimer cancellation;
+  cancellation.setInterval(50);
+  connect(&cancellation, &QTimer::timeout, &loop, [&] {
+    if (cancelled->load()) loop.quit();
+  });
+  cancellation.start();
+  if (!watcher.isFinished()) loop.exec();
+  if (!watcher.isFinished() || cancelled->load()) return false;
+  const auto result = watcher.result();
+  if (!preparationCurrent(ticket)) return false;
+  if (!result.error.isEmpty()) {
+    if (!result.diagnostic.isEmpty()) m_flow->reportInputFailure(result.diagnostic);
+    cancelPreparation(true, result.error);
+    return false;
+  }
+  m_inputPlan = result.plan;
+  m_inputPlan->preparationStats = m_flow->preparedStatistics();
+  m_preparationTimer.stop();
+  return true;
+}
+bool VisualWorkspace::validatePendingRun(QString *error) const {
+  // 冻结线程已经校验所有字节；runner 在发布报告快照前独立复核输入清单。
+  if (m_runTemporary && !m_flow->contextCurrent(error)) return false;
+  if (m_runTemporary &&
+      !QFileInfo(m_runTemporary->filePath("package/" + QFileInfo(m_case).fileName() +
+                                          "/.game-inputs.json"))
+           .isFile()) {
+    if (error) *error = QStringLiteral("冻结输入清单丢失，启动已取消");
+    return false;
   }
   return true;
 }
@@ -1362,6 +2046,7 @@ void VisualWorkspace::clearRestoreReservation() {
   m_resumeCase.clear();
 }
 void VisualWorkspace::clearFrame() {
+  m_frameDetails->setText(QStringLiteral("暂无画面"));
   m_image = {};
   m_displayedFrame.clear();
   m_frameCase.clear();
@@ -1379,8 +2064,7 @@ void VisualWorkspace::clearFrame() {
   m_recordBytes = 0;
   m_lastRecorded = 0;
   m_canvas->displayFrame({});
-  m_canvas->setMode(DeviceCanvas::Mode::kView);
-  m_mode->setCurrentIndex(0);
+  setViewMode();
 }
 bool VisualWorkspace::canEditFrame() const {
   if (locked() || m_case.isEmpty() || m_image.isNull() || m_frameCase != m_case) return false;
@@ -1389,33 +2073,49 @@ bool VisualWorkspace::canEditFrame() const {
          m_frameSession == m_client.sessionId() && m_frameSource == m_client.source() &&
          !m_displayedFrame.isEmpty();
 }
-void VisualWorkspace::beginPreparation() {
+PreparationTicket VisualWorkspace::beginPreparation() {
+  const auto ticket = m_preparation.begin();
   clearRestoreReservation();
   m_resumeSource = m_client.connected() ? m_client.source() : QJsonObject();
   m_resumeCase = m_case;
   m_flow->flushProperties();
+  m_preparationClock.start();
+  m_preparationReason.clear();
   m_phase = RunPhase::Preparing;
   m_record->setChecked(false);
   m_variablesView->hide();
   m_refresh.stop();
   refreshState();
   setStatusText(QStringLiteral("准备中：确认配置后释放预览会话并检查运行环境"));
+  return ticket;
 }
+/// @brief 清理准备资源并保留终止原因；恢复存活预览不能抹掉失败信息。
 void VisualWorkspace::cancelPreparation(bool restore, const QString &reason) {
   if (!preparing()) return;
   m_afterStop = {};
   m_phase = RunPhase::Idle;
   m_debugHeartbeat.stop();
-  if (m_copyCancelled) m_copyCancelled->store(true);
+  m_preparation.cancel();
+  m_preparationTimer.stop();
+  m_inputPlan.reset();
   m_runTemporary.reset();
   m_parameterFile.clear();
   m_variablesView->hide();
   refreshState();
-  if (!reason.isEmpty()) setStatusText(reason);
+  m_preparationReason = reason;
+  if (!reason.isEmpty()) {
+    emit message(reason);
+    setStatusText(reason);
+  }
   if (m_client.connected() || (restore && m_restorePreview->isChecked()))
     restorePreview();
   else
     clearRestoreReservation();
+}
+void VisualWorkspace::setOfflineBusy(bool value) {
+  m_offlineBusy = value;
+  m_stopAction->setText(value ? QStringLiteral("停止离线试跑") : QStringLiteral("停止运行"));
+  refreshState();
 }
 void VisualWorkspace::setRunning(bool value) {
   const bool wasActive = locked();
@@ -1430,18 +2130,26 @@ void VisualWorkspace::setRunning(bool value) {
     m_renderedStates.clear();
     for (int i = 0; i < m_devices->topLevelItemCount(); ++i) {
       auto *row = m_devices->topLevelItem(i);
-      row->setText(4, row->checkState(0) == Qt::Checked ? QStringLiteral("等待执行") : QString());
+      bool participating = false;
+      const QString serial = row->data(0, Qt::UserRole).toJsonObject()["serial"].toString();
+      for (const auto &value : m_executionTargets)
+        participating |=
+            value.toObject()["adb"].toObject()["serial"].toString() == serial && !serial.isEmpty();
+      row->setText(4, participating ? QStringLiteral("等待执行") : QString());
       row->setText(5, {});
       row->setToolTip(4, {});
       row->setToolTip(5, {});
     }
     m_flow->clearRunStates();
-    m_mode->setCurrentIndex(0);
-    m_canvas->setMode(DeviceCanvas::Mode::kView);
+    clearFrame();
+    m_frameDetails->setText(QStringLiteral("本次运行等待证据"));
+    setViewMode();
     setStatusText(QStringLiteral("运行中：步骤状态与证据由 runner 返回"));
   } else {
+    m_preparation.cancel();
     m_debugHeartbeat.stop();
     m_runTemporary.reset();
+    m_inputPlan.reset();
     m_parameterFile.clear();
     const bool restore = wasActive && !m_resumeSource.isEmpty() && m_client.stoppedCleanly() &&
                          m_restorePreview->isChecked();
@@ -1469,6 +2177,10 @@ void VisualWorkspace::setStopping() {
   refreshState();
 }
 void VisualWorkspace::requestStop() {
+  if (m_offlineBusy) {
+    emit stopRequested();
+    return;
+  }
   if (!locked() || m_phase == RunPhase::Stopping) return;
   const bool preparation = preparing();
   if (!preparation) m_phase = RunPhase::Stopping;
@@ -1490,11 +2202,12 @@ void VisualWorkspace::restorePreview() {
   if (locked()) return;
   if (m_client.connected()) {
     m_restorePending = false;
-    m_mode->setCurrentIndex(0);
-    m_canvas->setMode(DeviceCanvas::Mode::kView);
+    setViewMode();
     m_frozen = false;
     m_refresh.start();
-    setStatusText(QStringLiteral("预览已恢复（查看模式）"));
+    setStatusText(
+        (m_preparationReason.isEmpty() ? QString() : m_preparationReason + QStringLiteral("；")) +
+        QStringLiteral("预览已恢复（查看模式）"));
     return;
   }
   if (m_client.active()) {
@@ -1506,27 +2219,37 @@ void VisualWorkspace::restorePreview() {
     if (!selectedSource().isEmpty()) connectSelected();
     return;
   }
-  if (m_case != m_resumeCase || selectedSource()["resourceId"] != m_resumeSource["resourceId"]) {
+  if (m_case != m_resumeCase || selectedSource() != m_resumeSource) {
     emit message(QStringLiteral("设备或用例选择已改变，请明确连接当前设备"));
     return;
   }
-  m_mode->setCurrentIndex(0);
-  m_canvas->setMode(DeviceCanvas::Mode::kView);
+  setViewMode();
   m_frozen = false;
   m_record->setChecked(false);
   setStatusText(QStringLiteral("正在恢复预览，冷启动预算最多 75 秒…"));
   m_client.connectDevice(m_runner, m_resumeSource);
 }
-void VisualWorkspace::showRunPreview(const QImage &image, const QJsonObject &observation) {
+bool VisualWorkspace::followLatestAttempts() const { return m_followAttempts->isChecked(); }
+void VisualWorkspace::setFollowLatestAttempts(bool value) { m_followAttempts->setChecked(value); }
+void VisualWorkspace::clearRunPreview(const QString &reason) {
+  clearFrame();
+  m_frameDetails->setText(reason);
+  m_frozen = true;
+  refreshState();
+}
+void VisualWorkspace::showRunPreview(const QImage &image, const QJsonObject &observation,
+                                     const QString &timestamp) {
   if (image.isNull()) return;
   m_displayedFrame.clear();
+  m_frameDetails->setText(QStringLiteral("运行证据 · %1 · %2 · %3 · %4")
+                              .arg(QFileInfo(m_case).fileName(), m_runTarget, m_runAttempt,
+                                   timestamp.isEmpty() ? QStringLiteral("时间未知") : timestamp));
   m_frameOrigin = FrameOrigin::Evidence;
   m_frameCase.clear();
   m_lastSampledAt = 0;
   m_image = image;
+  setViewMode();
   m_frozen = true;
-  m_mode->setCurrentIndex(0);
-  m_canvas->setMode(DeviceCanvas::Mode::kView);
   m_canvas->displayFrame(image);
   QJsonArray items = observation["items"].toArray();
   if (items.isEmpty() && observation["found"].toBool()) items.append(observation);
@@ -1633,6 +2356,26 @@ void VisualWorkspace::showGuide() {
   dialog.resize(600, 480);
   dialog.exec();
 }
+/// @brief 确认快照同时包含设备进程身份与人工核对状态，重启或重新绑定会使免确认失效。
+QJsonArray VisualWorkspace::mappingConfirmation(const QJsonArray &targets) const {
+  QJsonArray mappings;
+  for (const auto &value : targets) {
+    const QString serial = value.toObject()["adb"].toObject()["serial"].toString();
+    for (int i = 0; i < m_devices->topLevelItemCount(); ++i) {
+      auto *row = m_devices->topLevelItem(i);
+      const auto instance = row->data(0, Qt::UserRole).toJsonObject();
+      if (instance["serial"] != serial) continue;
+      mappings.append(QJsonObject{
+          {"serial", serial},
+          {"name", row->text(0)},
+          {"manual", instance["mapping"] == "manual"},
+          {"identity", mappingIdentity(row)},
+          {"verified", !serial.isEmpty() && row->data(0, Qt::UserRole + 3).toString() == serial &&
+                           row->data(0, Qt::UserRole + 6).toString() == mappingIdentity(row)}});
+    }
+  }
+  return mappings;
+}
 QByteArray VisualWorkspace::confirmationFingerprint(const QJsonArray &targets, bool debug) const {
   QJsonObject config;
   QString error;
@@ -1644,10 +2387,12 @@ QByteArray VisualWorkspace::confirmationFingerprint(const QJsonArray &targets, b
       {"runnerSize", runner.size()},
       {"runnerModified", runner.lastModified().toMSecsSinceEpoch()},
       {"targets", targets},
+      {"mapping", mappingConfirmation(targets)},
       {"parameters", m_parameters},
       {"config", config},
       {"flow", m_flow->document()},
       {"prepared", QString::fromLatin1(m_flow->preparedFingerprint().toHex())},
+      {"inputs", m_inputPlan ? m_inputPlan->description() : QJsonObject()},
       {"until", m_flow->debugUntil()},
       {"debug", debug},
       {"repeat", repeatCount()},
@@ -1659,10 +2404,28 @@ QByteArray VisualWorkspace::confirmationFingerprint(const QJsonArray &targets, b
                                   QCryptographicHash::Sha256);
 }
 bool VisualWorkspace::confirmRun(const QJsonArray &targets, bool debug) {
+  const auto ticket = m_preparation.ticket();
   const auto fingerprint = confirmationFingerprint(targets, debug);
-  if (fingerprint == m_confirmedFingerprint) return true;
+  QStringList unverified;
+  for (const auto &value : mappingConfirmation(targets)) {
+    const auto mapping = value.toObject();
+    if (mapping["manual"].toBool() && !mapping["verified"].toBool())
+      unverified << mapping["name"].toString() + " (" + mapping["serial"].toString() + ")";
+  }
+  // 未核对映射始终显式展示，不受旧配置的免确认设置影响。
+  if (unverified.isEmpty() && fingerprint == m_confirmedFingerprint)
+    return preparationCurrent(ticket);
   QDialog dialog(this);
+  dialog.setObjectName("visualRunConfirmation");
   auto frame = beginConfigDialog(&dialog, QStringLiteral("确认本次运行"));
+  if (!unverified.isEmpty()) {
+    auto *notice =
+        new QLabel(QStringLiteral("本次包含未人工核对的手工映射，确认即表示已核实目标：\n") +
+                       unverified.join("\n"),
+                   &dialog);
+    notice->setWordWrap(true);
+    frame.contentLayout->addWidget(notice);
+  }
   auto *label = new QLabel(
       QStringLiteral("用例：%1\n方式：%2；轮次：%3\n所选应用：%4\n设备输入：%5")
           .arg(caseLabel(), debug ? QStringLiteral("步骤调试") : m_execution->currentText())
@@ -1675,7 +2438,7 @@ bool VisualWorkspace::confirmRun(const QJsonArray &targets, bool debug) {
   auto *tree = AuiTree::createListTree();
   tree->setParent(&dialog);
   tree->setHeaderLabels({QStringLiteral("设备"), QStringLiteral("实际串号"), QStringLiteral("方案"),
-                         QStringLiteral("参数覆盖")});
+                         QStringLiteral("参数覆盖"), QStringLiteral("恢复应用")});
   frame.contentLayout->addWidget(tree);
   auto *parameters = new QPlainTextEdit(&dialog);
   parameters->setReadOnly(true);
@@ -1704,6 +2467,7 @@ bool VisualWorkspace::confirmRun(const QJsonArray &targets, bool debug) {
          QList<QJsonObject>{config["params"].toObject(), m_parameters, target["params"].toObject()})
       for (auto it = layer.begin(); it != layer.end(); ++it) effective[it.key()] = it.value();
     row->setData(0, Qt::UserRole, effective);
+    row->setText(4, target["androidPackage"].toString());
     row->setText(3, QStringLiteral("本次 %1 / 设备 %2")
                         .arg(m_parameters.size())
                         .arg(target["params"].toObject().size()));
@@ -1715,10 +2479,15 @@ bool VisualWorkspace::confirmRun(const QJsonArray &targets, bool debug) {
   });
   if (tree->topLevelItemCount()) tree->setCurrentItem(tree->topLevelItem(0));
   auto *skip = new QCheckBox(QStringLiteral("本次会话内，相同运行配置不再提示"), &dialog);
+  skip->setObjectName("visualSkipRunConfirmation");
+  skip->setEnabled(unverified.isEmpty());
+  if (!unverified.isEmpty())
+    skip->setToolTip(QStringLiteral("请先在设备栏核对手工映射；未核对设备每次运行均需确认"));
   frame.contentLayout->addWidget(skip);
   finishConfigDialog(&dialog, frame);
   dialog.resize(760, 500);
   const bool accepted = dialog.exec() == QDialog::Accepted;
+  if (!preparationCurrent(ticket)) return false;
   if (accepted) m_confirmedFingerprint = skip->isChecked() ? fingerprint : QByteArray();
   return accepted;
 }
@@ -1861,8 +2630,6 @@ void VisualWorkspace::handleEvent(const QJsonObject &event) {
       eventType == "result") {
     const auto previous = m_runStates.selectedKey();
     m_runStates.consume(event);
-    if (m_runTarget.isEmpty() && m_runAttempt.isEmpty())
-      m_runTarget = event["targetId"].toString(detail["targetId"].toString());
     m_runStates.select(m_runTarget, m_runAttempt);
     if (previous != m_runStates.selectedKey()) {
       renderRunStates();
@@ -1917,9 +2684,15 @@ void VisualWorkspace::handleEvent(const QJsonObject &event) {
     for (int index = 0; index < m_devices->topLevelItemCount(); ++index) {
       auto *row = m_devices->topLevelItem(index);
       const auto instance = row->data(0, Qt::UserRole).toJsonObject();
-      if (targetId == "ld-" + QString::number(instance["index"].toInt()) ||
-          (targetId == "current" &&
-           instance["serial"] == m_resumeSource["adb"].toObject()["serial"])) {
+      QString actualSerial;
+      for (const auto &value : m_executionTargets) {
+        const auto target = value.toObject();
+        if (target["id"].toString() == targetId &&
+            (target["caseId"].toString().isEmpty() || target["caseId"] == event["caseId"] ||
+             target["caseId"] == detail["caseId"]))
+          actualSerial = target["adb"].toObject()["serial"].toString();
+      }
+      if (!actualSerial.isEmpty() && instance["serial"] == actualSerial) {
         row->setText(4, state);
         if (eventType == "flowStep") {
           row->setText(5, m_flow->stepName(detail["stepId"].toString()));

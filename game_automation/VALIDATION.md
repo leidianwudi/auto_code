@@ -2,9 +2,82 @@
 
 > 真机验收操作步骤、检查表和记录模板见 [ACCEPTANCE_TESTING.md](ACCEPTANCE_TESTING.md)；本文件只记录已执行结果，不替代真机验收。
 
+## 0.5.7 本轮 1–8 项改进（2026-12-05）
+
+实施与待运行场景见 [0.5.7 记录](../docs/game_visual_workspace_review_057.md)。本轮补准备任务代次、后台令牌值持有、映射确认、证据单任务加载、用例模式往返、自检定位和流式目录预算；沿用 Aui 风格，结果 schema 保持 v2。
+
+| 检查 | 结果与证据 |
+|---|---|
+| UI、game_visual_ui_tests、game_ui_tests | 首轮编译通过：build/game-057-ui-build.log；补充修正后最终日志 build/game-057-ui-final-build.log |
+| 核心 game_runner、game_framework_tests | 编译通过：build/game-057-game-core-build.log |
+| 视觉 game_runner、game_framework_tests | 编译通过：build/game-057-game-vision-build.log |
+| UTF-8、Python AST、本地文档链接、补丁空白及格式 | 使用静态检查，不导入或执行项目测试；记录 build/game-057-static.log |
+| 新回归源 | O01–O08 对应 test_visual_ui.cpp 与 test_visual_runner.py；只编译/静态检查，未运行 |
+| CI | 既有离屏入口包含新回归，新增 JUnit 与 CTest 日志上传；配置已修改，未触发远端执行 |
+
+项目规则要求 AI 不运行项目 EXE。本轮未执行测试 EXE、CTest 或会启动 runner 的 Python 测试，也未连接真实游戏/雷电。O01–O08、既有 N01–N22 仍待开发者/CI 执行；历史通过记录不能作为本轮功能结果。发布 ZIP 未更新。
+
+构建命令（仅构建，不执行目标）：
+
+```powershell
+cmake --build build --config RelWithDebInfo --target game_visual_ui_tests game_ui_tests --parallel 2
+cmake --build build/game-core --config RelWithDebInfo --target game_runner game_framework_tests --parallel 2
+cmake --build build/game-vision --config Release --target game_runner game_framework_tests --parallel 2
+```
+
+## 0.5.6 F01–F12 实施与编译（2026-12-05）
+
+本轮代码行为见 [实施记录](../docs/game_visual_workspace_review_056.md)。下方版本记录保留为历史证据，不沿用为新路径已测试。
+
+| 检查 | 结果 | 证据 |
+|---|---|---|
+| UI / RelWithDebInfo | game_visual_ui_tests、game_ui_tests 编译通过，依赖 auto_code/game_runner 亦完成构建 | build/game-056-ui-build.log |
+| 核心 runner / RelWithDebInfo | game_runner、game_framework_tests 编译通过 | build/game-056-game-core-build.log |
+| 视觉 runner / Release | game_runner、game_framework_tests 编译通过 | build/game-056-game-vision-build.log |
+| 静态检查 | UTF-8、无替换字符、空白、Python AST、本地文档链接通过 | build/review056_static.py、git diff --check |
+| N01–N22、旧 T01–T24、离屏/集成/真机 | 本轮未运行，不计为通过 | 遵守仅编译、不启动项目/测试 EXE 的仓库规则 |
+| 发布 ZIP / 新机器部署 | 未更新 / 未验证 | 旧 ZIP 不包含本轮变更 |
+
+复现命令（仅构建）：
+
+```powershell
+$cmake = 'D:/tool/Qt/Tools/CMake_64/bin/cmake.exe'
+& $cmake --build build --config RelWithDebInfo --target game_visual_ui_tests game_ui_tests --parallel 2
+& $cmake --build build/game-core --config RelWithDebInfo --target game_runner game_framework_tests --parallel 2
+& $cmake --build build/game-vision --config Release --target game_runner game_framework_tests --parallel 2
+git -c core.autocrlf=false -c core.whitespace=cr-at-eol diff --check
+```
+
+新增测试源包含只读设备/应用查询无输入、录制图冻结后再次编译、manifest 失败重载硬拦、宿主离线入口在途录制保护、非法文本跨步骤保留、可视化固定历史、异步证据等待、深层 builtin 快照、统一输入框取消语义。Python 测试只做 AST 检查，未运行 pytest/unittest；C++ 测试只编译，未启动测试程序。性能字段已经落盘实现，性能收益及真实负载未测量。
+
+## 0.5.5 可视化身份、输入冻结与注释（2026-12-05）
+
+本节为 0.5.5 历史验证。实现详见 [改造记录](../docs/game_visual_workspace_review_055.md)。
+
+| 检查 | 结果 | 证据 |
+|---|---|---|
+| UI / RelWithDebInfo | game_visual_ui_tests、game_ui_tests 编译通过 | build/game-055-ui-build.log |
+| 核心 runner / RelWithDebInfo | game_runner、game_framework_tests 编译通过 | build/game-055-game-core-build.log |
+| 视觉 runner / Release | game_runner、game_framework_tests 编译通过 | build/game-055-game-vision-build.log |
+| 静态检查 | UTF-8、无替换字符、补丁空白、Python AST、文档本地链接检查通过 | build/review055_static.py、git diff --check |
+| 自动/离屏回归、T01–T24、真机 | 本轮未执行 | 按项目规则只编译，不启动项目或测试 EXE |
+| 发布 ZIP | 未更新 | 旧 ZIP 不包含 0.5.5 能力契约 |
+
+复现构建命令（只构建，不运行生成程序）：
+
+```powershell
+$cmake = 'D:/tool/Qt/Tools/CMake_64/bin/cmake.exe'
+& $cmake --build build --config RelWithDebInfo --target game_visual_ui_tests game_ui_tests --parallel 2
+& $cmake --build build/game-core --config RelWithDebInfo --target game_runner game_framework_tests --parallel 2
+& $cmake --build build/game-vision --config Release --target game_runner game_framework_tests --parallel 2
+git -c core.autocrlf=false -c core.whitespace=cr-at-eol diff --check
+```
+
+部署步骤可能提示 VCINSTALLDIR/VC 运行库探测警告，构建退出码为 0；这不等于干净机器部署已验证。自动回归须由开发者或 CI 执行，真实雷电、并发输入互斥、游戏恢复与性能须手动验收。
+
 ## 0.4.0 执行模式一致性与共享模型复测（2026-12-04）
 
-本节为当前版本记录；下方 0.3.0、0.2.x 为历史记录。构建来自当前本地工作区，正式结果继续使用 v2，不兼容旧 v1。
+本节为 0.4.0 历史记录；下方 0.3.0、0.2.x 同为历史记录。构建来自当前本地工作区，正式结果继续使用 v2，不兼容旧 v1。
 
 | 检查 | 本轮结果 | 本地证据 |
 |---|---|---|

@@ -11,6 +11,7 @@
 #include "game_automation/capability/api_contract.h"
 #include "game_automation/capability/vm/vm_config.h"
 #include "game_automation/common/json_io.h"
+#include "game_automation/common/path_safety.h"
 #include "game_automation/common/storage_identity.h"
 #include "game_types.h"
 #include "protocol_keys.h"
@@ -39,7 +40,10 @@ static QJsonObject readObject(const QString &path) {
 QString CasePackage::resolve(const QString &relative) const {
   if (relative.isEmpty() || QDir::isAbsolutePath(relative))
     throw Error(ExitPackage, "package", "Expected package-relative path: " + relative);
-  const QFileInfo info(QDir(root).filePath(relative));
+  const QString path = QDir(root).filePath(relative);
+  if (containsLinkedComponent(path))
+    throw Error(ExitPackage, "package", "Linked package asset is not allowed: " + relative);
+  const QFileInfo info(path);
   const QString canonical = info.canonicalFilePath();
   if (!info.isFile() || canonical.isEmpty() ||
       !canonical.startsWith(root + '/', Qt::CaseInsensitive))

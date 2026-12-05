@@ -5,7 +5,7 @@
 #include <stdexcept>
 
 namespace GameTest {
-inline constexpr char kRunnerVersion[] = "0.5.4";
+inline constexpr char kRunnerVersion[] = "0.5.7";
 inline constexpr int kProtocolVersion = 1;
 inline constexpr int kCapabilityVersion = 1;
 /// @brief 结果契约版本；v2 引入 taskId、任务聚合和显式重跑策略，旧 summary 不再读取。

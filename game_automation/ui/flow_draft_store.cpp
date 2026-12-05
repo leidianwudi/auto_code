@@ -1,3 +1,7 @@
+/**
+ * @file flow_draft_store.cpp
+ * @brief 为每个流程编辑会话保存独立草稿，并基于源摘要决定能否安全恢复。
+ */
 #include "flow_draft_store.h"
 
 #include <QCryptographicHash>
@@ -31,8 +35,9 @@ bool fail(QString *error, const QString &message) {
 }  // namespace
 FlowDraftStore::FlowDraftStore() = default;
 FlowDraftStore::~FlowDraftStore() = default;
+/// @brief 首次保存分配独立草稿并持锁，后续只覆盖本会话拥有的文件。
 bool FlowDraftStore::save(const QString &source, const QByteArray &digest, const QJsonObject &flow,
-                          QString *error) {
+                          QString *error, const QJsonObject &pendingInputs) {
   if (!QDir().mkpath(directory())) return fail(error, QStringLiteral("无法创建草稿目录"));
   if (m_source != source || m_path.isEmpty()) {
     m_lock.reset();
@@ -49,15 +54,17 @@ bool FlowDraftStore::save(const QString &source, const QByteArray &digest, const
   }
   const auto data = QJsonDocument(QJsonObject{{"path", source},
                                               {"diskDigest", QString::fromLatin1(digest.toHex())},
-                                              {"flow", flow}})
+                                              {"flow", flow},
+                                              {"pendingInputs", pendingInputs}})
                         .toJson();
   QSaveFile file(m_path);
   if (!file.open(QIODevice::WriteOnly) || file.write(data) != data.size() || !file.commit())
     return fail(error, QStringLiteral("流程草稿保存失败"));
   return true;
 }
+/// @brief 先锁定候选，再核对源版本和结构；成功后才接管候选及编辑上下文。
 bool FlowDraftStore::restore(const QString &source, const QByteArray &digest, QJsonObject *flow,
-                             QString *error, const QString &selected) {
+                             QString *error, const QString &selected, QJsonObject *pendingInputs) {
   QString candidate;
   std::unique_ptr<QLockFile> candidateLock;
   for (const auto &item : candidates(source, digest)) {
@@ -95,6 +102,7 @@ bool FlowDraftStore::restore(const QString &source, const QByteArray &digest, QJ
     m_source = source;
   }
   *flow = draft["flow"].toObject();
+  if (pendingInputs) *pendingInputs = draft["pendingInputs"].toObject();
   return true;
 }
 QJsonArray FlowDraftStore::candidates(const QString &source, const QByteArray &digest) const {

@@ -9,8 +9,8 @@ option(GAME_WITH_VISION "Enable OpenCV and ONNX Runtime DirectML" OFF)
 set(GAME_ORT_ROOT "" CACHE PATH "Extracted Microsoft.ML.OnnxRuntime.DirectML package")
 set(GAME_DIRECTML_ROOT "" CACHE PATH "Extracted Microsoft.AI.DirectML package")
 
-add_library(game_authoring STATIC authoring/flow_compiler.cpp authoring/visual_assets.cpp)
-target_link_libraries(game_authoring PUBLIC Qt6::Core)
+add_library(game_authoring STATIC authoring/flow_compiler.cpp authoring/visual_assets.cpp authoring/package_inputs.cpp)
+target_link_libraries(game_authoring PUBLIC Qt6::Core ac_engine)
 target_include_directories(game_authoring PUBLIC "${PROJECT_SOURCE_DIR}")
 target_compile_features(game_authoring PUBLIC cxx_std_20)
 target_compile_options(game_authoring PRIVATE /utf-8)
@@ -87,6 +87,7 @@ set_target_properties(game_framework_tests PROPERTIES RUNTIME_OUTPUT_DIRECTORY "
 
 if(AC_BUILD_IDE)
   add_library(ac_ui_game STATIC ui/device_client.cpp ui/device_client.h ui/device_canvas.h
+    ui/preparation_session.h ui/evidence_loader.h ui/workspace_directory.h
     ui/flow_value_editor.cpp ui/flow_value_editor.h ui/parameter_dialog.cpp ui/parameter_dialog.h ui/device_workspace_settings.cpp ui/device_workspace_settings.h ui/flow_draft_store.cpp ui/flow_draft_store.h ui/flow_editor.cpp ui/flow_editor.h ui/visual_workspace.cpp ui/visual_workspace.h
     ui/annotation_draft.cpp ui/annotation_session.cpp
     ui/annotation_session.h ui/game_dev_ui.cpp ui/game_dev_ui.h ui/image_annotator.h
@@ -95,7 +96,7 @@ if(AC_BUILD_IDE)
   target_compile_features(ac_ui_game PUBLIC cxx_std_20)
   target_compile_options(ac_ui_game PRIVATE /utf-8)
   add_executable(game_visual_ui_tests EXCLUDE_FROM_ALL tests/test_visual_ui.cpp)
-  target_link_libraries(game_visual_ui_tests PRIVATE ac_ui_game)
+  target_link_libraries(game_visual_ui_tests PRIVATE ac_ui_game Qt6::Concurrent)
   target_compile_options(game_visual_ui_tests PRIVATE /utf-8)
   add_dependencies(game_visual_ui_tests auto_code game_backend_fixture game_runner)
   add_custom_command(TARGET game_visual_ui_tests POST_BUILD

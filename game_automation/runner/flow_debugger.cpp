@@ -1,3 +1,7 @@
+/**
+ * @file flow_debugger.cpp
+ * @brief 在流程步骤边界暂停和恢复，并把调试等待从业务截止预算中扣除。
+ */
 #include "flow_debugger.h"
 
 #include <QElapsedTimer>
@@ -26,6 +30,7 @@ FlowDebugger::FlowDebugger(GameContext &context, const QString &untilStep)
       Qt::DirectConnection);
   m_debugger.begin();
 }
+/// @brief 首步或目标步骤触发断点；变量快照有界，避免暂停时消息无限增长。
 void FlowDebugger::beforeStep(const QString &id, const QJsonObject &variables) {
   QElapsedTimer clock;
   clock.start();
@@ -50,6 +55,7 @@ void FlowDebugger::beforeStep(const QString &id, const QJsonObject &variables) {
         }
       });
   if (breakpoint) m_debugger.removeBreakpoint(id, ordinal);
+  // 调试等待不算业务运行耗时，但停止仍通过同一取消状态退出尝试。
   const qint64 elapsed = clock.elapsed();
   m_pausedMs += elapsed;
   if (m_context.phaseDeadline > 0) m_context.phaseDeadline += elapsed;
@@ -59,6 +65,7 @@ void FlowDebugger::beforeStep(const QString &id, const QJsonObject &variables) {
     throw Error(ExitCancelled, "cancelled", "Debug stopped");
   }
 }
+/// @brief 将协议控制命令映射到引擎调试器，不在此处直接执行脚本步骤。
 void FlowDebugger::command(const QString &command) {
   if (command == "continue")
     m_debugger.continueRun();

@@ -2,7 +2,7 @@
 
 日期：2026-12-05
 
-适用版本：当前 0.5.4 工作区（结果契约 v2、gates schemaVersion=2）
+适用版本：当前 0.5.6 工作区（结果契约 v2、gates schemaVersion=2）
 
 本指南面向准备在真实游戏、真实 ADB 模拟器或真实虚拟机上做验收的开发者。自动化合成回归只能证明框架链路，不能替代真实游戏识别、输入接收、负载和长稳结果。
 
@@ -13,7 +13,11 @@
 - 兼容矩阵与边界：[COMPATIBILITY.md](COMPATIBILITY.md)
 - 优化方案：[../docs/game_automation_optimization_plan.md](../docs/game_automation_optimization_plan.md)
 
-雷电可视化操作与本轮状态一致性回归，先按 [VISUAL_GUIDE.md](VISUAL_GUIDE.md) 第 10 章 L、M 组执行；下文继续覆盖桌面/ADB/VM 执行底座。
+雷电可视化操作与本轮状态一致性回归，先按 [VISUAL_GUIDE.md](VISUAL_GUIDE.md) L、M、N、O 组执行；下文继续覆盖桌面/ADB/VM 执行底座。
+
+0.5.5 先结束旧版本会话/worker，使用同轮构建的 GUI 和 runner。优先验证 [T01–T24](../docs/game_visual_workspace_next_refactor_plan.md#6-回归与验收清单) 中的设备互斥、单设备/调试覆盖、恢复 FPS、跨页重载和无图尝试；源代码测试已补充但本轮未执行。历史实测结果不代表这些新增路径通过。
+
+0.5.6 优先执行 [N01–N22](../docs/game_visual_workspace_056_optimization_plan.md#6-回归与验收清单) 中的 N01–N06；新增只读查询、应用配置、异步图片与目录加载也需实测。使用同轮 GUI/runner，确认 targetInspect.v1；源码测试编译不能替代运行断言。
 
 ## 0. 最小验收路径
 
@@ -487,3 +491,9 @@ report.html：
 - **未覆盖**：本轮没有执行的矩阵项。
 
 只有前两项可以写入发布结论；环境阻断不能计为业务通过。
+
+## 0.5.7 优先回归
+
+新增 [O01–O08 场景](../docs/game_visual_workspace_review_057.md#回归清单)，尚未运行。先执行取消后立即重跑、实例重启后重新确认、A 加载/B 缓存切换和连续解码，再检查模式往返、自检磁盘范围/第二条错误定位、目录预算及取消。随后继续 N01–N22 与真实设备矩阵。
+
+既有 game_visual_ui_tests/game_ui_tests 和 Python runner 协议入口已补回归源；CI 输出 JUnit 与 CTest 日志。测试源编译、CI 执行、真实游戏验收分别记录，失败与未运行项不能标成通过。

@@ -1,3 +1,7 @@
+/**
+ * @file visual_assets.cpp
+ * @brief 按当前分辨率方案编辑图片资产，并检查流程引用，避免移除仍在使用的目标。
+ */
 #include "visual_assets.h"
 
 #include <QDir>
@@ -29,6 +33,7 @@ QJsonObject VisualAssets::effective(const QJsonObject &config) {
     if (profile.contains(key)) result[key] = profile[key];
   return result;
 }
+/// @brief 在配置副本上完成资产修改；调用方确认后再统一提交磁盘。
 bool VisualAssets::edit(QJsonObject &config, const QString &root, const QString &action,
                         const QString &id, const QJsonObject &changes, const QJsonObject &draft,
                         QString *error) {
@@ -39,6 +44,7 @@ bool VisualAssets::edit(QJsonObject &config, const QString &root, const QString 
   auto selected = effective(config);
   auto templates = selected["templates"].toObject();
   if (!templates.contains(id)) return fail(QStringLiteral("目标图片已被移除，请刷新列表"));
+  // 删除需要检查当前编辑缓冲和包内其他流程，避免仅检查磁盘入口而漏掉引用。
   if (action == "remove") {
     if (references(draft, id))
       return fail(QStringLiteral("当前流程仍引用该图片，请先移除对应步骤"));
@@ -84,6 +90,7 @@ bool VisualAssets::edit(QJsonObject &config, const QString &root, const QString 
     templates[id] = item;
   } else
     return fail(QStringLiteral("未知资产操作"));
+  // 只写当前方案的覆盖节；没有方案时才修改用例全局资产表。
   const QString profile = config["profile"].toString();
   if (profile.isEmpty())
     config["templates"] = templates;

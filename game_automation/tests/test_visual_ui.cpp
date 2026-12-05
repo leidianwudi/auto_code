@@ -1,6 +1,7 @@
 #include <QApplication>
 #include <QCheckBox>
 #include <QComboBox>
+#include <QCryptographicHash>
 #include <QDialog>
 #include <QDir>
 #include <QElapsedTimer>
@@ -12,23 +13,33 @@
 #include <QMouseEvent>
 #include <QPlainTextEdit>
 #include <QPushButton>
+#include <QSemaphore>
+#include <QSettings>
 #include <QTemporaryDir>
 #include <QThread>
 #include <QTimer>
 #include <QTreeWidget>
+#include <QTreeWidgetItemIterator>
 #include <QVBoxLayout>
 #include <cstdio>
 
 #include "game_automation/authoring/flow_run_state.h"
+#include "game_automation/authoring/package_inputs.h"
 #include "game_automation/common/device_session_policy.h"
 #include "game_automation/common/json_io.h"
+#include "game_automation/runner/game_types.h"
+#include "game_automation/ui/background_task.h"
 #include "game_automation/ui/device_canvas.h"
 #include "game_automation/ui/device_client.h"
+#include "game_automation/ui/evidence_loader.h"
 #include "game_automation/ui/flow_draft_store.h"
 #include "game_automation/ui/flow_editor.h"
+#include "game_automation/ui/game_dev_ui.h"
 #include "game_automation/ui/run_request.h"
 #include "game_automation/ui/visual_workspace.h"
+#include "game_automation/ui/workspace_directory.h"
 #include "src/util/ui/component/aui_config_dialog.h"
+#include "src/util/ui/component/aui_input_dialog.h"
 #include "src/util/ui/component/aui_number_edit.h"
 #include "src/util/ui/setting_store.h"
 
@@ -73,6 +84,108 @@ int main(int argc, char **argv) {
   SettingStore::ins().applyGlobalStyle();
   QTemporaryDir temporary;
   if (!temporary.isValid()) return 1;
+  // O01：等待持有旧令牌的值；取消后开启新任务不能把旧结果重新授予执行资格。
+  {
+    GameTest::PreparationSession session;
+    const auto old = session.begin();
+    auto mutableToken = old.cancelled;
+    GameTest::PreparationTicket next;
+    QTimer::singleShot(0, &app, [&] {
+      session.cancel();
+      next = session.begin();
+      mutableToken = next.cancelled;
+    });
+    const auto result = GameTest::backgroundTask(
+        [old] {
+          for (int i = 0; i < 1000 && !old.cancelled->load(); ++i) QThread::msleep(1);
+          return 1;
+        },
+        mutableToken);
+    if (result || session.current(old) || !session.current(next) || next.cancelled->load())
+      return 150;
+  }
+  // O03/O04：缓存切换不能遗留加载标记；连续请求最多运行一个解码、保留一个最新请求。
+  {
+    auto gate = std::make_shared<QSemaphore>();
+    auto entered = std::make_shared<QSemaphore>();
+    auto calls = std::make_shared<std::atomic_int>(0);
+    auto concurrent = std::make_shared<std::atomic_int>(0);
+    auto exceeded = std::make_shared<std::atomic_bool>(false);
+    GameTest::EvidenceLoader loader(nullptr, [=](const GameTest::EvidenceRequest &request) {
+      ++*calls;
+      if (++*concurrent > 1) exceeded->store(true);
+      if (request.identity == "A" || request.identity == "C") {
+        entered->release();
+        gate->tryAcquire(1, 4000);
+      }
+      QImage image(2, 2, QImage::Format_RGB32);
+      image.fill(Qt::red);
+      --*concurrent;
+      return GameTest::EvidenceResult{image, {}, false};
+    });
+    QString delivered;
+    loader.completed = [&](const auto &request, const auto &) { delivered = request.identity; };
+    loader.select({"B", {}, 0, 0});
+    if (!spin([&] { return delivered == "B"; })) return 151;
+    loader.select({"A", {}, 0, 0});
+    if (!spin([&] { return entered->available() > 0; })) return 152;
+    entered->acquire();
+    loader.select({"B", {}, 0, 0});
+    gate->release();
+    if (!spin([&] { return loader.activeCount() == 0; }) || delivered != "B") return 153;
+    loader.select({"A", {}, 0, 0});
+    if (delivered != "A" || calls->load() != 2) return 154;
+    loader.select({"C", {}, 0, 0});
+    if (!spin([&] { return entered->available() > 0; })) return 155;
+    entered->acquire();
+    loader.select({"D", {}, 0, 0});
+    loader.select({"E", {}, 0, 0});
+    loader.select({"F", {}, 0, 0});
+    if (loader.activeCount() != 1 || loader.pendingCount() != 1) return 156;
+    gate->release();
+    if (!spin([&] { return delivered == "F"; }) || calls->load() != 4 || exceeded->load())
+      return 157;
+    // 清理上下文后同名请求属于新代次，旧回执既不能交付，也不能吞掉新请求。
+    loader.clear(true);
+    loader.select({"C", {}, 0, 0});
+    if (!spin([&] { return entered->available() > 0; })) return 177;
+    entered->acquire();
+    loader.clear(true);
+    loader.select({"C", {}, 0, 0});
+    gate->release(2);
+    if (!spin([&] { return loader.activeCount() == 0 && delivered == "C"; }) || calls->load() != 6)
+      return 178;
+    const QString huge = temporary.filePath("huge.ppm");
+    QFile header(huge);
+    if (!header.open(QIODevice::WriteOnly)) return 158;
+    header.write("P6\n100000 100000\n255\n");
+    header.close();
+    if (GameTest::EvidenceLoader::readImage({"huge", huge, QFileInfo(huge).size(),
+                                             QFileInfo(huge).lastModified().toMSecsSinceEpoch()})
+            .error.isEmpty())
+      return 159;
+  }
+  // O08：不可见文件同样消耗扫描预算；取消和显示截断不先枚举整个目录。
+  {
+    const QString directory = temporary.filePath("large-directory");
+    QDir().mkpath(directory);
+    for (int i = 0; i < 12; ++i) {
+      QFile file(QDir(directory).filePath(QString::number(i) + ".bin"));
+      if (!file.open(QIODevice::WriteOnly)) return 160;
+    }
+    std::atomic_bool cancelled{false};
+    const auto partial = GameTest::scanWorkspaceDirectory(directory, directory, &cancelled, 10, 3);
+    if (!partial.truncated || partial.scanned != 3 || !partial.entries.isEmpty()) return 161;
+    cancelled = true;
+    if (GameTest::scanWorkspaceDirectory(directory, directory, &cancelled).scanned != 0) return 162;
+    cancelled = false;
+    for (int i = 0; i < 4; ++i) write(QDir(directory).filePath(QString::number(i) + ".json"), {});
+    const auto visible = GameTest::scanWorkspaceDirectory(directory, directory, &cancelled, 2, 100);
+    if (!visible.truncated || visible.entries.size() != 2) return 163;
+  }
+  QSettings::setDefaultFormat(QSettings::IniFormat);
+  QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, temporary.filePath("settings"));
+  qputenv("GAME_AUTOMATION_DRAFT_ROOT", temporary.filePath("annotation-drafts").toUtf8());
   const QString root = temporary.filePath("visual.gcase");
   QDir().mkpath(root);
   const QJsonObject flow{{"schemaVersion", 1},
@@ -83,6 +196,52 @@ int main(int argc, char **argv) {
              {{"authoring", QJsonObject{{"mode", "visual"}, {"flow", "flow.json"}}}}) ||
       !write(root + "/case.json", {{"params", QJsonObject{}}}) || !write(root + "/flow.json", flow))
     return 2;
+  // O05/O06：模式往返保留用例归属；定位使用选中错误的步骤，不回退到第一条问题。
+  {
+    const QString package = temporary.filePath("mode-switch.gcase");
+    QDir().mkpath(package);
+    write(package + "/manifest.json", {});
+    write(package + "/case.json", {});
+    auto document = flow;
+    document["steps"] = QJsonArray{
+        QJsonObject{{"id", "one"}, {"type", "assertTemplate"}, {"target", "missingOne"}},
+        QJsonObject{{"id", "two"}, {"type", "assertTemplate"}, {"target", "missingTwo"}}};
+    write(package + "/flow.json", document);
+    GameTest::VisualWorkspace workspace;
+    if (!workspace.openCase(package) || workspace.flowEditor()->directory() != package ||
+        !workspace.flowEditor()->contextCurrent())
+      return 164;
+    const QJsonObject manifest{
+        {"authoring", QJsonObject{{"mode", "visual"}, {"flow", "flow.json"}}}};
+    write(package + "/manifest.json", manifest);
+    workspace.configurationWritten(package + "/manifest.json");
+    auto *editor = workspace.flowEditor();
+    QString error;
+    if (editor->currentFile().isEmpty() || !editor->contextCurrent() ||
+        !editor->focusProblem("flow.json", "two", "target", &error) ||
+        editor->selectedStep() != "two")
+      return 165;
+    if (editor->focusProblem("flow.json", "absent", "target", &error) ||
+        editor->selectedStep() != "two" || error.isEmpty())
+      return 166;
+    write(package + "/manifest.json", {});
+    workspace.configurationWritten(package + "/manifest.json");
+    if (!editor->currentFile().isEmpty() || editor->directory() != package ||
+        !editor->contextCurrent())
+      return 167;
+    write(package + "/manifest.json", manifest);
+    workspace.configurationWritten(package + "/manifest.json");
+    if (editor->document() != document || !editor->contextCurrent()) return 168;
+    write(package + "/child.json", document);
+    editor->acceptLocalWrite(package + "/child.json");
+    const QString previousFile = editor->currentFile();
+    if (editor->focusProblem("child.json", "absent", "target", &error) ||
+        editor->currentFile() != previousFile)
+      return 179;
+    if (!editor->focusProblem("child.json", "two", "target", &error) ||
+        editor->selectedStep() != "two")
+      return 180;
+  }
   {
     GameTest::FlowEditor editor;
     editor.resize(1100, 650);
@@ -370,23 +529,171 @@ int main(int argc, char **argv) {
   }
   write(reviewRoot + "/flow.json", reviewFlow);
   // 驱动真实运行协调入口：取消不写流程；接受后临时文件仅存活到运行结束。
-  {
+  // O07：自检明确检查磁盘版本；点击第二条错误定位第二步，不保存编辑缓冲。
+  if (argc >= 3) {
+    const QString package = temporary.filePath("check.gcase");
+    QDir().mkpath(package);
+    write(package + "/manifest.json",
+          {{"schemaVersion", 2},
+           {"engineApiVersion", 1},
+           {"capabilityVersion", 1},
+           {"gameId", "demo"},
+           {"id", "check"},
+           {"authoring", QJsonObject{{"mode", "visual"}, {"flow", "flow.json"}}}});
+    write(package + "/case.json", {{"source", QJsonObject{{"type", "none"}}}});
+    auto document = flow;
+    document["steps"] = QJsonArray{
+        QJsonObject{{"id", "one"}, {"type", "assertTemplate"}, {"target", "missingOne"}},
+        QJsonObject{{"id", "two"}, {"type", "assertTemplate"}, {"target", "missingTwo"}}};
+    write(package + "/flow.json", document);
+    QSettings("AutoCode", "GameTest").setValue("gamedev/runner", QString::fromLocal8Bit(argv[1]));
+    GameTest::GameDevUi host;
+    host.openPackage(package);
+    auto *visual = host.findChild<GameTest::VisualWorkspace *>();
+    if (!visual) return 173;
+    visual->flowEditor()->appendAction("sleep", {{"ms", 0}});
+    bool scopeShown = false, located = false;
+    QElapsedTimer budget;
+    budget.start();
+    QTimer answer;
+    QObject::connect(&answer, &QTimer::timeout, &host, [&] {
+      auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+      if (!dialog) return;
+      auto *scope = dialog->findChild<QLabel *>("packageCheckScope");
+      auto *tree = dialog->findChild<QTreeWidget *>("packageCheckResults");
+      auto *locate = dialog->findChild<QPushButton *>("packageCheckLocate");
+      if (!scope || !tree || !locate) return;
+      scopeShown = scope->text().contains(QStringLiteral("未保存修改"));
+      QTreeWidgetItemIterator it(tree);
+      while (*it) {
+        if ((*it)->data(0, Qt::UserRole).toJsonObject()["stepId"] == "two") {
+          tree->setCurrentItem(*it);
+          located = locate->isEnabled();
+          locate->click();
+          return;
+        }
+        ++it;
+      }
+      if (budget.elapsed() > 15000) dialog->reject();
+    });
+    answer.start(5);
+    auto *check = action(&host, QStringLiteral("运行前检查"));
+    if (!check) return 174;
+    check->trigger();
+    answer.stop();
+    if (!scopeShown || !located || visual->flowEditor()->selectedStep() != "two" ||
+        !visual->flowEditor()->hasPendingEdits())
+      return 175;
+    QJsonObject disk;
+    QString error;
+    if (!GameTest::readJsonObject(package + "/flow.json", 4 * 1024 * 1024, &disk, &error) ||
+        disk != document)
+      return 176;
+  }
+  // O01/O02：驱动真实运行准备入口，实例重启重新确认，旧取消不能清理嵌套启动的新任务。
+  if (argc >= 3) {
+    const QString package = temporary.filePath("lifecycle.gcase");
+    QDir().mkpath(package);
+    write(package + "/manifest.json",
+          {{"authoring", QJsonObject{{"mode", "visual"}, {"flow", "flow.json"}}}});
+    write(package + "/case.json", {});
+    write(package + "/flow.json", flow);
     GameTest::VisualWorkspace workspace;
+    workspace.setRunner(QString::fromLocal8Bit(argv[1]));
+    workspace.openCase(package);
+    QJsonObject instance{{"index", 0},
+                         {"name", "mapped"},
+                         {"running", true},
+                         {"serial", "test-device"},
+                         {"pid", 100}};
+    QJsonObject discovery{
+        {"installation", temporary.path()},
+        {"adb", QString::fromLocal8Bit(argv[2])},
+        {"instances", QJsonArray{instance}},
+        {"devices", QJsonArray{QJsonObject{{"serial", "test-device"}, {"state", "device"}}}}};
+    workspace.applyDiscovery(discovery);
+    auto *devices = workspace.findChild<QTreeWidget *>("visualDevices");
+    auto *row = devices->topLevelItem(0);
+    auto manual = row->data(0, Qt::UserRole).toJsonObject();
+    manual["mapping"] = "manual";
+    row->setData(0, Qt::UserRole, manual);
+    row->setData(0, Qt::UserRole + 3, "test-device");
+    const QJsonObject identity{
+        {"installation", temporary.path()}, {"index", 0}, {"pid", 100}, {"serial", "test-device"}};
+    row->setData(0, Qt::UserRole + 6,
+                 QString::fromLatin1(QCryptographicHash::hash(
+                                         QJsonDocument(identity).toJson(QJsonDocument::Compact),
+                                         QCryptographicHash::Sha256)
+                                         .toHex()));
+    row->setCheckState(0, Qt::Checked);
+    workspace.findChild<QComboBox *>("visualRunScope")->setCurrentIndex(1);
+    int requests = 0;
+    QObject::connect(&workspace, &GameTest::VisualWorkspace::runRequested, &workspace,
+                     [&](const GameTest::RunRequest &) {
+                       ++requests;
+                       workspace.setRunning(true);
+                     });
+    bool sawDialog = false, sawUnverified = false, skipDisabled = false;
+    QTimer answer;
+    QObject::connect(&answer, &QTimer::timeout, &workspace, [&] {
+      auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+      if (!dialog || dialog->objectName() != "visualRunConfirmation") return;
+      sawDialog = true;
+      auto *skip = dialog->findChild<QCheckBox *>("visualSkipRunConfirmation");
+      if (skip) {
+        skipDisabled = !skip->isEnabled();
+        if (skip->isEnabled()) skip->setChecked(true);
+      }
+      for (auto *label : dialog->findChildren<QLabel *>())
+        sawUnverified |= label->text().contains(QStringLiteral("未人工核对"));
+      dialog->accept();
+    });
+    answer.start(5);
+    auto *run = action(workspace.flowEditor(), QStringLiteral("运行流程"));
+    run->trigger();
+    if (!spin([&] { return requests == 1; }) || !sawDialog || sawUnverified) return 169;
+    workspace.setRunning(false);
+    sawDialog = false;
+    run->trigger();
+    if (!spin([&] { return requests == 2; }) || sawDialog) return 170;
+    workspace.setRunning(false);
+    instance["pid"] = 200;
+    discovery["instances"] = QJsonArray{instance};
+    workspace.applyDiscovery(discovery);
+    run->trigger();
+    if (!spin([&] { return requests == 3; }) || !sawDialog || !sawUnverified || !skipDisabled)
+      return 171;
+    workspace.setRunning(false);
+    bool restarted = false;
+    QTimer::singleShot(0, &workspace, [&] {
+      workspace.cancelPreparation();
+      run->trigger();
+      restarted = workspace.locked();
+    });
+    run->trigger();
+    if (!restarted || !workspace.locked() || !spin([&] { return requests == 4; })) return 172;
+    workspace.setRunning(false);
+    answer.stop();
+  }
+  if (argc >= 3) {
+    GameTest::VisualWorkspace workspace;
+    workspace.setRunner(QString::fromLocal8Bit(argv[1]));
     workspace.openCase(reviewRoot);
     workspace.applyDiscovery(
         {{"installation", temporary.path()},
-         {"adb", "test-adb"},
+         {"adb", QString::fromLocal8Bit(argv[2])},
          {"instances",
           QJsonArray{QJsonObject{
-              {"index", 0}, {"name", "device"}, {"running", true}, {"serial", "review-device"}}}},
-         {"devices", QJsonArray{QJsonObject{{"serial", "review-device"}, {"state", "device"}}}}});
+              {"index", 0}, {"name", "device"}, {"running", true}, {"serial", "test-device"}}}},
+         {"devices", QJsonArray{QJsonObject{{"serial", "test-device"}, {"state", "device"}}}}});
     auto *devices = workspace.findChild<QTreeWidget *>("visualDevices");
     devices->topLevelItem(0)->setCheckState(0, Qt::Checked);
+    workspace.findChild<QComboBox *>("visualRunScope")->setCurrentIndex(1);
     auto *editor = workspace.flowEditor();
     editor->appendAction("sleep", {{"ms", 3}});
     const auto disk = contents(reviewRoot + "/flow.json");
     QTimer answer;
-    answer.setSingleShot(true);
+    answer.setSingleShot(false);
     bool accept = false, sawDialog = false, tamper = false;
     QObject::connect(&answer, &QTimer::timeout, &workspace, [&] {
       auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
@@ -401,7 +708,7 @@ int main(int argc, char **argv) {
         dialog->reject();
     });
     auto *run = action(editor, QStringLiteral("运行流程"));
-    answer.start(0);
+    answer.start(5);
     run->trigger();
     answer.stop();
     if (!sawDialog || workspace.locked() || !editor->modified() ||
@@ -420,7 +727,7 @@ int main(int argc, char **argv) {
     devices->topLevelItem(0)->setText(5, "old-step");
     accept = true;
     tamper = true;
-    answer.start(0);
+    answer.start(5);
     run->trigger();
     answer.stop();
     if (requests != 0 || workspace.locked() || !editor->modified() ||
@@ -428,7 +735,10 @@ int main(int argc, char **argv) {
       return 85;
     tamper = false;
     write(reviewRoot + "/case.json", {});
-    answer.start(0);
+    editor->discardChanges();
+    if (!editor->reloadCase()) return 133;
+    editor->appendAction("sleep", {{"ms", 3}});
+    answer.start(5);
     run->trigger();
     answer.stop();
     if (!spin([&] { return requests == 1; }) || !QFileInfo::exists(targetFile) ||
@@ -441,12 +751,19 @@ int main(int argc, char **argv) {
       const auto frozenBytes = contents(frozenPackage + "/flow.json");
       if (!write(frozenPackage + "/flow.json", {})) return 108;
       QString error;
-      if (workspace.validatePendingRun(&error) || error.isEmpty()) return 109;
+      bool rejected = false;
+      try {
+        GameTest::PackageInputs::verify(frozenPackage);
+      } catch (const GameTest::Error &) {
+        rejected = true;
+      }
+      if (!rejected) return 109;
       QFile restore(frozenPackage + "/flow.json");
       if (!restore.open(QIODevice::WriteOnly | QIODevice::Truncate) ||
           restore.write(frozenBytes) != frozenBytes.size())
         return 110;
       restore.close();
+      GameTest::PackageInputs::verify(frozenPackage);
       if (!workspace.validatePendingRun(&error)) return 111;
     }
     if (!action(&workspace, QStringLiteral("停止运行"))->isEnabled() ||
@@ -468,7 +785,7 @@ int main(int argc, char **argv) {
       return 77;
     // 相同配置免确认；改变输入权限必须再次确认，取消不会发出运行请求。
     sawDialog = false;
-    answer.start(0);
+    answer.start(5);
     run->trigger();
     answer.stop();
     if (!spin([&] { return requests == 2; }) || sawDialog) return 78;
@@ -476,7 +793,7 @@ int main(int argc, char **argv) {
     for (auto *box : workspace.findChildren<QCheckBox *>())
       if (box->text() == QStringLiteral("运行时操作设备")) box->setChecked(false);
     accept = false;
-    answer.start(0);
+    answer.start(5);
     run->trigger();
     answer.stop();
     if (!sawDialog || requests != 2 || workspace.locked()) return 79;
@@ -563,13 +880,187 @@ int main(int argc, char **argv) {
       } else
         dialog->reject();
     });
-    answer.start(0);
+    answer.start(5);
     action(&workspace, QStringLiteral("管理目标"))->trigger();
     if (commits != 0 || config.contains("saved")) return 103;
     accept = true;
-    answer.start(0);
+    answer.start(5);
     action(&workspace, QStringLiteral("管理目标"))->trigger();
     if (commits != 1 || !config["saved"].toBool()) return 104;
+  }
+  // 输入计划不自动收录历史/凭据，复制按依赖清单进行且能拒绝字节变化。
+  {
+    QDir().mkpath(reviewRoot + "/results");
+    write(reviewRoot + "/results/history.json", {{"unused", true}});
+    QFile secret(reviewRoot + "/.env");
+    if (!secret.open(QIODevice::WriteOnly)) return 112;
+    secret.write("credential");
+    secret.close();
+    auto plan = GameTest::PackageInputs::collect(reviewRoot, {}, {}, {});
+    if (plan.files.contains(".env") || plan.files.contains("results/history.json") ||
+        !GameTest::PackageInputs::excluded("cache/model.bin"))
+      return 113;
+    const QString output = temporary.filePath("input-copy");
+    plan.copyTo(output);
+    GameTest::PackageInputs::verify(output);
+    if (QFileInfo::exists(output + "/.env") || QFileInfo::exists(output + "/results/history.json"))
+      return 114;
+    std::atomic_bool cancelled{true};
+    bool rejected = false;
+    try {
+      plan.copyTo(temporary.filePath("cancel-copy"), &cancelled);
+    } catch (const GameTest::Error &) {
+      rejected = true;
+    }
+    if (!rejected) return 115;
+  }
+  // 输入框取消与明确提交空值必须区分，取消不能清除已有设备应用配置。
+  {
+    bool accepted = true;
+    QTimer::singleShot(0, [] {
+      if (auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget()))
+        dialog->reject();
+    });
+    AuiInputDialog::getText(nullptr, QStringLiteral("取消测试"), QStringLiteral("应用"),
+                            "com.example.game", true, &accepted);
+    if (accepted) return 134;
+  }
+  // N01/N02：录制图片和 builtin 按实际执行位置冻结，副本可再次严格编译。
+  {
+    const QString package = temporary.filePath("recorded-inputs.gcase");
+    QDir().mkpath(package + "/assets/recordings");
+    QImage image(32, 24, QImage::Format_RGB32);
+    image.fill(Qt::white);
+    if (!image.save(package + "/assets/recordings/click.png")) return 121;
+    auto document = flow;
+    document["steps"] =
+        QJsonArray{QJsonObject{{"id", "recorded"},
+                               {"type", "click"},
+                               {"args", QJsonObject{{"x", 4}, {"y", 5}}},
+                               {"recording", QJsonObject{{"image", "assets/recordings/click.png"},
+                                                         {"recordedAt", 1},
+                                                         {"delayMs", 0}}}}};
+    write(package + "/manifest.json",
+          {{"authoring", QJsonObject{{"mode", "visual"}, {"flow", "flow.json"}}}});
+    write(package + "/case.json", {});
+    write(package + "/flow.json", document);
+    const auto compiled = GameTest::FlowCompiler::compile(document, {}, {}, package);
+    if (!compiled.dependencies.contains("assets/recordings/click.png")) return 122;
+    const auto plan =
+        GameTest::PackageInputs::collect(package, {}, {}, {}, nullptr, {}, compiled.dependencies);
+    const QString frozen = temporary.filePath("recorded-frozen");
+    plan.copyTo(frozen);
+    GameTest::PackageInputs::verify(frozen);
+    if (!QFileInfo::exists(frozen + "/assets/recordings/click.png")) return 123;
+    GameTest::FlowCompiler::compile(document, {}, {}, frozen);
+    if (plan.files.contains("builtin.d.ac") && !QFileInfo::exists(frozen + "/builtin.d.ac"))
+      return 124;
+    // N03：新 manifest 写入被识别成本机操作，重载失败也不能按旧入口运行。
+    GameTest::VisualWorkspace workspace;
+    if (!workspace.openCase(package)) return 125;
+    write(package + "/manifest.json",
+          {{"authoring", QJsonObject{{"mode", "visual"}, {"flow", "missing.json"}}}});
+    workspace.configurationWritten(package + "/manifest.json");
+    QString reason;
+    if (workspace.flowEditor()->contextCurrent(&reason) ||
+        workspace.flowEditor()->prepareRun(&reason) || reason.isEmpty())
+      return 126;
+  }
+  // N13：非法原文跨步骤和草稿恢复保留，停在另一条步骤也不能保存/准备。
+  {
+    const QString package = temporary.filePath("pending-inputs.gcase");
+    QDir().mkpath(package);
+    auto document = flow;
+    document["steps"] = QJsonArray{
+        QJsonObject{{"id", "first"}, {"type", "sleep"}, {"args", QJsonObject{{"ms", 1}}}},
+        QJsonObject{{"id", "second"}, {"type", "sleep"}, {"args", QJsonObject{{"ms", 2}}}}};
+    write(package + "/manifest.json",
+          {{"authoring", QJsonObject{{"mode", "visual"}, {"flow", "flow.json"}}}});
+    write(package + "/case.json", {});
+    write(package + "/flow.json", document);
+    GameTest::FlowEditor editor;
+    editor.show();
+    if (!editor.openCase(package)) return 127;
+    QTreeWidget *steps = nullptr;
+    for (auto *tree : editor.findChildren<QTreeWidget *>())
+      if (tree->topLevelItemCount() == 2 &&
+          tree->topLevelItem(0)->data(0, Qt::UserRole).toJsonObject()["id"] == "first")
+        steps = tree;
+    if (!steps) return 128;
+    steps->setCurrentItem(steps->topLevelItem(0));
+    app.processEvents();
+    auto *field = editor.findChild<QWidget *>("flowArg_ms");
+    auto *number = field ? field->findChild<AuiNumberEdit *>() : nullptr;
+    if (!number) return 129;
+    number->setText("1e");
+    number->setModified(true);
+    steps->setCurrentItem(steps->topLevelItem(1));
+    app.processEvents();
+    QString reason;
+    if (!editor.hasPendingEdits() || editor.save(&reason) || editor.prepareRun(&reason)) return 130;
+    steps->setCurrentItem(steps->topLevelItem(0));
+    app.processEvents();
+    field = editor.findChild<QWidget *>("flowArg_ms");
+    number = field ? field->findChild<AuiNumberEdit *>() : nullptr;
+    if (!number || number->text() != "1e") return 131;
+    number->setText("10");
+    number->setModified(true);
+    editor.flushProperties();
+    if (!editor.save(&reason)) return 132;
+  }
+  // 同一文档按不同目标方案编译，设备覆盖优先于用例参数；重载必须跟随 manifest 新入口。
+  {
+    const QString package = temporary.filePath("profile.gcase");
+    QDir().mkpath(package);
+    write(package + "/manifest.json",
+          {{"authoring", QJsonObject{{"mode", "visual"}, {"flow", "flow.json"}}}});
+    auto document = flow;
+    document["steps"] =
+        QJsonArray{QJsonObject{{"id", "check"}, {"type", "assertTemplate"}, {"target", "onlyB"}}};
+    write(package + "/flow.json", document);
+    write(
+        package + "/case.json",
+        {{"profile", "A"},
+         {"params", QJsonObject{{"count", 1}}},
+         {"profiles",
+          QJsonObject{
+              {"A", QJsonObject{{"templates", QJsonObject{}}}},
+              {"B", QJsonObject{{"templates",
+                                 QJsonObject{{"onlyB", QJsonObject{{"path", "button.png"}}}}}}}}}});
+    GameTest::FlowEditor editor;
+    QString error;
+    if (!editor.openCase(package) || !editor.prepareRun(&error, "B", {{"count", 7}}) ||
+        !editor.preparedCompilation().source.contains("\"count\":7"))
+      return 116;
+    if (editor.prepareRun(&error, "A")) return 117;
+    auto newEntry = flow;
+    newEntry["id"] = "changedEntry";
+    write(package + "/alternate.json", newEntry);
+    write(package + "/manifest.json",
+          {{"authoring", QJsonObject{{"mode", "visual"}, {"flow", "alternate.json"}}}});
+    app.processEvents();
+    if (!editor.reloadCase() || editor.document()["id"] != "changedEntry") return 118;
+  }
+  // 本机创建子流程更新监听基线，无关历史输出不产生用例冲突。
+  {
+    const QString package = temporary.filePath("owned.gcase");
+    QDir().mkpath(package + "/results");
+    write(package + "/manifest.json",
+          {{"authoring", QJsonObject{{"mode", "visual"}, {"flow", "flow.json"}}}});
+    write(package + "/case.json", {});
+    auto parent = flow;
+    parent["steps"] = QJsonArray{QJsonObject{
+        {"id", "call"}, {"type", "subflow"}, {"args", QJsonObject{{"file", "child.json"}}}}};
+    write(package + "/flow.json", parent);
+    GameTest::FlowEditor editor;
+    QString error;
+    if (!editor.openCase(package)) return 119;
+    write(package + "/child.json", flow);
+    editor.acceptLocalWrite(package + "/child.json");
+    editor.refreshAssets();
+    write(package + "/results/history.json", {{"unrelated", true}});
+    app.processEvents();
+    if (!editor.prepareRun(&error)) return 120;
   }
   // 外部配置变更立即提示；不能静默套用到旧缓冲继续准备运行。
   {
@@ -696,6 +1187,55 @@ int main(int argc, char **argv) {
       offlineShown |= label->text().contains(QStringLiteral("设备已离线"));
     if (!offlineShown) return 83;
     if (argc >= 4 && !workspace.grab().save(QString::fromLocal8Bit(argv[3]))) return 26;
+    // N05：从宿主真实离线入口触发保护，录制在途不能被 startRun 清空。
+    {
+      GameTest::GameDevUi host;
+      host.openPackage(root);
+      host.show();
+      auto *visual = host.findChild<GameTest::VisualWorkspace *>();
+      if (!visual) return 135;
+      visual->setRunner(runner);
+      visual->applyDiscovery(discovery);
+      auto *preview = visual->findChild<GameTest::DeviceClient *>();
+      for (auto *button : visual->findChildren<QPushButton *>())
+        if (button->text() == QStringLiteral("连接")) button->click();
+      if (!preview || !spin([&] { return preview->connected() && !preview->busy(); })) return 136;
+      for (auto *combo : visual->findChildren<QComboBox *>())
+        if (combo->findText(QStringLiteral("操作设备")) >= 0) {
+          combo->setCurrentIndex(1);
+          QMetaObject::invokeMethod(combo, "activated", Q_ARG(int, 1));
+        }
+      if (!spin([&] { return !preview->busy(); })) return 137;
+      for (auto *box : visual->findChildren<QCheckBox *>())
+        if (box->text().contains(QStringLiteral("录制"))) box->setChecked(true);
+      if (!spin([&] { return !preview->busy(); })) return 138;
+      const int before = visual->flowEditor()->document()["steps"].toArray().size();
+      auto *canvas =
+          static_cast<GameTest::DeviceCanvas *>(visual->findChild<QWidget *>("visualDeviceCanvas"));
+      auto *offline = action(&host, QStringLiteral("离线跑"));
+      if (!canvas || !offline) return 139;
+      canvas->onAction("click", {{"x", 4}, {"y", 5}});
+      if (visual->canInspectRunResult()) return 140;
+      QTimer::singleShot(0, [] {
+        if (auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget()))
+          dialog->reject();
+      });
+      offline->trigger();
+      bool protectedRecording = false;
+      for (auto *label : host.findChildren<QLabel *>())
+        protectedRecording |= label->text().contains(QStringLiteral("录制动作完成"));
+      if (!protectedRecording) return 145;
+      if (visual->canInspectRunResult()) return 141;
+      if (!spin([&] {
+            return visual->flowEditor()->document()["steps"].toArray().size() > before;
+          }) ||
+          !preview->connected())
+        return 142;
+      QString error;
+      if (!visual->flowEditor()->save(&error)) return 143;
+      preview->stop();
+      if (!spin([&] { return !preview->active(); })) return 144;
+    }
     // 失败启动必须结束状态等待，不能遗留“连接中”。
     bool failed = false, stopped = false;
     GameTest::DeviceClient invalid;

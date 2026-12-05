@@ -185,8 +185,7 @@ void testTaskIdentity() {
 /// @brief 先失败后通过：strict 选择、final 不选择，首次失败保留且不重复计数。
 void testTaskAggregationAndRerunSelection() {
   const QString taskId = GameTest::taskIdentity("demo.case", "", "native", 1);
-  QJsonArray attempts{attemptResult(taskId, 1, "failed", 1),
-                      attemptResult(taskId, 2, "passed", 0)};
+  QJsonArray attempts{attemptResult(taskId, 1, "failed", 1), attemptResult(taskId, 2, "passed", 0)};
   const auto tasks = GameTest::buildTaskResults(attempts);
   CHECK(tasks.size() == 1);
   const auto task = tasks.first().toObject();
@@ -202,11 +201,9 @@ void testTaskAggregationAndRerunSelection() {
                              {"runId", "baseline"},
                              {"tasks", tasks},
                              {"attempts", attempts}};
-  const auto strict =
-      GameTest::buildRerunSelection(baseline, GameTest::RerunPolicy::Strict, {});
+  const auto strict = GameTest::buildRerunSelection(baseline, GameTest::RerunPolicy::Strict, {});
   CHECK(strict.failedTasks.size() == 1);
-  const auto finalOnly =
-      GameTest::buildRerunSelection(baseline, GameTest::RerunPolicy::Final, {});
+  const auto finalOnly = GameTest::buildRerunSelection(baseline, GameTest::RerunPolicy::Final, {});
   CHECK(finalOnly.failedTasks.isEmpty());
   CHECK(GameTest::selectedTasksForCase(strict, "demo.case", "", "native").size() == 1);
   CHECK(GameTest::selectedTasksForCase(strict, "demo.case", "", "other").isEmpty());
@@ -214,13 +211,13 @@ void testTaskAggregationAndRerunSelection() {
 
   // 声明跳过不是失败，不能进入默认重跑。
   const QString skippedId = GameTest::taskIdentity("demo.skipped", "", "", 1);
-  const auto skippedTasks = GameTest::buildTaskResults(
-      QJsonArray{attemptResult(skippedId, 1, "skipped", 0, false)});
-  const QJsonObject skippedBaseline{{"resultSchemaVersion", GameTest::kResultVersion},
-                                    {"runId", "baseline"},
-                                    {"tasks", skippedTasks},
-                                    {"attempts", QJsonArray{attemptResult(skippedId, 1, "skipped", 0,
-                                                                          false)}}};
+  const auto skippedTasks =
+      GameTest::buildTaskResults(QJsonArray{attemptResult(skippedId, 1, "skipped", 0, false)});
+  const QJsonObject skippedBaseline{
+      {"resultSchemaVersion", GameTest::kResultVersion},
+      {"runId", "baseline"},
+      {"tasks", skippedTasks},
+      {"attempts", QJsonArray{attemptResult(skippedId, 1, "skipped", 0, false)}}};
   CHECK(GameTest::buildRerunSelection(skippedBaseline, GameTest::RerunPolicy::Strict, {})
             .failedTasks.isEmpty());
 }
@@ -253,22 +250,22 @@ void testCommandBudgets() {
   if (powershell.isEmpty() || ping.isEmpty()) return;
   bool outputLimited = false;
   try {
-    GameTest::runCommand(
-        powershell, {"-NoProfile", "-Command", "[Console]::Out.Write('x' * 2097152)"}, 15000,
-        "budget", 1024, 1024);
+    GameTest::runCommand(powershell,
+                         {"-NoProfile", "-Command", "[Console]::Out.Write('x' * 2097152)"}, 15000,
+                         "budget", 1024, 1024);
   } catch (const GameTest::Error &error) {
     outputLimited = error.kind == "command_output";
-    if (!outputLimited) std::printf("budget: kind=%s message=%s\n", qPrintable(error.kind),
-                                    qPrintable(error.message));
+    if (!outputLimited)
+      std::printf("budget: kind=%s message=%s\n", qPrintable(error.kind),
+                  qPrintable(error.message));
   }
   CHECK(outputLimited);
 
   bool diagnosticsBounded = false;
   try {
     GameTest::runCommand(
-        powershell,
-        {"-NoProfile", "-Command", "[Console]::Error.Write('x' * 2097152); exit 1"}, 15000,
-        "diag", 64LL * 1024 * 1024, 1024);
+        powershell, {"-NoProfile", "-Command", "[Console]::Error.Write('x' * 2097152); exit 1"},
+        15000, "diag", 64LL * 1024 * 1024, 1024);
   } catch (const GameTest::Error &error) {
     diagnosticsBounded = error.kind == "command_failed" && error.message.size() < 600 &&
                          error.message.contains("[stderr truncated]");
@@ -280,10 +277,10 @@ void testCommandBudgets() {
 
   bool redacted = false;
   try {
-    GameTest::runCommand(powershell,
-                         {"-NoProfile", "-Command", "[Console]::Error.Write('secret'); exit 1",
-                          "-gp", "secret"},
-                         5000, "redact");
+    GameTest::runCommand(
+        powershell,
+        {"-NoProfile", "-Command", "[Console]::Error.Write('secret'); exit 1", "-gp", "secret"},
+        5000, "redact");
   } catch (const GameTest::Error &error) {
     redacted = error.message.contains("[redacted]") && !error.message.contains("secret");
   }
@@ -345,6 +342,25 @@ void testWaitPredicates() {
 }  // namespace
 
 int main() {
+  {
+    const QJsonObject first{{"type", "adb"},
+                            {"adb", QJsonObject{{"serial", "lease-regression-device"}}},
+                            {"resourceId", "alias-a"}};
+    auto same = first;
+    same["resourceId"] = "alias-b";
+    CHECK(GameTest::resourceLeasePath(first) == GameTest::resourceLeasePath(same));
+    GameTest::ResourceLease owner(first);
+    CHECK(owner.tryLock());
+    GameTest::ResourceLease conflict(same);
+    CHECK(!conflict.tryLock());
+    auto other = first;
+    other["adb"] = QJsonObject{{"serial", "lease-regression-other"}};
+    GameTest::ResourceLease physicalConflict(other);
+    CHECK(!physicalConflict.tryLock());
+    other["resourceId"] = "alias-b";
+    GameTest::ResourceLease rollbackCheck(other);
+    CHECK(rollbackCheck.tryLock());
+  }
   const QJsonObject adb{{"type", "adb"}, {"adb", QJsonObject{{"serial", "same-device"}}}};
   const QString lockPath = GameTest::resourceLeasePath(adb);
   QLockFile first(lockPath), second(lockPath);
@@ -359,7 +375,16 @@ int main() {
       {"type", "adb"}, {"resourceId", "physical-1"}, {"adb", QJsonObject{{"serial", "alias-a"}}}};
   const QJsonObject aliasB{
       {"type", "adb"}, {"resourceId", "physical-1"}, {"adb", QJsonObject{{"serial", "alias-b"}}}};
-  CHECK(GameTest::resourceLeasePath(aliasA) == GameTest::resourceLeasePath(aliasB));
+  CHECK(GameTest::resourceLeasePath(aliasA) != GameTest::resourceLeasePath(aliasB));
+  bool commonPhysicalLock = false;
+  for (const auto &path : GameTest::resourceLeasePaths(aliasA))
+    commonPhysicalLock |= GameTest::resourceLeasePaths(aliasB).contains(path);
+  CHECK(commonPhysicalLock);
+  {
+    GameTest::ResourceLease owner(aliasA), conflict(aliasB);
+    CHECK(owner.tryLock());
+    CHECK(!conflict.tryLock());
+  }
   CHECK(GameTest::resourceLeasePath({{"type", "window"}, {"resourceId", "one"}}) ==
         GameTest::resourceLeasePath({{"type", "window"}, {"resourceId", "two"}}));
   testCropClientFrame();

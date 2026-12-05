@@ -69,19 +69,31 @@ int superviseLaneGroup(const RunOptions &options, const QString &root, const QSt
   QMap<QString, QJsonObject> planned;
   QStringList planIds;
   std::map<QString, std::unique_ptr<QLockFile>> leases;
+  QSet<QString> failedLeases;
   QSet<QString> denied;
+  // 组进程由外层统一持有传输锁与附加身份锁，子 lane 不再次竞争同一把锁。
   for (const auto &value : plan) {
     const auto task = value.toObject();
     planned[task["taskId"].toString()] = task;
     planIds << task["taskId"].toString();
-    const QString path =
-        options.image.isEmpty() ? resourceLeasePath(task["source"].toObject()) : QString();
-    if (path.isEmpty() || leases.count(path)) continue;
-    auto lease = std::make_unique<QLockFile>(path);
-    lease->setStaleLockTime(0);
-    if (!lease->tryLock()) denied.insert(task["targetId"].toString());
-    leases[path] = std::move(lease);
+    const auto paths =
+        options.image.isEmpty() ? resourceLeasePaths(task["source"].toObject()) : QStringList();
+    for (const auto &path : paths) {
+      if (failedLeases.contains(path)) {
+        denied.insert(task["targetId"].toString());
+        continue;
+      }
+      if (leases.count(path)) continue;
+      auto lease = std::make_unique<QLockFile>(path);
+      lease->setStaleLockTime(0);
+      if (!lease->tryLock()) {
+        failedLeases.insert(path);
+        denied.insert(task["targetId"].toString());
+      } else
+        leases[path] = std::move(lease);
+    }
   }
+  // 固化任务与策略后再启动子进程；拒绝的目标随控制请求传递，不能漏跑或假成功。
   const QString request = QDir(root).filePath("group-request.json");
   ResultWriter::save(request, {{"runId", runId}, {"tasks", plan}});
   const QString gatePath = QDir(root).filePath("gate-policy.json");

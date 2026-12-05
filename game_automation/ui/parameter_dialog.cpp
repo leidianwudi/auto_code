@@ -1,3 +1,7 @@
+/**
+ * @file parameter_dialog.cpp
+ * @brief 编辑本次运行参数覆盖；未勾选项继承默认值，取消不修改调用方数据。
+ */
 #include "parameter_dialog.h"
 
 #include <QCheckBox>
@@ -15,6 +19,7 @@
 #include "src/util/ui/component/aui_number_edit.h"
 
 namespace GameTest {
+/// @brief 根据流程变量生成参数表，校验整个候选后一次替换覆盖对象。
 bool editRunParameters(QWidget *parent, const QJsonObject &defaults, QJsonObject *overrides) {
   if (!overrides) return false;
   QDialog dialog(parent);
@@ -30,6 +35,7 @@ bool editRunParameters(QWidget *parent, const QJsonObject &defaults, QJsonObject
     QJsonValue::Type type;
   };
   QVector<Field> fields;
+  // 仅展示支持人工输入的基础类型，对象型步骤输出不作为运行覆盖输入。
   for (auto it = defaults.begin(); it != defaults.end(); ++it) {
     if (!it.value().isString() && !it.value().isDouble() && !it.value().isBool()) continue;
     const auto value = (overrides->contains(it.key()) ? overrides->value(it.key()) : it.value());
@@ -68,6 +74,7 @@ bool editRunParameters(QWidget *parent, const QJsonObject &defaults, QJsonObject
   dialog.setMinimumWidth(460);
   dialog.resize(460, dialog.sizeHint().height());
   while (dialog.exec() == QDialog::Accepted) {
+    // 在副本上应用勾选项，任一校验失败保留原覆盖和整张表的输入。
     auto candidate = *overrides;
     bool valid = true;
     for (const auto &field : fields) {

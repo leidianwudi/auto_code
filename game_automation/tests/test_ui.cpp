@@ -1,4 +1,5 @@
 #include <QApplication>
+#include <QComboBox>
 #include <QDir>
 #include <QElapsedTimer>
 #include <QFile>
@@ -27,6 +28,7 @@
 #include "game_automation/ui/annotation_session.h"
 #include "game_automation/ui/game_dev_ui.h"
 #include "game_automation/ui/image_annotator.h"
+#include "game_automation/ui/visual_workspace.h"
 #include "src/util/common/code_constants.h"
 #include "src/util/ui/code/code_editor.h"
 #include "src/util/ui/component/aui_style.h"
@@ -37,6 +39,15 @@ int main(int argc, char **argv) {
   std::setvbuf(stdout, nullptr, _IONBF, 0);
   std::puts("ui: application");
   QApplication app(argc, argv);
+  auto waitFor = [&](const std::function<bool()> &ready) {
+    QElapsedTimer timer;
+    timer.start();
+    while (!ready() && timer.elapsed() < 8000) {
+      app.processEvents();
+      QThread::msleep(5);
+    }
+    return ready();
+  };
   QCoreApplication::setOrganizationName("AutoCodeTests");
   QCoreApplication::setApplicationName("GameUiTests");
   if (app.arguments().contains("--write-draft-and-exit")) {
@@ -150,45 +161,53 @@ int main(int argc, char **argv) {
     const QString attemptB = taskB + "|a1";
     const auto started = [](const QString &task, const QString &target, const QString &attempt,
                             const QString &directory) {
-      return QJsonObject{{"type", "workerStarted"},
-                         {"runId", "root"},
-                         {"taskId", task},
-                         {"targetId", target},
-                         {"attemptId", attempt},
-                         {"round", 1},
+      return QJsonObject{{"type", "workerStarted"},     {"runId", "root"},      {"taskId", task},
+                         {"targetId", target},          {"attemptId", attempt}, {"round", 1},
                          {"resultDirectory", directory}};
     };
     const auto worker = [](const QString &task, const QString &target, const QString &attempt,
                            const QJsonObject &detail) {
-      return QJsonObject{{"type", "worker"},
-                         {"runId", "root"},
-                         {"taskId", task},
-                         {"targetId", target},
-                         {"attemptId", attempt},
-                         {"round", 1},
+      return QJsonObject{{"type", "worker"},   {"runId", "root"},      {"taskId", task},
+                         {"targetId", target}, {"attemptId", attempt}, {"round", 1},
                          {"event", detail}};
     };
-    const auto artifact = QJsonObject{{"type", "artifact"},
-                                      {"path", "evidence/1-shot.png"},
-                                      {"frameId", 1}};
+    const auto artifact =
+        QJsonObject{{"type", "artifact"}, {"path", "evidence/1-shot.png"}, {"frameId", 1}};
     const auto observation = [](const QString &label) {
       return QJsonObject{
           {"type", "observation"},
           {"function", "findTemplate"},
-          {"result", QJsonObject{{"frameId", 1},
-                                 {"name", "button"},
-                                 {"items", QJsonArray{QJsonObject{{"cls", label},
-                                                                  {"conf", 0.9},
-                                                                  {"x", 5},
-                                                                  {"y", 5},
-                                                                  {"w", 10},
-                                                                  {"h", 10}}}}}}};
+          {"result",
+           QJsonObject{
+               {"frameId", 1},
+               {"name", "button"},
+               {"items",
+                QJsonArray{QJsonObject{
+                    {"cls", label}, {"conf", 0.9}, {"x", 5}, {"y", 5}, {"w", 10}, {"h", 10}}}}}}};
     };
     window.injectRunnerEvent(started(taskA, "lane-a", attemptA, laneA));
     window.injectRunnerEvent(started(taskB, "lane-b", attemptB, laneB));
+    // 尚无证据时也要显式同步两页选择，不能等第一张截图才校正投影。
+    auto *visualAttempts = window.findChild<QComboBox *>("visualAttempts");
+    auto *sourceAttempts = window.findChild<QComboBox *>("gameAttempts");
+    if (!visualAttempts || !sourceAttempts ||
+        visualAttempts->currentData().toString() != window.currentAttemptKey() ||
+        sourceAttempts->currentData().toString() != window.currentAttemptKey() ||
+        !window.currentAttemptKey().contains("lane-a"))
+      return 65;
     window.injectRunnerEvent(worker(taskA, "lane-a", attemptA, artifact));
+    // A 已有图、B 尚无图，切到 B 必须撤销 A 的运行画面，再切回 A。
+    const QString firstKey = window.currentAttemptKey();
+    QString emptyKey;
+    for (const auto &key : window.attemptKeys())
+      if (key.contains("lane-b")) emptyKey = key;
+    if (emptyKey.isEmpty() || !window.selectAttempt(emptyKey) ||
+        !window.attemptImage(emptyKey).isNull() ||
+        visualAttempts->currentData().toString() != emptyKey || !window.selectAttempt(firstKey))
+      return 66;
     window.injectRunnerEvent(worker(taskB, "lane-b", attemptB, artifact));
     window.injectRunnerEvent(worker(taskA, "lane-a", attemptA, observation("lane-a")));
+    if (!waitFor([&] { return window.previewLabels().contains("lane-a 0.90"); })) return 67;
     if (!window.currentAttemptKey().contains("lane-a") ||
         !window.previewLabels().contains("lane-a 0.90"))
       return 46;
@@ -204,14 +223,28 @@ int main(int argc, char **argv) {
       if (key.contains("lane-b")) keyB = key;
     }
     if (keyA.isEmpty() || keyB.isEmpty() || !window.selectAttempt(keyB) ||
-        !window.previewLabels().contains("lane-b 0.90") ||
+        !waitFor([&] { return window.previewLabels().contains("lane-b 0.90"); }) ||
         window.previewLabels().contains("lane-a 0.90") ||
         window.attemptImage(keyB).pixelColor(1, 1) != QColor(Qt::blue))
       return 48;
-    if (!window.selectAttempt(keyA) || !window.previewLabels().contains("lane-a 0.90") ||
+    if (!window.selectAttempt(keyA) ||
+        !waitFor([&] { return window.previewLabels().contains("lane-a 0.90"); }) ||
         window.attemptImage(keyA).pixelColor(1, 1) != QColor(Qt::red) ||
         window.attemptObservation(keyA)["frameId"].toInt() != 1)
       return 49;
+    // N12：可视化页的人工选择与源码页采用同一固定历史规则。
+    auto *visual = window.findChild<GameTest::VisualWorkspace *>();
+    if (!visual) return 68;
+    visualAttempts->setCurrentIndex(visualAttempts->findData(keyA));
+    QMetaObject::invokeMethod(visualAttempts, "activated",
+                              Q_ARG(int, visualAttempts->currentIndex()));
+    if (visual->followLatestAttempts()) return 69;
+    const QString nextTask = "demo.case|lane-a||r2", nextAttempt = nextTask + "|a1";
+    window.injectRunnerEvent(started(nextTask, "lane-a", nextAttempt, laneA));
+    if (window.currentAttemptKey() != keyA) return 70;
+    visual->setFollowLatestAttempts(true);
+    if (window.currentAttemptKey() == keyA || !window.currentAttemptKey().contains(nextAttempt))
+      return 71;
   }
   GameTest::ImageAnnotator preview;
   QImage image(640, 480, QImage::Format_RGB32);
@@ -373,16 +406,14 @@ int main(int argc, char **argv) {
     QDir().mkpath(editorPackage);
     const auto writeJson = [](const QString &path, const QJsonObject &object) {
       QFile output(path);
-      return output.open(QIODevice::WriteOnly) &&
-             output.write(QJsonDocument(object).toJson()) > 0;
+      return output.open(QIODevice::WriteOnly) && output.write(QJsonDocument(object).toJson()) > 0;
     };
-    if (!writeJson(editorPackage + "/manifest.json",
-                   {{"schemaVersion", 2},
-                    {"engineApiVersion", 1},
-                    {"capabilityVersion", 1},
-                    {"gameId", "demo"},
-                    {"id", "editor"},
-                    {"entry", "main.ac"}}) ||
+    if (!writeJson(editorPackage + "/manifest.json", {{"schemaVersion", 2},
+                                                      {"engineApiVersion", 1},
+                                                      {"capabilityVersion", 1},
+                                                      {"gameId", "demo"},
+                                                      {"id", "editor"},
+                                                      {"entry", "main.ac"}}) ||
         !writeJson(editorPackage + "/case.json", {{"source", QJsonObject{{"type", "none"}}}}))
       return 53;
     QFile main(editorPackage + "/main.ac");

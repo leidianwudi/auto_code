@@ -1,5 +1,6 @@
 #include "ldplayer_provider.h"
 
+#include <QDateTime>
 #include <QDir>
 #include <QElapsedTimer>
 #include <QFileInfo>
@@ -11,6 +12,7 @@
 
 #include "game_automation/capability/util/command_runner.h"
 #include "game_automation/runner/game_types.h"
+#include "game_automation/runner/run_support.h"
 
 namespace GameTest {
 namespace {
@@ -36,22 +38,22 @@ QString registryDirectory(QString value) {
     if (numeric) value = value.left(comma);
   }
   const QFileInfo info(value);
-  return info.isFile() || value.endsWith(".exe", Qt::CaseInsensitive) ? info.absolutePath()
-                                                                      : value;
+  return info.isFile() || value.endsWith(".exe", Qt::CaseInsensitive) ? info.absolutePath() : value;
 }
 }  // namespace
 QStringList LdPlayerProvider::installations() {
   QStringList candidates;
   for (const auto &root : {"C:/", "D:/", "E:/"})
-    for (const auto &name : {"LDPlayer/LDPlayer9", "LDPlayer/LDPlayer14", "leidian/LDPlayer9",
-                             "leidian/LDPlayer14", "common/leidian/LDPlayer9",
-                             "common/leidian/LDPlayer14", "LDPlayer"})
+    for (const auto &name :
+         {"LDPlayer/LDPlayer9", "LDPlayer/LDPlayer14", "leidian/LDPlayer9", "leidian/LDPlayer14",
+          "common/leidian/LDPlayer9", "common/leidian/LDPlayer14", "LDPlayer"})
       candidates << QDir(root).filePath(name);
   for (const auto &key :
        {"HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall",
         "HKEY_LOCAL_MACHINE\\SOFTWARE\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall",
         "HKEY_CURRENT_USER\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall",
-        "HKEY_CURRENT_USER\\SOFTWARE\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall"}) {
+        "HKEY_CURRENT_"
+        "USER\\SOFTWARE\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall"}) {
     QSettings registry(QString::fromLatin1(key), QSettings::NativeFormat);
     for (const auto &group : registry.childGroups()) {
       registry.beginGroup(group);
@@ -90,12 +92,11 @@ QJsonArray LdPlayerProvider::parseInstances(const QString &output) {
     if (!valid || index < 0 || seen.contains(index))
       throw Error(ExitEnvironment, "device_discovery", "Invalid or duplicate instance index");
     seen.insert(index);
-    result.append(QJsonObject{
-        {"index", index},
-        {"name", fields.mid(1, nameCount).join(',')},
-        {"running", fields[fields.size() - trailing + 2].trimmed() == "1"},
-        {"pid", fields[fields.size() - trailing + 3].toLongLong()},
-        {"serial", ""}});
+    result.append(QJsonObject{{"index", index},
+                              {"name", fields.mid(1, nameCount).join(',')},
+                              {"running", fields[fields.size() - trailing + 2].trimmed() == "1"},
+                              {"pid", fields[fields.size() - trailing + 3].toLongLong()},
+                              {"serial", ""}});
     if (result.size() > 256) throw Error(ExitEnvironment, "device_discovery", "Too many instances");
   }
   return result;
@@ -105,6 +106,81 @@ void LdPlayerProvider::launch(const QString &directory, int index) {
     throw Error(ExitPackage, "device_discovery", "Invalid LDPlayer installation or instance index");
   runCommand(consolePath(directory), {"launch", "--index", QString::number(index)}, 10000,
              "launch LDPlayer instance");
+}
+/// @brief 设备列表按 ADB 程序复用；包名核验只查询在线目标，保留每目标诊断。
+QJsonObject LdPlayerProvider::inspectTargets(const QJsonObject &request) {
+  const auto targets = request["targets"].toArray();
+  if (targets.isEmpty() || targets.size() > 64)
+    throw Error(ExitPackage, "target.inspect", QStringLiteral("请选择 1–64 个查询目标"));
+  QMap<QString, QMap<QString, QString>> states;
+  qint64 sampledAt = QDateTime::currentMSecsSinceEpoch();
+  QJsonArray results;
+  for (const auto &value : targets) {
+    const auto target = value.toObject();
+    if (target["type"] != "adb")
+      throw Error(ExitPackage, "target.inspect", QStringLiteral("只读设备查询仅支持 ADB 目标"));
+    resourceLeasePaths(target);  // 使用执行层的服务命名空间约束，但不获取控制租约。
+    const auto adb = target["adb"].toObject();
+    const QString program = adb.value("path").toString("adb");
+    const QString serial = adb["serial"].toString().trimmed();
+    if (!states.contains(program)) {
+      auto &table = states[program];
+      const auto output =
+          QString::fromUtf8(runCommand(program, {"devices", "-l"}, 10000, "query ADB devices"));
+      for (const auto &line : output.split('\n')) {
+        const auto fields = line.trimmed().split(QRegularExpression("\\s+"), Qt::SkipEmptyParts);
+        if (fields.size() >= 2 && fields.first() != "List" && !fields.first().startsWith('*'))
+          table[fields[0]] = fields[1];
+      }
+    }
+    QJsonObject result{{"id", target["id"]},
+                       {"serial", serial},
+                       {"state", states[program].value(serial, "missing")},
+                       {"androidPackage", target["androidPackage"]}};
+    if (result["state"] == "device" &&
+        (request["includeApps"].toBool() || !target["androidPackage"].toString().isEmpty())) {
+      try {
+        const auto output =
+            QString::fromUtf8(runCommand(program, {"-s", serial, "shell", "pm", "list", "packages"},
+                                         10000, "query installed applications"));
+        QJsonArray apps;
+        for (const auto &line : output.split('\n')) {
+          const auto text = line.trimmed();
+          if (text.startsWith("package:")) apps.append(text.mid(8));
+        }
+        result["apps"] = apps;
+        if (!target["androidPackage"].toString().isEmpty())
+          result["packageInstalled"] = apps.contains(target["androidPackage"]);
+      } catch (const Error &failure) {
+        result["queryError"] = failure.message;
+      }
+    }
+    results.append(result);
+  }
+  // 应用枚举可能较久，结束前刷新状态，采样时间与最后一次列表查询对应。
+  if (QDateTime::currentMSecsSinceEpoch() - sampledAt > 5000) {
+    sampledAt = QDateTime::currentMSecsSinceEpoch();
+    for (auto it = states.begin(); it != states.end(); ++it) {
+      it.value().clear();
+      const auto output =
+          QString::fromUtf8(runCommand(it.key(), {"devices", "-l"}, 10000, "refresh ADB devices"));
+      for (const auto &line : output.split('\n')) {
+        const auto fields = line.trimmed().split(QRegularExpression("\\s+"), Qt::SkipEmptyParts);
+        if (fields.size() >= 2 && fields.first() != "List" && !fields.first().startsWith('*'))
+          it.value()[fields[0]] = fields[1];
+      }
+    }
+    for (int i = 0; i < results.size(); ++i) {
+      auto result = results[i].toObject();
+      const auto source = targets[i].toObject()["adb"].toObject();
+      result["state"] = states[source.value("path").toString("adb")].value(
+          result["serial"].toString(), "missing");
+      results[i] = result;
+    }
+  }
+  return {{"sampledAt", sampledAt},
+          {"completedAt", QDateTime::currentMSecsSinceEpoch()},
+          {"targets", results}};
 }
 QJsonObject LdPlayerProvider::inspect(const QString &directory) {
   const QString root = QFileInfo(directory).canonicalFilePath();

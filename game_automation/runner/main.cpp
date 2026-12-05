@@ -12,6 +12,7 @@
 #include "case_executor.h"
 #include "console_output.h"
 #include "device_session.h"
+#include "game_automation/authoring/package_inputs.h"
 #include "game_automation/capability/api_contract.h"
 #include "game_automation/capability/game_api.h"
 #include "game_automation/capability/screen/dxgi_capture.h"
@@ -54,34 +55,15 @@ int main(int argc, char **argv) {
   try {
     QMap<QString, QString> values;
     QSet<QString> flags;
-    const QSet<QString> valueOptions{"--run",
-                                     "--worker",
-                                     "--probe",
-                                     "--output",
-                                     "--models-root",
-                                     "--image",
-                                     "--run-id",
-                                     "--attempt-id",
-                                     "--task-id",
-                                     "--attempt",
-                                     "--repeat",
-                                     "--probe-session",
-                                     "--targets",
-                                     "--gates",
-                                     "--baseline",
-                                     "--rerun-failed",
-                                     "--rerun-policy",
-                                     "--check-package",
-                                     "--group-root",
-                                     "--group-generation",
-                                     "--group-denied",
-                                     "--devices",
-                                     "--device-session",
-                                     "--debug-until",
-                                     "--start-instance",
-                                     "--instance",
-                                     "--params",
-                                     "--source"};
+    const QSet<QString> valueOptions{
+        "--run",          "--worker",         "--probe",           "--output",
+        "--models-root",  "--image",          "--run-id",          "--attempt-id",
+        "--task-id",      "--attempt",        "--repeat",          "--probe-session",
+        "--targets",      "--gates",          "--baseline",        "--rerun-failed",
+        "--rerun-policy", "--check-package",  "--group-root",      "--group-generation",
+        "--group-denied", "--devices",        "--inspect-targets", "--device-session",
+        "--debug-until",  "--start-instance", "--instance",        "--params",
+        "--source",       "--profile"};
     const QSet<QString> flagOptions{"--list-adapters",
                                     "--version",
                                     "--list-capabilities",
@@ -120,6 +102,15 @@ int main(int argc, char **argv) {
       writer.event("instanceStarted", {{"index", index}});
       return 0;
     }
+    if (values.contains("--inspect-targets")) {
+      QJsonObject request;
+      QString error;
+      if (!GameTest::readJsonObject(values["--inspect-targets"], 1024 * 1024, &request, &error))
+        throw GameTest::Error(GameTest::ExitPackage, "target.inspect", error);
+      writer.event("targetInspection",
+                   {{"result", GameTest::LdPlayerProvider::inspectTargets(request)}});
+      return 0;
+    }
     if (values.contains("--devices")) {
       QJsonObject result;
       if (values["--devices"] == "auto")
@@ -149,8 +140,10 @@ int main(int argc, char **argv) {
       QJsonObject info{
           {"name", "game_runner"},
           {"version", GameTest::kRunnerVersion},
-          {"features", QJsonArray{"deviceSession.v1", "ldplayerDiscovery.v1", "flow.v1",
-                                  "flowDebug.v1", "framePinnedMatch.v1", "actionOutcome.v1"}},
+          {"features",
+           QJsonArray{"deviceSession.v1", "ldplayerDiscovery.v1", "flow.v1", "flowDebug.v1",
+                      "framePinnedMatch.v1", "actionOutcome.v1", "safeAdbLease.v1",
+                      "packageInputs.v1", "targetOverrides.v1", "targetInspect.v1"}},
           {GameTest::Protocol::kEngineApiVersion, AcApi::kVersion},
           {GameTest::Protocol::kCapabilityVersion, GameTest::kCapabilityVersion},
           {"protocolVersion", GameTest::kProtocolVersion},
@@ -192,7 +185,7 @@ int main(int argc, char **argv) {
           "game_runner --device-session <config.json> --output <dir> --control-stdin "
           "[--allow-input]\n"
           "game_runner --run <case> --debug-flow [--debug-until <stepId>] --control-stdin\n"
-          "            [--params <json>] [--source <json>] [--allow-input]\n"
+          "            [--params <json>] [--source <json>] [--profile <name>] [--allow-input]\n"
           "game_runner --version --json | --list-capabilities --json");
       return 0;
     }
@@ -300,6 +293,7 @@ int main(int argc, char **argv) {
         !GameTest::readJsonObject(values["--params"], 1024 * 1024, &options.parameterOverrides,
                                   &readError))
       throw GameTest::Error(GameTest::ExitPackage, "package", readError);
+    options.profileOverride = values.value("--profile");
     if (values.contains("--source") &&
         !GameTest::readJsonObject(values["--source"], 1024 * 1024, &options.sourceOverride,
                                   &readError))
@@ -320,6 +314,9 @@ int main(int argc, char **argv) {
         throw GameTest::Error(GameTest::ExitPackage, "package",
                               "--rerun-policy must be strict or final");
     }
+    if (options.multi && values.contains("--profile"))
+      throw GameTest::Error(GameTest::ExitPackage, "package",
+                            "Use per-target profile for multi runs");
     if (options.multi && values.contains("--source"))
       throw GameTest::Error(GameTest::ExitPackage, "package",
                             "Use targets for multi source overrides");
@@ -345,8 +342,11 @@ int main(int argc, char **argv) {
                             "--probe requires --image and cannot send real input");
     return GameTest::runSuite(options, g_cancelled);
   } catch (const GameTest::Error &error) {
-    writer.event(GameTest::Protocol::kError,
-                 {{"exitCode", error.code}, {"kind", error.kind}, {"message", error.message}});
+    QJsonObject diagnostic{
+        {"exitCode", error.code}, {"kind", error.kind}, {"message", error.message}};
+    if (const auto *input = dynamic_cast<const GameTest::PackageInputError *>(&error))
+      diagnostic["details"] = input->details;
+    writer.event(GameTest::Protocol::kError, diagnostic);
     return error.code;
   } catch (const std::exception &error) {
     writer.event(GameTest::Protocol::kError,

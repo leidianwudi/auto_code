@@ -1,3 +1,7 @@
+/**
+ * @file result_writer.cpp
+ * @brief 统一封装 JSONL 事件、持久化证据索引和原子结果文件。
+ */
 #include "result_writer.h"
 
 #include <QDir>
@@ -13,6 +17,7 @@ namespace GameTest {
 namespace {
 thread_local std::function<void(const QJsonObject &)> g_eventSink;
 }
+/// @brief 临时替换当前线程的事件接收器，退出作用域后恢复上一层接收器。
 ResultWriter::EventScope::EventScope(std::function<void(const QJsonObject &)> sink)
     : m_previous(std::move(g_eventSink)) {
   g_eventSink = std::move(sink);
@@ -22,6 +27,7 @@ ResultWriter::EventScope::~EventScope() { g_eventSink = std::move(m_previous); }
 ResultWriter::ResultWriter(QString runId, QString attemptId, QString taskId)
     : m_runId(std::move(runId)), m_attemptId(std::move(attemptId)), m_taskId(std::move(taskId)) {}
 
+/// @brief 在锁内补齐运行身份并发布事件，线程本地事件接收器用于组执行转发。
 void ResultWriter::event(const QString &type, QJsonObject data) {
   std::lock_guard lock(m_mutex);
   data["protocolVersion"] = kProtocolVersion;

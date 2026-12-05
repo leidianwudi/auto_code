@@ -1,3 +1,7 @@
+/**
+ * @file flow_value_editor.cpp
+ * @brief 创建带类型的流程值编辑器，在字面值和变量引用之间保持明确的数据结构。
+ */
 #include "flow_value_editor.h"
 
 #include <QComboBox>
@@ -9,6 +13,7 @@
 #include "src/util/ui/component/aui_number_edit.h"
 
 namespace GameTest {
+/// @brief 控件类型从 JSON 值恢复，提交时保持数字、文本、布尔与变量引用的类型边界。
 QWidget *createFlowValueEditor(QWidget *parent, QObject *receiver, const QJsonValue &value,
                                const QJsonObject &variables,
                                const std::function<void(const QJsonValue &)> &commit) {
@@ -44,6 +49,7 @@ QWidget *createFlowValueEditor(QWidget *parent, QObject *receiver, const QJsonVa
   stack->setCurrentIndex(index);
   layout->addWidget(kind);
   layout->addWidget(stack, 1);
+  // 非法数值留在控件内供用户修正，不用默认值覆盖原流程内容。
   auto apply = [=] {
     if (kind->currentIndex() == 0) {
       double value;

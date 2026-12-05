@@ -93,6 +93,32 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(stored["exitCode"], code)
         return stored
 
+    @unittest.skipUnless(OPTIONS.backend_fixture, "requires command fixture")
+    def test_read_only_target_inspection(self):
+        """Online/app checks report per-target state without sending any input commands."""
+        fixture = str(Path(OPTIONS.backend_fixture).resolve())
+        request = self.root / "inspect.json"
+        write_json(request, dict(includeApps=True, targets=[
+            dict(id="online", type="adb", adb=dict(path=fixture, serial="test-device"),
+                 androidPackage="com.example.game"),
+            dict(id="offline", type="adb", adb=dict(path=fixture, serial="offline-device")),
+            dict(id="missing", type="adb", adb=dict(path=fixture, serial="missing-device")),
+        ]))
+        environment = os.environ.copy()
+        log = self.root / "query-log"
+        environment["GAME_BACKEND_FIXTURE_LOG"] = str(log)
+        completed = subprocess.run([RUNNER, "--inspect-targets", str(request)],
+                                   capture_output=True, timeout=30, env=environment)
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        report = json.loads(completed.stdout)["result"]
+        rows = {item["id"]: item for item in report["targets"]}
+        self.assertEqual(rows["online"]["state"], "device")
+        self.assertTrue(rows["online"]["packageInstalled"])
+        self.assertEqual(rows["offline"]["state"], "offline")
+        self.assertEqual(rows["missing"]["state"], "missing")
+        commands = [json.loads(line) for line in (log / "commands.jsonl").read_text("utf-8").splitlines()]
+        self.assertFalse(any("input" in command or "screencap" in command for command in commands))
+
     def test_multi_isolates_timeout_and_records_pending_cancellations(self):
         """Queued targets still receive one durable terminal per round after cancellation."""
         path = self.package('call("game","sleep",{ms:5000});',
@@ -145,6 +171,22 @@ class RunnerTests(unittest.TestCase):
         (snapshot / "main.ac").write_text('call("game","echo",{});', "utf-8")
         changed = self.run_case(snapshot, 4)
         self.assertIn("changed", changed["attempts"][0]["failure"]["message"])
+
+    def test_snapshot_freezes_builtin_for_deep_entry(self):
+        """Deep entries use the same frozen declaration instead of installation discovery."""
+        path = self.package('call("game","echo",{});', "deep_builtin")
+        deep = path / "scripts" / "deep"
+        deep.mkdir(parents=True)
+        (path / "main.ac").replace(deep / "main.ac")
+        manifest = json.loads((path / "manifest.json").read_text("utf-8"))
+        manifest["entry"] = "scripts/deep/main.ac"
+        write_json(path / "manifest.json", manifest)
+        builtin = Path(__file__).resolve().parents[2] / "file" / "builtin.d.ac"
+        (path / "builtin.d.ac").write_bytes(builtin.read_bytes())
+        report = self.run_case(path)
+        snapshot = next((Path(report["resultDirectory"]) / "snapshots").iterdir())
+        self.assertEqual((snapshot / "builtin.d.ac").read_bytes(),
+                         (snapshot / "scripts/deep/builtin.d.ac").read_bytes())
 
     def test_snapshot_copies_only_declared_inputs(self):
         """R3: unreferenced .env/drafts stay out; declared inputs and templates are frozen."""

@@ -1,3 +1,7 @@
+/**
+ * @file execution_control.cpp
+ * @brief 读取宿主控制消息，并按运行及尝试身份分发调试命令与输入确认。
+ */
 #include "execution_control.h"
 
 #include <QHash>
@@ -16,6 +20,7 @@ QString controlKey(const QString &runId, const QString &attemptId) {
   return runId + '\n' + attemptId;
 }
 }  // namespace
+/// @brief 控制线程只写有界队列，调试执行由对应尝试线程消费。
 void postFlowDebugCommand(const QJsonObject &message) {
   std::lock_guard lock(g_contextMutex);
   if (g_debugCommands.size() < 64) g_debugCommands.append(message);
@@ -26,6 +31,7 @@ QJsonArray takeFlowDebugCommands() {
   g_debugCommands = {};
   return result;
 }
+/// @brief 尝试注册与析构成对管理，避免迟到确认命中已销毁的上下文。
 LaneRegistration::LaneRegistration(const QString &runId, const QString &attemptId,
                                    GameContext &context)
     : m_key(controlKey(runId, attemptId)) {
@@ -36,6 +42,7 @@ LaneRegistration::~LaneRegistration() {
   std::lock_guard lock(g_contextMutex);
   g_contexts.remove(m_key);
 }
+/// @brief 独立控制线程轮询管道，输入确认按 runId/attemptId 精确路由。
 ExecutionControl::ExecutionControl(bool enabled, std::atomic_bool &cancelled) {
   if (!enabled) return;
   m_thread = std::thread([this, &cancelled] {

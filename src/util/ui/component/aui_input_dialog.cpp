@@ -82,9 +82,10 @@ private:
 }  // namespace
 
 QString AuiInputDialog::getText(QWidget *parent, const QString &title, const QString &label,
-                                const QString &init, bool compact) {
+                                const QString &init, bool compact, bool *ok) {
   InputDialog dlg(title, label, init, parent, compact);
   const bool accepted = dlg.exec() == QDialog::Accepted;
+  if (ok) *ok = accepted;
   if (!accepted) return QString();
   return dlg.text();
 }

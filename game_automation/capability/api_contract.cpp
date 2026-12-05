@@ -1,3 +1,7 @@
+/**
+ * @file api_contract.cpp
+ * @brief 生成能力描述与参数约束，供 runner 预检和可视化表单共享。
+ */
 #include "api_contract.h"
 
 #include <QMap>
@@ -6,6 +10,7 @@
 #include "game_automation/runner/game_types.h"
 
 namespace GameTest {
+/// @brief 根据来源与构建能力生成可执行动作集合，不把界面可见动作等同于设备支持。
 QStringList backendCapabilities(const QJsonObject &source) {
   const QString type = source["type"].toString();
   QStringList caps;
@@ -28,6 +33,7 @@ QStringList backendCapabilities(const QJsonObject &source) {
   return caps;
 }
 
+/// @brief 在执行前核对包声明的能力；缺失能力明确记为包错误，不进入设备输入。
 void preflightCapabilities(const CasePackage &package, bool imageOverride) {
   const auto required = package.manifest["requiredCapabilities"];
   if (!required.isUndefined() && !required.isArray())
@@ -40,6 +46,7 @@ void preflightCapabilities(const CasePackage &package, bool imageOverride) {
                   "Backend lacks required capability: " + value.toString());
 }
 
+/// @brief 参数类型、范围和默认值集中定义，编译器与界面从同一契约读取。
 QJsonArray gameApiDescriptors() {
   const auto parameter = [](const QString &name, const QString &type, bool required) {
     return QJsonObject{{"name", name}, {"type", type}, {"required", required}};

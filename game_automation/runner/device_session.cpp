@@ -31,14 +31,15 @@ int runDeviceSession(const QString &configuration, const QString &output, bool a
   if (!input.open(stdin, QIODevice::ReadOnly))
     throw Error(ExitInternal, "protocol", "Missing device stdin");
   QDir().mkpath(output);
-  std::unique_ptr<QLockFile> lease;
+  std::unique_ptr<ResourceLease> lease;
   std::unique_ptr<GameContext> context;
   qint64 frameNumber = 0;
   QJsonObject published;
   QMap<QString, QJsonObject> frames;
-  writer.event("deviceReady",
-               {{"deviceSessionVersion", 1},
-                {"features", QJsonArray{"framePinnedMatch.v1", "actionOutcome.v1"}}});
+  writer.event(
+      "deviceReady",
+      {{"deviceSessionVersion", 1},
+       {"features", QJsonArray{"framePinnedMatch.v1", "actionOutcome.v1", "safeAdbLease.v1"}}});
   while (!input.atEnd()) {
     const auto line = input.readLine(65538);
     if (line.isEmpty()) break;
@@ -56,7 +57,7 @@ int runDeviceSession(const QString &configuration, const QString &output, bool a
         throw Error(ExitPackage, "protocol", "Device request requires string requestId");
       if (action == "connect") {
         if (!context) {
-          lease = std::make_unique<QLockFile>(resourceLeasePath(source));
+          lease = std::make_unique<ResourceLease>(source);
           lease->setStaleLockTime(0);
           if (!lease->tryLock())
             throw Error(ExitEnvironment, "device_busy", "Another run owns this device");

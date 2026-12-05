@@ -2,10 +2,13 @@
 
 #include <QJsonArray>
 #include <QJsonObject>
+#include <QLockFile>
 #include <QString>
 #include <QVector>
 #include <atomic>
 #include <functional>
+#include <memory>
+#include <vector>
 
 #include "case_package.h"
 
@@ -38,6 +41,20 @@ CasePackage freezePackage(const CasePackage &package, const QString &directory,
 void verifySnapshot(const QString &directory);
 /// @brief 根据真实设备身份生成跨 runner 租约路径；离线源返回空。
 QString resourceLeasePath(const QJsonObject &source);
+/// @brief 必需传输锁加可选物理身份锁；全部稳定排序获取，任意失败回滚。
+QStringList resourceLeasePaths(const QJsonObject &source);
+/// @brief 一组设备锁的生命周期；传输身份必需，自定义身份只增加互斥范围。
+class ResourceLease {
+public:
+  /// @brief 根据规范来源生成稳定锁顺序，不使用显示实例名替代实际设备。
+  explicit ResourceLease(const QJsonObject &source);
+  void setStaleLockTime(int value);
+  /// @brief 非阻塞获取所有锁，任意失败释放本次已获取锁，避免部分占用。
+  bool tryLock();
+
+private:
+  std::vector<std::unique_ptr<QLockFile>> m_locks;
+};
 /// @brief 仅在显式 --control-stdin 时消费父控制管道；管道断开即取消。
 void pollRunControl(QByteArray &pending, std::atomic_bool &cancelled,
                     const std::function<void(const QJsonObject &)> &onMessage = {});
